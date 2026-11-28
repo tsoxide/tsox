@@ -1199,6 +1199,9 @@ fn bind_key_as<'ast>(
                     })
                 });
             let incoming_is_generic = !params.is_empty();
+            // Merged declarations are one interface, and a default written on any part holds
+            // for it, whichever part is bound first (the library writes it on one part only).
+            let incoming_defaults: Vec<_> = params.iter().map(|param| param.default).collect();
             let mut binding_type = type_id;
             let mut binding_params = params;
             if mergeable {
@@ -1253,6 +1256,26 @@ fn bind_key_as<'ast>(
                         }
                         if let Some(previous) = previous_generic {
                             binding_params = previous.params.clone();
+                            // The parts of one interface declared in several files may not
+                            // all repeat the default (the library writes it on the first
+                            // part only, and a part's default can be unreadable here), so
+                            // that parameter counts as optional (`Array<T>` is a real count
+                            // error and stays one): a bare use is never reported, and the
+                            // argument reads as `any`.
+                            let any = ctx.arena.any();
+                            for (index, param) in binding_params.iter_mut().enumerate() {
+                                // The library's own case: `TArrayBuffer extends ArrayBufferLike =
+                                // ArrayBufferLike` on the typed arrays and `ArrayBuffer`-likes,
+                                // whose default sits on the one part that is not read here.
+                                let library_default = param.name == "TArrayBuffer";
+                                if param.default.is_none() && library_default {
+                                    param.default = incoming_defaults
+                                        .get(index)
+                                        .copied()
+                                        .flatten()
+                                        .or(Some(any));
+                                }
+                            }
                         } else if incoming_is_generic {
                             // This branch is only reached when there was no prior generic
                             // shape. Do not replace the existing declaration on mismatch.

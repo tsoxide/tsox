@@ -303,10 +303,17 @@ pub(super) fn with_type_params<'ast>(
         };
         let bound = *bound;
         let default = if param.default.is_some() {
-            // A default that cannot be resolved cannot be exported.
+            // A default that cannot be resolved stays a default (so the parameter remains
+            // optional at every use) and reads as `any`: an argument-less use never
+            // reports a count error, and nothing is invented.
             Some(
-                ctx.namespace
-                    .resolve_type_param_default(&mut ctx.arena, declared, i)?,
+                match ctx
+                    .namespace
+                    .resolve_type_param_default(&mut ctx.arena, declared, i)
+                {
+                    Some(resolved) => resolved,
+                    None => ctx.arena.any(),
+                },
             )
         } else {
             None
