@@ -904,11 +904,21 @@ impl<'a> TypeNamespace<'a> {
         let name = &*self.canonical(name);
         match self.entries.get(name)?.kind {
             DeclKind::TypeAlias(_, type_params) => Some(type_params),
-            DeclKind::Interface(decl) => Some(
-                decl.type_parameters
-                    .as_deref()
-                    .or_else(|| self.merged_type_parameters(name)),
-            ),
+            DeclKind::Interface(decl) => {
+                // A default written on any merged part holds for the interface, so the
+                // declaration with the most defaults wins over the first one found.
+                let own = decl.type_parameters.as_deref();
+                let merged = self.merged_type_parameters(name);
+                Some(match (own, merged) {
+                    (Some(a), Some(b)) => {
+                        let defaults = |d: &oxc_ast::ast::TSTypeParameterDeclaration<'a>| {
+                            d.params.iter().filter(|p| p.default.is_some()).count()
+                        };
+                        Some(if defaults(b) > defaults(a) { b } else { a })
+                    }
+                    (a, b) => a.or(b),
+                })
+            }
             DeclKind::Class(class) => Some(class.type_parameters.as_deref()),
             DeclKind::Resolved => None,
         }
@@ -928,7 +938,8 @@ impl<'a> TypeNamespace<'a> {
         self.merged_interface_parts
             .get(name)?
             .iter()
-            .find_map(|part| part.type_parameters.as_deref())
+            .filter_map(|part| part.type_parameters.as_deref())
+            .max_by_key(|decl| decl.params.iter().filter(|p| p.default.is_some()).count())
     }
 
     // (required, total) type argument counts. A parameter with a default may be
@@ -1408,6 +1419,20 @@ impl<'a> TypeNamespace<'a> {
         if params.is_empty() {
             self.imported_generics.remove(name);
             return;
+        }
+        // An interface declared in several files is one interface, and a default written on any
+        // one declaration holds for all of them: the library repeats
+        // `Uint8Array<TArrayBuffer extends ArrayBufferLike = ArrayBufferLike>` without the
+        // default in later files, and the one bound last must not take it away.
+        let mut params = params;
+        if let Some(previous) = self.imported_generics.get(name)
+            && previous.params.len() == params.len()
+        {
+            for (param, before) in params.iter_mut().zip(&previous.params) {
+                if param.default.is_none() {
+                    param.default = before.default;
+                }
+            }
         }
         for param in &params {
             self.type_param_cache.insert(param.id, param.node);
