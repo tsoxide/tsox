@@ -52,6 +52,10 @@ pub enum DiagnosticCode {
     MissingOverrideModifier,
     NumberIndexNotAssignableToStringIndex,
     ArithmeticOperandInvalid,
+    UnaryPlusBigInt,
+    BigIntPropertyNameInvalid,
+    ComputedPropertyNameTypeInvalid,
+    BigIntIndexTypeInvalid,
 
     // 1100s: calls
     NotCallable,
@@ -292,6 +296,10 @@ impl DiagnosticCode {
             MissingOverrideModifier => "TSR1030",
             ArithmeticOperandInvalid => "TSR1031",
             NumberIndexNotAssignableToStringIndex => "TSR1032",
+            UnaryPlusBigInt => "TSR1033",
+            BigIntPropertyNameInvalid => "TSR1034",
+            ComputedPropertyNameTypeInvalid => "TSR1035",
+            BigIntIndexTypeInvalid => "TSR1036",
 
             NotCallable => "TSR1101",
             ArgumentArityMismatch => "TSR1102",
@@ -526,6 +534,10 @@ impl DiagnosticCode {
             MissingOverrideModifier => 4114,
             NumberIndexNotAssignableToStringIndex => 2413,
             ArithmeticOperandInvalid => 2356,
+            UnaryPlusBigInt => 2736,
+            BigIntPropertyNameInvalid => 1539,
+            ComputedPropertyNameTypeInvalid => 2464,
+            BigIntIndexTypeInvalid => 2538,
 
             NotCallable => 2349,
             NotConstructor => 2351,

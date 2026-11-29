@@ -341,10 +341,19 @@ fn declare_values<'ast>(
                     let BindingPattern::BindingIdentifier(id) = &declarator.id else {
                         continue;
                     };
-                    let Some(annotation) = &declarator.type_annotation else {
+                    let Some(symbol_id) = id.symbol_id.get() else {
                         continue;
                     };
-                    let Some(symbol_id) = id.symbol_id.get() else {
+                    // A variable always contributes a value binding, even when its annotation
+                    // cannot be resolved yet (a forward reference, or a type the checker does not
+                    // model). Without this, a name declared as both a `type` alias and a
+                    // `declare const` reads as type-only at a value use, so `merge({...}, {...})`
+                    // after `type merge<...> = ...; declare const merge: ...` gets TS2693 where tsc
+                    // resolves the value side. Mirrors what `declare_enum` records (enums.rs).
+                    let spaces = ctx.symbol_capabilities.entry(symbol_id).or_default();
+                    spaces.has_value = true;
+                    spaces.value_available = true;
+                    let Some(annotation) = &declarator.type_annotation else {
                         continue;
                     };
                     if let Some(type_id) =

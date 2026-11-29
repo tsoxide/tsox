@@ -5,7 +5,7 @@ use super::*;
 pub(super) fn is_known_typeof_tag(tag: &str) -> bool {
     matches!(
         tag,
-        "string" | "number" | "boolean" | "undefined" | "object" | "function"
+        "string" | "number" | "boolean" | "bigint" | "undefined" | "object" | "function"
     )
 }
 
@@ -18,6 +18,7 @@ pub(super) fn matches_typeof_tag(arena: &TypeArena, id: TypeId, tag: &str) -> bo
         (Type::String | Type::StringLiteral(_), "string")
             | (Type::Number | Type::NumberLiteral(_), "number")
             | (Type::Boolean | Type::BooleanLiteral(_), "boolean")
+            | (Type::BigInt, "bigint")
             | (Type::Undefined, "undefined")
             | (
                 Type::Object(_) | Type::Array(_) | Type::Tuple(_) | Type::Null,
@@ -87,6 +88,7 @@ pub(super) fn primitive_for_tag(arena: &TypeArena, tag: &str) -> Option<TypeId> 
         "string" => Some(arena.string()),
         "number" => Some(arena.number()),
         "boolean" => Some(arena.boolean()),
+        "bigint" => Some(arena.bigint()),
         "undefined" => Some(arena.undefined()),
         _ => None,
     }

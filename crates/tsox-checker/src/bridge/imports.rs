@@ -277,6 +277,25 @@ fn bind_global_type_name(
     keys: &[DeclKey],
 ) {
     let provider: &dyn DeclProvider = source;
+    // Same rule as `bind_global_name`: one unrepresentable part leaves the name unresolved.
+    let interface_keys: Vec<DeclKey> = keys
+        .iter()
+        .copied()
+        .filter(|&key| {
+            provider
+                .decl(key)
+                .is_some_and(|d| d.kind == DeclKind::Interface)
+        })
+        .collect();
+    if interface_keys.len() > 1
+        && interface_keys.iter().any(|&key| {
+            ctx.importer
+                .import_decl(&mut ctx.arena, provider, key)
+                .is_none()
+        })
+    {
+        return;
+    }
     for &key in keys {
         let Some(decl) = provider.decl(key) else {
             continue;
@@ -341,6 +360,29 @@ fn bind_global_name<'ast>(
     keys: &[DeclKey],
 ) {
     let provider: &dyn DeclProvider = source;
+    // An interface written in several lib files is one interface. When any part is not
+    // representable, binding the rest alone gives a partial shape (`Set<T>` with only
+    // `[Symbol.toStringTag]`) that reports the missing parts' members as unknown. The name
+    // is left unresolved instead, which reads leniently.
+    let interface_keys: Vec<DeclKey> = keys
+        .iter()
+        .copied()
+        .filter(|&key| {
+            provider
+                .decl(key)
+                .is_some_and(|d| d.kind == DeclKind::Interface)
+        })
+        .collect();
+    if interface_keys.len() > 1
+        && interface_keys.iter().any(|&key| {
+            ctx.importer
+                .import_decl(&mut ctx.arena, provider, key)
+                .is_none()
+        })
+    {
+        bind_global_value_name(ctx, source, name, keys);
+        return;
+    }
     for &key in keys {
         let Some(decl) = provider.decl(key) else {
             continue;
@@ -1206,9 +1248,8 @@ fn bind_key_as<'ast>(
             let mut binding_params = params;
             if mergeable {
                 let previous_generic = ctx.namespace.imported_generic(name);
-                if let crate::namespace::Resolution::Resolved(previous_type) =
-                    ctx.namespace.resolve(name, &mut ctx.arena)
-                {
+                let previous_resolution = ctx.namespace.resolve(name, &mut ctx.arena);
+                if let crate::namespace::Resolution::Resolved(previous_type) = previous_resolution {
                     let merge_input = match (&previous_generic, &binding_params[..]) {
                         (Some(previous), current)
                             if previous.params.len() == current.len() && !current.is_empty() =>

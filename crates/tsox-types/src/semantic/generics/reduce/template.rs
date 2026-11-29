@@ -143,10 +143,111 @@ pub fn match_template(
 
 pub(super) fn placeholder_accepts(arena: &TypeArena, part: TypeId, capture: &str) -> bool {
     match arena.get(part) {
-        Type::Number => capture.parse::<f64>().is_ok() && !capture.is_empty(),
+        Type::Number => is_number_template_capture(capture),
+        Type::BigInt => is_bigint_template_capture(capture),
         Type::Boolean => capture == "true" || capture == "false",
         Type::StringLiteral(text) => text == capture,
         Type::StringMapping(case, _) => apply_string_case(*case, capture) == capture,
         _ => true,
     }
+}
+
+// TypeScript's `${number}` accepts JavaScript numeric literal spellings, not every string
+// Rust's floating parser happens to accept (`NaN`, `Infinity`, whitespace and separators are
+// not number-literal spellings). Keep this scanner allocation-free on the common decimal path.
+fn is_number_template_capture(text: &str) -> bool {
+    if text.is_empty() || text.trim() != text {
+        return false;
+    }
+    let unsigned = text
+        .strip_prefix('+')
+        .or_else(|| text.strip_prefix('-'))
+        .unwrap_or(text);
+    if unsigned.is_empty() {
+        return false;
+    }
+    if unsigned.len() > 2 && unsigned.as_bytes()[0] == b'0' {
+        let radix = match unsigned.as_bytes()[1] {
+            b'x' | b'X' => Some(16),
+            b'b' | b'B' => Some(2),
+            b'o' | b'O' => Some(8),
+            _ => None,
+        };
+        if let Some(radix) = radix {
+            // A sign is not allowed on a non-decimal JavaScript numeric literal.
+            if unsigned.len() != text.len() {
+                return false;
+            }
+            return unsigned[2..].chars().all(|c| c.to_digit(radix).is_some())
+                && unsigned.len() > 2;
+        }
+    }
+    let bytes = text.as_bytes();
+    let mut i = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));
+    let mut digits_before = 0usize;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        digits_before += 1;
+        i += 1;
+    }
+    let mut digits_after = 0usize;
+    if i < bytes.len() && bytes[i] == b'.' {
+        i += 1;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            digits_after += 1;
+            i += 1;
+        }
+    }
+    if digits_before + digits_after == 0 {
+        return false;
+    }
+    if i < bytes.len() && matches!(bytes[i], b'e' | b'E') {
+        i += 1;
+        if i < bytes.len() && matches!(bytes[i], b'+' | b'-') {
+            i += 1;
+        }
+        let exponent_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i == exponent_start {
+            return false;
+        }
+    }
+    i == bytes.len() && text.parse::<f64>().is_ok()
+}
+
+// `${bigint}` is an integer-only placeholder. It accepts decimal and radix-prefixed integer
+// spellings, but not decimal points, exponent notation, separators, whitespace or the source
+// literal suffix `n` (template interpolation stringifies `1n` as `1`).
+fn is_bigint_template_capture(text: &str) -> bool {
+    if text.is_empty() || text.trim() != text {
+        return false;
+    }
+    let unsigned = text.strip_prefix('-').unwrap_or(text);
+    if unsigned.is_empty() || unsigned.starts_with('+') {
+        return false;
+    }
+    if unsigned.len() > 2 && unsigned.as_bytes()[0] == b'0' {
+        let radix = match unsigned.as_bytes()[1] {
+            b'x' | b'X' => Some(16),
+            b'b' | b'B' => Some(2),
+            b'o' | b'O' => Some(8),
+            _ => None,
+        };
+        if let Some(radix) = radix {
+            return unsigned[2..].chars().all(|c| c.to_digit(radix).is_some())
+                && unsigned.len() > 2;
+        }
+    }
+    if unsigned == "0" {
+        return true;
+    }
+    // BigInt's decimal spelling is canonical: a leading zero is not accepted except for
+    // the single digit zero. This differs from `${number}`, where legacy decimal forms
+    // such as `"01"` still match.
+    unsigned
+        .as_bytes()
+        .first()
+        .is_some_and(|first| matches!(first, b'1'..=b'9'))
+        && unsigned.bytes().all(|byte| byte.is_ascii_digit())
 }

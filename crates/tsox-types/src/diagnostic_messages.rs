@@ -268,6 +268,40 @@ pub mod messages {
         )
     }
 
+    pub fn unary_plus_bigint(arena: &TypeArena, operand_type: TypeId) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::UnaryPlusBigInt,
+            format!(
+                "Operator '+' cannot be applied to type '{}'.",
+                crate::type_display::display_type_unqualified(arena, operand_type)
+            ),
+        )
+    }
+
+    pub fn bigint_property_name_invalid() -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::BigIntPropertyNameInvalid,
+            "A 'bigint' literal cannot be used as a property name.",
+        )
+    }
+
+    pub fn computed_property_name_type_invalid() -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::ComputedPropertyNameTypeInvalid,
+            "A computed property name must be of type 'string', 'number', 'symbol', or 'any'.",
+        )
+    }
+
+    pub fn bigint_index_type_invalid(arena: &TypeArena, key_type: TypeId) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::BigIntIndexTypeInvalid,
+            format!(
+                "Type '{}' cannot be used as an index type.",
+                crate::type_display::display_type_unqualified(arena, key_type)
+            ),
+        )
+    }
+
     pub fn new_target_lacks_construct_signature() -> DiagnosticMessage {
         DiagnosticMessage::new(
             DiagnosticCode::ImplicitAnyNewTarget,
@@ -620,6 +654,7 @@ pub mod messages {
             Type::Number | Type::NumberLiteral(_) => "Number".to_string(),
             Type::String | Type::StringLiteral(_) => "String".to_string(),
             Type::Boolean | Type::BooleanLiteral(_) => "Boolean".to_string(),
+            Type::BigInt => "BigInt".to_string(),
             _ => display_type(arena, callee),
         }
     }

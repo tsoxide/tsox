@@ -97,10 +97,10 @@ impl TypeId {
     }
 }
 
-// How many slots new() reserves for the primitives (number() .. void()). Those ids
+// How many slots new() reserves for the primitives (number() .. bigint()). Those ids
 // are shared by every use of the primitive and never get a name of their own: see
 // alloc_named.
-const FIXED_SLOTS: u32 = 10;
+const FIXED_SLOTS: u32 = 11;
 
 // The 64-bit digest the intern tables are keyed on, in place of the content itself.
 //
@@ -293,7 +293,7 @@ pub struct TypeArena {
 }
 
 impl TypeArena {
-    // The ten primitives are allocated in this fixed order so their ids are known
+    // The eleven primitives are allocated in this fixed order so their ids are known
     // constants below (number(), string(), and so on). Any part of the checker that
     // needs "the number type" calls arena.number() directly instead of having to
     // thread a TypeId through from wherever that primitive was first resolved.
@@ -337,6 +337,7 @@ impl TypeArena {
         arena.alloc(Type::Error);
         arena.alloc(Type::Never);
         arena.alloc(Type::Void);
+        arena.alloc(Type::BigInt);
         debug_assert_eq!(arena.types.len() as u32, FIXED_SLOTS);
         arena
     }
@@ -345,7 +346,7 @@ impl TypeArena {
     // composite was allocated before (hash-consing). Objects, arrays, functions,
     // literals and generic parameters are reused; everything else always gets a
     // new slot:
-    //   - the fixed primitives (numbered 0..=9 in new(), never allocated again),
+    //   - the fixed primitives (numbered 0..=10 in new(), never allocated again),
     //   - unions, which are interned by alloc_union itself after it has flattened
     //     and deduplicated them (see interned_unions), and
     //   - declaration references, which alloc_ref pushes directly.
@@ -851,7 +852,10 @@ impl TypeArena {
             .any(|&member| matches!(self.shallow(member), Type::Undefined));
         flat.retain(|&member| {
             let ty = self.shallow(member);
-            let is_plain_primitive = matches!(ty, Type::String | Type::Number | Type::Boolean);
+            let is_plain_primitive = matches!(
+                ty,
+                Type::String | Type::Number | Type::Boolean | Type::BigInt
+            );
             let covered =
                 primitive_domain(ty).is_some_and(|domain| literal_domains.contains(&domain));
             !(is_plain_primitive && covered) && !(has_undefined && matches!(ty, Type::Void))
@@ -1226,6 +1230,7 @@ impl TypeArena {
             Type::Number
                 | Type::String
                 | Type::Boolean
+                | Type::BigInt
                 | Type::Null
                 | Type::Undefined
                 | Type::Void
@@ -1558,6 +1563,7 @@ impl TypeArena {
             (Type::Number, Type::Number)
             | (Type::String, Type::String)
             | (Type::Boolean, Type::Boolean)
+            | (Type::BigInt, Type::BigInt)
             | (Type::Null, Type::Null)
             | (Type::Undefined, Type::Undefined)
             | (Type::Any, Type::Any)
@@ -1662,7 +1668,7 @@ impl TypeArena {
     }
 
     // Starts over for the next file in a session. Truncating instead of replacing the
-    // vectors keeps their allocations, and the ten primitive slots survive untouched,
+    // vectors keeps their allocations, and the eleven primitive slots survive untouched,
     // so number() and friends return the same ids as in a fresh arena. Every side
     // table is cleared with the type graph: a table that survived would let the next
     // file see a stale display name, a stale intern entry or a stale cached answer.
@@ -1769,6 +1775,10 @@ impl TypeArena {
 
     pub fn void(&self) -> TypeId {
         TypeId(9)
+    }
+
+    pub fn bigint(&self) -> TypeId {
+        TypeId(10)
     }
 }
 
@@ -2420,6 +2430,7 @@ mod tests {
         assert!(arena.stats().capacity >= capacity_before);
         assert_eq!(arena.number(), TypeId(0));
         assert_eq!(arena.void(), TypeId(9));
+        assert_eq!(arena.bigint(), TypeId(10));
         assert_eq!(arena.stats().named_types, 0);
         assert_eq!(arena.stats().interned_types, 0);
         assert_eq!(arena.display_name(named), None);

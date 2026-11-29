@@ -639,6 +639,7 @@ impl<'a> TypeNamespace<'a> {
                 Type::Number => arena.number(),
                 Type::String => arena.string(),
                 Type::Boolean => arena.boolean(),
+                Type::BigInt => arena.bigint(),
                 Type::Null => arena.null(),
                 Type::Undefined => arena.undefined(),
                 Type::Any => arena.any(),

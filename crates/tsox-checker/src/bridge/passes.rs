@@ -12,8 +12,9 @@ use oxc_semantic::Scoping;
 
 use super::context::CheckContext;
 use super::{
-    class_implements, duplicate_members, duplicates, implicit_any, parameter_properties,
-    strict_mode_names, tuple_grammar, unreachable_code, unresolved_names, use_before_declaration,
+    bigint_checks, class_implements, duplicate_members, duplicates, implicit_any,
+    parameter_properties, strict_mode_names, tuple_grammar, unreachable_code, unresolved_names,
+    use_before_declaration,
 };
 
 /// What a whole-file pass is given. Passes that need less ignore the rest.
@@ -66,6 +67,11 @@ pub(super) const PASSES: &[Pass] = &[
         name: "class_implements",
         doc: "Checks that a class provides what each interface in its `implements` list requires.",
         run: |program, _, ctx| class_implements::check_class_implements(program, ctx),
+    },
+    Pass {
+        name: "bigint_checks",
+        doc: "Reports BigInt literal property names in class, interface and type-literal declarations.",
+        run: |program, _, ctx| bigint_checks::report_bigint_property_names(program, ctx),
     },
     Pass {
         name: "tuple_grammar",

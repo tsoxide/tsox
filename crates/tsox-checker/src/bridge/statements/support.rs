@@ -1,5 +1,6 @@
 use oxc_ast::ast::{
-    BindingPattern, FormalParameters, Statement, TSSignature, TSTupleElement, TSType, TSTypeName,
+    BindingPattern, Expression, FormalParameters, Statement, TSSignature, TSTupleElement, TSType,
+    TSTypeName,
 };
 use oxc_semantic::Scoping;
 use oxc_span::{GetSpan, Span};
@@ -81,6 +82,62 @@ pub fn statement_leaves_flow(stmt: &Statement) -> bool {
         }
         _ => false,
     }
+}
+
+// The same question as `statement_leaves_flow`, but also recognizes a bare call to a function
+// declared `: never` as ending the flow. `if (x === undefined) fail(); x.length` depends on this:
+// `fail()` never returns, so the consequent leaves the flow, and narrowing then drops the
+// `undefined` arm of `x` on the fall-through. The syntactic `statement_leaves_flow` cannot see
+// this (an `ExpressionStatement` is not a return/throw), so the ctx-aware form is used wherever a
+// `CheckContext` is in scope. `never_functions` is the symbol set `reachability::never_functions`
+// collected for this file; a call's callee is resolved through `scoping` to its symbol.
+pub fn statement_leaves_flow_with(
+    scoping: &Scoping,
+    ctx: &CheckContext<'_, '_>,
+    stmt: &Statement,
+) -> bool {
+    if statement_leaves_flow(stmt) {
+        return true;
+    }
+    let stmt = match stmt {
+        Statement::LabeledStatement(labeled) => &labeled.body,
+        other => other,
+    };
+    let Statement::ExpressionStatement(expr_stmt) = stmt else {
+        return false;
+    };
+    is_never_call(scoping, ctx, &expr_stmt.expression)
+}
+
+fn is_never_call(
+    scoping: &Scoping,
+    ctx: &CheckContext<'_, '_>,
+    expression: &Expression<'_>,
+) -> bool {
+    if ctx.never_functions.is_empty() {
+        return false;
+    }
+    let Expression::CallExpression(call) = skip_parens(expression) else {
+        return false;
+    };
+    if call.optional {
+        return false;
+    }
+    let Expression::Identifier(callee) = skip_parens(&call.callee) else {
+        return false;
+    };
+    callee
+        .reference_id
+        .get()
+        .and_then(|reference| scoping.get_reference(reference).symbol_id())
+        .is_some_and(|symbol| ctx.never_functions.contains(&symbol))
+}
+
+fn skip_parens<'e, 'a>(mut expression: &'e Expression<'a>) -> &'e Expression<'a> {
+    while let Expression::ParenthesizedExpression(parens) = expression {
+        expression = &parens.expression;
+    }
+    expression
 }
 
 // Reports every parameter with no type annotation and no default value as an

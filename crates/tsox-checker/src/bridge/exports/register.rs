@@ -253,6 +253,7 @@ pub(super) fn register_nested_signature_keys(
                 // keys while its own declaration is registered.
                 Type::Number
                 | Type::String
+                | Type::BigInt
                 | Type::Boolean
                 | Type::Null
                 | Type::Undefined

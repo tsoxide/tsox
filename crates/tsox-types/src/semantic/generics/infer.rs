@@ -457,6 +457,7 @@ pub(super) fn bound_keeps_literals(arena: &TypeArena, bound: TypeId) -> bool {
                 | Type::StringLiteral(_)
                 | Type::NumberLiteral(_)
                 | Type::BooleanLiteral(_)
+                | Type::BigInt
         )
     };
     match arena.get(bound) {
@@ -477,6 +478,7 @@ pub(super) fn literal_base(arena: &TypeArena, id: TypeId) -> Option<u8> {
         Type::StringLiteral(_) => Some(0),
         Type::NumberLiteral(_) => Some(1),
         Type::BooleanLiteral(_) => Some(2),
+        Type::BigInt => Some(3),
         _ => None,
     };
     match arena.get(id) {

@@ -490,7 +490,8 @@ fn comparison_domain(arena: &TypeArena, id: TypeId) -> Option<subtyping::Primiti
         | Type::Boolean
         | Type::StringLiteral(_)
         | Type::NumberLiteral(_)
-        | Type::BooleanLiteral(_)) => subtyping::primitive_domain(ty),
+        | Type::BooleanLiteral(_)
+        | Type::BigInt) => subtyping::primitive_domain(ty),
         Type::Intersection(members) => {
             let mut domain = None;
             for &member in members {

@@ -165,6 +165,7 @@ fn lookup_with_augmentation(
         Type::String | Type::StringLiteral(_) => ("String", Vec::new()),
         Type::Number | Type::NumberLiteral(_) => ("Number", Vec::new()),
         Type::Boolean | Type::BooleanLiteral(_) => ("Boolean", Vec::new()),
+        Type::BigInt => ("BigInt", Vec::new()),
         Type::Function(_) => ("Function", Vec::new()),
         _ => ("Object", Vec::new()),
     };
@@ -325,6 +326,7 @@ fn lookup_member(arena: &mut TypeArena, type_id: TypeId, property_name: &str) ->
         }
         Type::Number
         | Type::Boolean
+        | Type::BigInt
         | Type::NumberLiteral(_)
         | Type::BooleanLiteral(_)
         | Type::Function(_) => universal_member(arena, effective, property_name),
@@ -818,6 +820,17 @@ pub fn tuple_element_union(
     }
 }
 
+fn contains_bigint_index_key(arena: &crate::arena::TypeArena, type_id: TypeId) -> bool {
+    match arena.get(type_id) {
+        Type::BigInt => true,
+        Type::Union(members) => members
+            .iter()
+            .any(|member| contains_bigint_index_key(arena, *member)),
+        Type::GenericParameter(_, _, Some(bound)) => contains_bigint_index_key(arena, *bound),
+        _ => false,
+    }
+}
+
 pub(super) fn infer_computed_member_access_type(
     object_type: TypeId,
     key_expr: &Expression,
@@ -827,6 +840,18 @@ pub(super) fn infer_computed_member_access_type(
     ctx: &mut CheckContext<'_, '_>,
 ) -> TypeId {
     let key_type = infer_expression_type(key_expr, scoping, ctx);
+
+    // JavaScript property keys are string, number or symbol. bigint is deliberately not
+    // coerced to a string for bracket access: `obj[1n]` is TS2538 even though an object
+    // literal's runtime property names are strings. Keep this check before Record, tuple,
+    // array and object index-signature paths so no shape accidentally accepts bigint.
+    if contains_bigint_index_key(&ctx.arena, key_type) {
+        ctx.error(
+            crate::diagnostic_messages::messages::bigint_index_type_invalid(&ctx.arena, key_type),
+            key_expr.span(),
+        );
+        return ctx.arena.error();
+    }
 
     // Record<K, V> is an opaque application while K is generic, but the key domain
     // remains semantically relevant. A computed lookup is valid only when the entire

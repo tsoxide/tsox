@@ -99,6 +99,7 @@ impl<'a, R: KeyResolver> StableHasher<'a, R> {
             Type::Number => return Some(hash_node(&NodeIn::Prim(Prim::Number))),
             Type::String => return Some(hash_node(&NodeIn::Prim(Prim::String))),
             Type::Boolean => return Some(hash_node(&NodeIn::Prim(Prim::Boolean))),
+            Type::BigInt => return Some(hash_node(&NodeIn::Prim(Prim::BigInt))),
             Type::Null => return Some(hash_node(&NodeIn::Prim(Prim::Null))),
             Type::Undefined => return Some(hash_node(&NodeIn::Prim(Prim::Undefined))),
             Type::Any => return Some(hash_node(&NodeIn::Prim(Prim::Any))),

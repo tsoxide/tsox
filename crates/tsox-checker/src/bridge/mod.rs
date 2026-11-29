@@ -1,5 +1,6 @@
 mod accessibility;
 mod ambient_checks;
+mod bigint_checks;
 mod class_implements;
 mod comment_directives;
 mod context;

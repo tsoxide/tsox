@@ -132,8 +132,10 @@ pub(super) fn strip_possibly_nullish(
             continue;
         }
         let rest = narrow_to_non_nullish(&mut ctx.arena, ty);
-        let fits = ctx.semantic().is_assignable(rest, number_ty)
-            || (relational && ctx.semantic().is_assignable(rest, string_ty));
+        let fits_numeric =
+            is_number_or_bigint(&ctx.arena, rest) || ctx.semantic().is_assignable(rest, number_ty);
+        let fits_string = relational && ctx.semantic().is_assignable(rest, string_ty);
+        let fits = fits_numeric || fits_string;
         if !fits {
             continue;
         }
@@ -295,9 +297,8 @@ pub(super) fn infer_binary_expression_type(
             }
             let left = widen_for_comparison(ctx, left);
             let right = widen_for_comparison(ctx, right);
-            let number_ty = ctx.arena.number();
-            let left_numeric = ctx.semantic().is_assignable(left, number_ty);
-            let right_numeric = ctx.semantic().is_assignable(right, number_ty);
+            let left_numeric = is_number_or_bigint(&ctx.arena, left);
+            let right_numeric = is_number_or_bigint(&ctx.arena, right);
             let ok = if left_numeric && right_numeric {
                 true
             } else if !left_numeric && !right_numeric {
@@ -347,14 +348,22 @@ pub(super) fn infer_binary_expression_type(
             }
             let string_ty = ctx.arena.string();
             let number_ty = ctx.arena.number();
-            let is_string = ctx.semantic().is_assignable(left, string_ty)
-                || ctx.semantic().is_assignable(right, string_ty);
-            let is_number = ctx.semantic().is_assignable(left, number_ty)
-                && ctx.semantic().is_assignable(right, number_ty);
+            let bigint_ty = ctx.arena.bigint();
+            let left_is_string = ctx.semantic().is_assignable(left, string_ty);
+            let right_is_string = ctx.semantic().is_assignable(right, string_ty);
+            let is_string = left_is_string || right_is_string;
+            let left_is_bigint = ctx.semantic().is_assignable(left, bigint_ty);
+            let right_is_bigint = ctx.semantic().is_assignable(right, bigint_ty);
+            let both_bigint = left_is_bigint && right_is_bigint;
+            let left_is_number = ctx.semantic().is_assignable(left, number_ty);
+            let right_is_number = ctx.semantic().is_assignable(right, number_ty);
+            let both_number = left_is_number && right_is_number;
             if is_string {
                 ctx.arena.string()
-            } else if is_number {
-                ctx.arena.number()
+            } else if both_bigint {
+                bigint_ty
+            } else if both_number {
+                number_ty
             } else {
                 let operator = ctx.compound_operator.unwrap_or("+");
                 push_binary_op_mismatch(ctx, span, operator, left, right);
@@ -375,24 +384,66 @@ pub(super) fn infer_binary_expression_type(
             // string and number overloads when one side is `any`; every other
             // arithmetic operator only has a (number, number) => number
             // overload, and `any` simply satisfies that parameter type the same
-            // way it satisfies any other, giving back the overload's own
-            // `number` result rather than `any`.
+            // way it satisfies any other. BigInt has a parallel overload whose
+            // result remains bigint; mixing the two primitive domains is TS2365.
             let number_ty = ctx.arena.number();
-            let left_ok = ctx.semantic().is_assignable(left, number_ty);
-            let right_ok = ctx.semantic().is_assignable(right, number_ty);
-            if left_ok && right_ok {
-                ctx.arena.number()
+            let bigint_ty = ctx.arena.bigint();
+            let any_ty = ctx.arena.any();
+            let left_number = ctx.semantic().is_assignable(left, number_ty);
+            let right_number = ctx.semantic().is_assignable(right, number_ty);
+            let left_bigint = left != ctx.arena.any()
+                && left != ctx.arena.never()
+                && ctx.semantic().is_assignable(left, bigint_ty);
+            let right_bigint = right != ctx.arena.any()
+                && right != ctx.arena.never()
+                && ctx.semantic().is_assignable(right, bigint_ty);
+            let left_any = left == any_ty;
+            let right_any = right == any_ty;
+            let generic_numeric_pair = (is_numeric_generic_parameter(&ctx.arena, left)
+                || is_numeric_generic_parameter(&ctx.arena, right))
+                && (is_number_or_bigint(&ctx.arena, left) || left_any)
+                && (is_number_or_bigint(&ctx.arena, right) || right_any);
+            if generic_numeric_pair {
+                // TypeScript accepts arithmetic when a constrained numeric type parameter
+                // participates, even with a different numeric operand, but widens the
+                // result to number. A compound write back to T is checked separately.
+                number_ty
+            } else if left_any && right_any {
+                // `any - any` follows the number overload, as in TypeScript.
+                number_ty
+            } else if (left_any && right_bigint) || (right_any && left_bigint) {
+                // With one concrete bigint operand the bigint overload is selected:
+                // `any - 1n` is bigint, not any (nor number).
+                bigint_ty
+            } else if left_bigint && right_bigint {
+                bigint_ty
+            } else if left_number && right_number {
+                number_ty
+            } else if (left_bigint && right_number) || (left_number && right_bigint) {
+                push_binary_op_mismatch(
+                    ctx,
+                    span,
+                    ctx.compound_operator.unwrap_or(match operator {
+                        BinaryOperator::Subtraction => "-",
+                        BinaryOperator::Multiplication => "*",
+                        BinaryOperator::Division => "/",
+                        BinaryOperator::Remainder => "%",
+                        _ => "**",
+                    }),
+                    crate::types::widen(&ctx.arena, left),
+                    crate::types::widen(&ctx.arena, right),
+                );
+                ctx.arena.error()
             } else {
                 // One diagnostic per bad side, as tsc reports it (TS2362 and
-                // TS2363). Both land on the whole expression's span, since
-                // only that is available here.
-                if !left_ok {
+                // TS2363). Both land on the operand spans when the bridge has them.
+                if !(left_number || left_bigint || left_any) {
                     ctx.error(
                         crate::diagnostic_messages::messages::arithmetic_left_operand_invalid(),
                         ctx.operand_spans.map_or(span, |spans| spans.0),
                     );
                 }
-                if !right_ok {
+                if !(right_number || right_bigint || right_any) {
                     ctx.error(
                         crate::diagnostic_messages::messages::arithmetic_right_operand_invalid(),
                         ctx.operand_spans.map_or(span, |spans| spans.1),
@@ -402,9 +453,9 @@ pub(super) fn infer_binary_expression_type(
             }
         }
 
-        // Shifts and bitwise operators hold their operands to the same rule the
-        // arithmetic group above does: tsc runs them through the same check (the same
-        // TS2362 and TS2363), and they produce a number.
+        // Shifts and bitwise operators hold their operands to the same numeric-domain
+        // rule as arithmetic. Number operands produce number; bigint operands produce
+        // bigint except for unsigned right shift, which is forbidden.
         BinaryOperator::ShiftLeft
         | BinaryOperator::ShiftRight
         | BinaryOperator::ShiftRightZeroFill
@@ -424,21 +475,84 @@ pub(super) fn infer_binary_expression_type(
                 return ctx.arena.number();
             }
             let number_ty = ctx.arena.number();
-            let left_ok = ctx.semantic().is_assignable(left, number_ty);
-            let right_ok = ctx.semantic().is_assignable(right, number_ty);
-            if left_ok && right_ok {
-                ctx.arena.number()
+            let bigint_ty = ctx.arena.bigint();
+            let left_number = ctx.semantic().is_assignable(left, number_ty);
+            let right_number = ctx.semantic().is_assignable(right, number_ty);
+            let left_bigint = left != ctx.arena.any()
+                && left != ctx.arena.never()
+                && ctx.semantic().is_assignable(left, bigint_ty);
+            let right_bigint = right != ctx.arena.any()
+                && right != ctx.arena.never()
+                && ctx.semantic().is_assignable(right, bigint_ty);
+            let any_ty = ctx.arena.any();
+            let left_any = left == any_ty;
+            let right_any = right == any_ty;
+            let generic_numeric_pair = (is_numeric_generic_parameter(&ctx.arena, left)
+                || is_numeric_generic_parameter(&ctx.arena, right))
+                && (is_number_or_bigint(&ctx.arena, left) || left_any)
+                && (is_number_or_bigint(&ctx.arena, right) || right_any);
+            if generic_numeric_pair {
+                // TSC accepts these operators when a numeric-constrained type parameter
+                // participates, including T extends bigint and >>>. The generic result
+                // is number rather than the concrete bigint result of a bigint operand.
+                number_ty
+            } else if operator == BinaryOperator::ShiftRightZeroFill
+                && ((left_any && right_bigint) || (right_any && left_bigint))
+            {
+                // Unsigned right shift is forbidden for bigint even when the other side
+                // is `any`; it does not acquire a valid overload through `any`.
+                push_binary_op_mismatch(
+                    ctx,
+                    span,
+                    ctx.compound_operator.unwrap_or(">>>"),
+                    left,
+                    right,
+                );
+                ctx.arena.error()
+            } else if left_any && right_any {
+                number_ty
+            } else if (left_any && right_bigint) || (right_any && left_bigint) {
+                bigint_ty
+            } else if left_bigint && right_bigint {
+                if operator == BinaryOperator::ShiftRightZeroFill {
+                    push_binary_op_mismatch(
+                        ctx,
+                        span,
+                        ctx.compound_operator.unwrap_or(">>>"),
+                        left,
+                        right,
+                    );
+                    ctx.arena.error()
+                } else {
+                    bigint_ty
+                }
+            } else if left_number && right_number {
+                number_ty
+            } else if (left_bigint && right_number) || (left_number && right_bigint) {
+                push_binary_op_mismatch(
+                    ctx,
+                    span,
+                    ctx.compound_operator.unwrap_or(match operator {
+                        BinaryOperator::ShiftLeft => "<<",
+                        BinaryOperator::ShiftRight => ">>",
+                        BinaryOperator::ShiftRightZeroFill => ">>>",
+                        BinaryOperator::BitwiseAnd => "&",
+                        BinaryOperator::BitwiseOR => "|",
+                        _ => "^",
+                    }),
+                    crate::types::widen(&ctx.arena, left),
+                    crate::types::widen(&ctx.arena, right),
+                );
+                ctx.arena.error()
             } else {
-                // One diagnostic per bad side, as tsc reports it (TS2362 and
-                // TS2363). Both land on the whole expression's span, since
-                // only that is available here.
-                if !left_ok {
+                // One diagnostic per bad side, as tsc reports it (TS2362 and TS2363).
+                if !(left_number || left_bigint || left_any) {
                     ctx.error(
                         crate::diagnostic_messages::messages::arithmetic_left_operand_invalid(),
                         ctx.operand_spans.map_or(span, |spans| spans.0),
                     );
                 }
-                if !right_ok {
+                if !(right_number || right_bigint || right_any) {
                     ctx.error(
                         crate::diagnostic_messages::messages::arithmetic_right_operand_invalid(),
                         ctx.operand_spans.map_or(span, |spans| spans.1),
@@ -450,6 +564,28 @@ pub(super) fn infer_binary_expression_type(
 
         _ => ctx.arena.error(),
     }
+}
+
+// Relational operators accept number and bigint operands in either order, including
+// unions made entirely from those domains (`number | bigint < 1` is legal). This is
+// deliberately broader than arithmetic operators, which reject mixed-domain unions.
+fn is_number_or_bigint(arena: &crate::arena::TypeArena, id: TypeId) -> bool {
+    match arena.get(id) {
+        Type::Number | Type::NumberLiteral(_) | Type::BigInt => true,
+        Type::Union(members) => members
+            .iter()
+            .all(|member| is_number_or_bigint(arena, *member)),
+        // A branded primitive (`number & { __brand: any }`) is numeric through its number member.
+        Type::Intersection(members) => members
+            .iter()
+            .any(|member| is_number_or_bigint(arena, *member)),
+        Type::GenericParameter(_, _, Some(bound)) => is_number_or_bigint(arena, *bound),
+        _ => false,
+    }
+}
+
+fn is_numeric_generic_parameter(arena: &crate::arena::TypeArena, id: TypeId) -> bool {
+    matches!(arena.get(id), Type::GenericParameter(_, _, Some(bound)) if is_number_or_bigint(arena, *bound))
 }
 
 // Whether `unknown` is the type or one of a union's members.

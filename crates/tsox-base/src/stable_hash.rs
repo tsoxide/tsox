@@ -25,6 +25,7 @@ pub enum Prim {
     Never = 0x08,
     Void = 0x09,
     Error = 0x0A,
+    BigInt = 0x0B,
 }
 
 pub struct PropIn<'a> {

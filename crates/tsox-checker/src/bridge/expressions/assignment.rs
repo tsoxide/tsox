@@ -2,7 +2,7 @@ use oxc_ast::ast::{AssignmentExpression, AssignmentOperator, AssignmentTarget, B
 use oxc_semantic::{Scoping, SymbolId};
 use oxc_span::GetSpan;
 
-use crate::arena::TypeId;
+use crate::arena::{TypeArena, TypeId};
 use crate::types::Type;
 
 use super::super::context::CheckContext;
@@ -143,8 +143,7 @@ pub(super) fn infer_assignment_expression_type(
                     ctx,
                 );
                 ctx.operand_spans = Some((assign.left.span(), assign.right.span()));
-                ctx.compound_operator =
-                    (binary_operator == BinaryOperator::Addition).then_some("+=");
+                ctx.compound_operator = compound_assignment_spelling(operator);
                 let result = infer_binary_expression_type(
                     binary_operator,
                     target_type,
@@ -286,8 +285,7 @@ fn logical_narrowed_type(
 }
 
 // `x++` and `--x`. The operand is read for its own errors; a `const` or an import cannot be
-// written to; the result is `number`. This checker has no `bigint` type, so a bigint operand
-// reads as `number` too.
+// written to. Number operands produce number and BigInt operands produce bigint.
 //
 // tsc's TS2357 (the operand of `++`/`--` must be a variable or a property access) is not
 // checked here: oxc's parser rejects an operand that is not an assignment target outright
@@ -300,9 +298,7 @@ pub(super) fn infer_update_expression_type(
     use oxc_ast::ast::SimpleAssignmentTarget;
     // The operand's type, when the target is one this checker can read: tsc holds an
     // `++`/`--` operand to the arithmetic rule (its TS2356), reported once on the whole
-    // expression when the operand is not any, number, bigint or an enum. bigint has no
-    // type in this checker (the annotation is unresolved), so such an operand reads as
-    // the error type and stays silent below rather than being reported.
+    // expression when the operand is not any, number, bigint or an enum.
     let mut operand_type: Option<TypeId> = None;
     if let SimpleAssignmentTarget::AssignmentTargetIdentifier(ident) = &update.argument {
         if let Some(message) = immutable_binding_message(ident, scoping, ctx) {
@@ -339,9 +335,8 @@ pub(super) fn infer_update_expression_type(
         );
         // The property holds a new value afterwards, so what a guard narrowed it to
         // ends, the rule narrow_member_on_assignment applies to a plain write. Nothing
-        // is inserted in its place: the result is a number, and whether that fits the
-        // property's declared type is the update's own check, which tsc reports under
-        // its own code (TS2356).
+        // is inserted in its place: the result follows the read's numeric domain (or
+        // number | bigint for a mixed numeric union), as it does for a variable update.
         if let Some(reference) = path_of_member(member, scoping) {
             ctx.narrow
                 .remove_path_prefix(reference.symbol_id, &reference.path);
@@ -352,14 +347,17 @@ pub(super) fn infer_update_expression_type(
         let any_ty = ctx.arena.any();
         let number_ty = ctx.arena.number();
         // An operand that may be null or undefined is tsc's own flow question (its
-        // TS18048 family): after an assignment inside an IIFE the flow type is number,
-        // before one it is the union. This checker does not track the flow of an update
-        // operand, so such an operand stays silent rather than guessed at.
+        // TS18048 family): after an assignment inside an IIFE the flow type may differ.
+        // This checker does not track that update-flow fact, so such an operand stays
+        // silent rather than guessed at.
         let (may_null, may_undefined) = nullish_members(ctx, operand);
+        let mut result_members = Vec::new();
+        let valid = collect_update_result_types(&ctx.arena, operand, &mut result_members);
         if operand != error_ty
             && operand != any_ty
             && !may_null
             && !may_undefined
+            && !valid
             && !ctx.semantic().is_assignable(operand, number_ty)
             && !may_be_unknown(ctx, operand)
         {
@@ -368,8 +366,48 @@ pub(super) fn infer_update_expression_type(
                 update.span,
             );
         }
+        if valid && !may_null && !may_undefined {
+            return ctx.arena.alloc_union(result_members);
+        }
     }
     ctx.arena.number()
+}
+
+// `++` and `--` accept every member of a `number | bigint` union. The result
+// retains both possible domains, while `any++` follows the number result.
+// A bounded type parameter is judged through its constraint, as for arithmetic.
+fn collect_update_result_types(
+    arena: &TypeArena,
+    operand: TypeId,
+    results: &mut Vec<TypeId>,
+) -> bool {
+    match arena.get(operand) {
+        Type::Any => {
+            results.push(arena.number());
+            true
+        }
+        Type::Number | Type::NumberLiteral(_) => {
+            results.push(arena.number());
+            true
+        }
+        Type::BigInt => {
+            results.push(arena.bigint());
+            true
+        }
+        Type::Union(members) => members
+            .iter()
+            .all(|member| collect_update_result_types(arena, *member, results)),
+        Type::GenericParameter(_, _, Some(bound)) => {
+            let mut constrained_results = Vec::new();
+            if collect_update_result_types(arena, *bound, &mut constrained_results) {
+                results.push(arena.number());
+                true
+            } else {
+                false
+            }
+        }
+        _ => false,
+    }
 }
 
 fn immutable_binding_message(
@@ -536,9 +574,9 @@ pub(crate) fn resolve_assignment_target_type(
     }
 }
 
-// The arithmetic compound forms, mapped to the binary operation they stand for, so `x += y`
-// is checked with the operand rules of `x + y`. The logical forms short-circuit and the
-// rest are not modelled; both return None and the caller falls back to the right side.
+// Arithmetic and bitwise compound forms are mapped to the binary operation they stand
+// for, so `x += y` and `x <<= y` use the same operand rules as their binary counterparts.
+// The logical forms short-circuit and remain outside this arithmetic path.
 fn compound_assignment_operator(operator: AssignmentOperator) -> Option<BinaryOperator> {
     Some(match operator {
         AssignmentOperator::Addition => BinaryOperator::Addition,
@@ -547,6 +585,30 @@ fn compound_assignment_operator(operator: AssignmentOperator) -> Option<BinaryOp
         AssignmentOperator::Division => BinaryOperator::Division,
         AssignmentOperator::Remainder => BinaryOperator::Remainder,
         AssignmentOperator::Exponential => BinaryOperator::Exponential,
+        AssignmentOperator::ShiftLeft => BinaryOperator::ShiftLeft,
+        AssignmentOperator::ShiftRight => BinaryOperator::ShiftRight,
+        AssignmentOperator::ShiftRightZeroFill => BinaryOperator::ShiftRightZeroFill,
+        AssignmentOperator::BitwiseOR => BinaryOperator::BitwiseOR,
+        AssignmentOperator::BitwiseXOR => BinaryOperator::BitwiseXOR,
+        AssignmentOperator::BitwiseAnd => BinaryOperator::BitwiseAnd,
+        _ => return None,
+    })
+}
+
+fn compound_assignment_spelling(operator: AssignmentOperator) -> Option<&'static str> {
+    Some(match operator {
+        AssignmentOperator::Addition => "+=",
+        AssignmentOperator::Subtraction => "-=",
+        AssignmentOperator::Multiplication => "*=",
+        AssignmentOperator::Division => "/=",
+        AssignmentOperator::Remainder => "%=",
+        AssignmentOperator::Exponential => "**=",
+        AssignmentOperator::ShiftLeft => "<<=",
+        AssignmentOperator::ShiftRight => ">>=",
+        AssignmentOperator::ShiftRightZeroFill => ">>>=",
+        AssignmentOperator::BitwiseOR => "|=",
+        AssignmentOperator::BitwiseXOR => "^=",
+        AssignmentOperator::BitwiseAnd => "&=",
         _ => return None,
     })
 }

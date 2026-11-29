@@ -17,7 +17,7 @@ use super::super::narrow::{
 };
 use super::{
     bind_pattern, check_block_statements, check_statement, check_variable_declaration,
-    statement_leaves_flow,
+    statement_leaves_flow, statement_leaves_flow_with,
 };
 
 // Where control flow joins after an `if`. What the code after the statement sees
@@ -48,14 +48,17 @@ pub(super) fn check_if_statement(
 
     ctx.narrow.extend(true_overrides);
     check_statement(&if_stmt.consequent, scoping, ctx);
-    let consequent_always_exits = statement_leaves_flow(&if_stmt.consequent);
+    let consequent_always_exits = statement_leaves_flow_with(scoping, ctx, &if_stmt.consequent);
     let consequent_end = std::mem::replace(&mut ctx.narrow, outer_narrow.clone());
 
     let (alternate_always_exits, alternate_end) = match &if_stmt.alternate {
         Some(alternate) => {
             ctx.narrow.extend(false_overrides);
             check_statement(alternate, scoping, ctx);
-            (statement_leaves_flow(alternate), ctx.narrow.clone())
+            (
+                statement_leaves_flow_with(scoping, ctx, alternate),
+                ctx.narrow.clone(),
+            )
         }
         None => {
             let mut implicit_else = outer_narrow.clone();

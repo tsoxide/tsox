@@ -483,7 +483,8 @@ fn tsc_rank(arena: &TypeArena, member: TypeId) -> u8 {
         Type::Null => 1,
         Type::String => 2,
         Type::Number => 3,
-        Type::Boolean | Type::BooleanLiteral(_) => 4,
+        Type::BigInt => 4,
+        Type::Boolean | Type::BooleanLiteral(_) => 5,
         _ => 5,
     }
 }

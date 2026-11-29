@@ -163,6 +163,15 @@ impl Walk<'_> {
                         _ => self.walk(property.type_id, pol),
                     }
                 }
+                // Index signatures are read positions too. Omitting them made a type
+                // parameter used only as an index value look independent, so applications
+                // that differed only in that value type were compared without their args.
+                if let Some(index) = &object.string_index {
+                    self.walk(index.value, pol);
+                }
+                if let Some(index) = &object.number_index {
+                    self.walk(index.value, pol);
+                }
             }
             Type::Function(function) => self.walk_function(function, pol, false),
             // A conditional type reads its parameters in ways this walk does not model.
