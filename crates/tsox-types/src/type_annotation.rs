@@ -1480,7 +1480,7 @@ fn resolve_method_signature(
     namespace: &mut TypeNamespace,
     arena: &mut TypeArena,
 ) -> Option<PropertyEntry> {
-    if !matches!(method.kind, TSMethodSignatureKind::Method) || method.this_param.is_some() {
+    if !matches!(method.kind, TSMethodSignatureKind::Method) {
         return None;
     }
     let name: std::rc::Rc<str> = match &method.key {

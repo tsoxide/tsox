@@ -50,6 +50,7 @@ pub enum DiagnosticCode {
     PropertyNotAssignableToIndex,
     DuplicateIndexSignature,
     MissingOverrideModifier,
+    NumberIndexNotAssignableToStringIndex,
     ArithmeticOperandInvalid,
 
     // 1100s: calls
@@ -290,6 +291,7 @@ impl DiagnosticCode {
             DuplicateIndexSignature => "TSR1029",
             MissingOverrideModifier => "TSR1030",
             ArithmeticOperandInvalid => "TSR1031",
+            NumberIndexNotAssignableToStringIndex => "TSR1032",
 
             NotCallable => "TSR1101",
             ArgumentArityMismatch => "TSR1102",
@@ -522,6 +524,7 @@ impl DiagnosticCode {
             PropertyNotAssignableToIndex => 2411,
             DuplicateIndexSignature => 2374,
             MissingOverrideModifier => 4114,
+            NumberIndexNotAssignableToStringIndex => 2413,
             ArithmeticOperandInvalid => 2356,
 
             NotCallable => 2349,

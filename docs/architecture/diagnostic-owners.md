@@ -35,6 +35,7 @@ the message function that builds it, and the code areas that call that function 
 | TSR1029 | `DuplicateIndexSignature` | TS2374 | `duplicate_index_signature` | `tsox-checker/bridge/class_implements` |
 | TSR1030 | `MissingOverrideModifier` | TS4114 | `missing_override_modifier` | `tsox-checker/bridge/class_implements` |
 | TSR1031 | `ArithmeticOperandInvalid` | TS2356 | `arithmetic_operand_invalid` | `tsox-checker/bridge/expressions` |
+| TSR1032 | `NumberIndexNotAssignableToStringIndex` | TS2413 | `number_index_not_assignable_to_string_index` | `tsox-checker/bridge/class_implements` |
 | TSR1101 | `NotCallable` | TS2349 | `not_callable` | `tsox-checker/bridge/expressions` |
 | TSR1102 | `ArgumentArityMismatch` | TS2554 | `argument_arity_exact`, `argument_arity_range` | `tsox-checker/bridge/expressions` |
 | TSR1103 | `NotConstructor` | TS2351 | `not_a_constructor` | `tsox-checker/bridge/expressions` |

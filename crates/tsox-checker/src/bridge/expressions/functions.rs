@@ -13,6 +13,41 @@ use super::super::narrow::NarrowState;
 use super::super::statements::{bind_params, check_statement};
 use super::infer_expression_type;
 
+// A callback parameter at `position` when the contextual signature's rest parameter is a union
+// of tuples (`(...args: ["A", number] | ["B", string]) => void`, also through a type parameter
+// bounded by one): the union of the element each tuple has there, `undefined` where one is
+// shorter. The first parameter is then `"A" | "B"`, not the whole tuple union. None when the
+// rest is anything else, which `param_type_at` reads.
+fn rest_union_element(
+    arena: &mut crate::arena::TypeArena,
+    params: &[crate::types::Param],
+    position: usize,
+) -> Option<TypeId> {
+    let rest = params.last().filter(|p| p.rest)?;
+    let offset = position.checked_sub(params.len() - 1)?;
+    let mut ty = rest.type_id;
+    if let Type::GenericParameter(_, _, Some(bound)) = arena.get(ty) {
+        ty = *bound;
+    }
+    let Type::Union(members) = arena.get(ty).clone() else {
+        return None;
+    };
+    let mut found = Vec::with_capacity(members.len());
+    for member in members {
+        let Type::Tuple(elements) = arena.get(member).clone() else {
+            return None;
+        };
+        if elements.iter().any(|e| e.rest) {
+            return None;
+        }
+        match elements.get(offset) {
+            Some(element) => found.push(element.type_id),
+            None => found.push(arena.undefined()),
+        }
+    }
+    Some(arena.alloc_union(found))
+}
+
 // Contextual signatures supply types for unannotated callback parameters. Explicit
 // annotations always win. Rest parameters use the contextual rest-array type when
 // available; ordinary parameters use their positional type, including a rest element.
@@ -31,7 +66,9 @@ fn apply_contextual_parameter_types(
         if syntax.type_annotation.is_some() {
             continue;
         }
-        if let Some(type_id) = crate::subtyping::param_type_at(arena, &signature.params, index) {
+        if let Some(type_id) = rest_union_element(arena, &signature.params, index)
+            .or_else(|| crate::subtyping::param_type_at(arena, &signature.params, index))
+        {
             resolved.type_id = type_id;
         }
     }

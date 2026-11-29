@@ -204,6 +204,9 @@ fn is_subtype_inner(
     if is_trivial_subtype(arena, sub, sup) {
         return true;
     }
+    if is_global_function_or_object(arena, sub, sup) {
+        return true;
+    }
     // The same type parameter reached through an application that reads as it (`Id<K>` for
     // `type Id<T> = T`) is that parameter, though the application is a node of its own.
     if let (Type::GenericParameter(sub_id, _, _), Type::GenericParameter(sup_id, _, _)) =
@@ -724,8 +727,11 @@ fn function_is_subtype_with(
         // types, which a relation cannot make, so the type parameters on either side are
         // taken to match whatever they are compared with: a missed error, never a false one.
         let mut erased = binders.to_vec();
+        // A parameter position is compared the other way round (target to source), so the
+        // source's parameter is met on the target side there as well.
         for parameter in &sub.type_params {
             erased.push((parameter.id, erased_parameter()));
+            erased.push((erased_parameter(), parameter.id));
         }
         for parameter in &sup.type_params {
             erased.push((erased_parameter(), parameter.id));
@@ -774,14 +780,26 @@ fn function_is_subtype_with(
 
     let checked_positions = sub.params.len().max(sup.params.len());
     for position in 0..checked_positions {
-        if let (Some(sub_param), Some(sup_param)) = (
-            param_type_at(arena, &sub.params, position),
-            param_type_at(arena, &sup.params, position),
-        ) && !is_subtype_inner(arena, sup_param, sub_param, seen, &active_binders)
-            && !(bivariant_params
-                && is_subtype_inner(arena, sub_param, sup_param, seen, &active_binders))
-        {
-            return false;
+        let Some(sub_param) = param_type_at(arena, &sub.params, position) else {
+            continue;
+        };
+        // A target rest parameter that is a union of tuples calls with any one of them, so the
+        // source's parameter has to take the element each tuple has at this position.
+        let source_has_rest = sub.params.last().is_some_and(|p| p.rest);
+        let sup_candidates =
+            match rest_union_elements(arena, &sup.params, position).filter(|_| !source_has_rest) {
+                Some(elements) => elements,
+                None => param_type_at(arena, &sup.params, position)
+                    .into_iter()
+                    .collect(),
+            };
+        for sup_param in sup_candidates {
+            if !is_subtype_inner(arena, sup_param, sub_param, seen, &active_binders)
+                && !(bivariant_params
+                    && is_subtype_inner(arena, sub_param, sup_param, seen, &active_binders))
+            {
+                return false;
+            }
         }
     }
 
@@ -797,6 +815,37 @@ fn function_is_subtype_with(
             seen,
             &active_binders,
         )
+}
+
+// The element at `position` of each tuple, when the last parameter is a rest whose type is a
+// union of fixed tuples (or a type parameter bounded by one). None for any other parameter list.
+fn rest_union_elements(
+    arena: &TypeArena,
+    params: &[Param],
+    position: usize,
+) -> Option<Vec<TypeId>> {
+    let rest = params.last().filter(|p| p.rest)?;
+    let offset = position.checked_sub(params.len() - 1)?;
+    let mut ty = rest.type_id;
+    if let Type::GenericParameter(_, _, Some(bound)) = arena.get(ty) {
+        ty = *bound;
+    }
+    let Type::Union(members) = arena.get(ty) else {
+        return None;
+    };
+    let mut found = Vec::with_capacity(members.len());
+    for &member in members {
+        let Type::Tuple(elements) = arena.get(member) else {
+            return None;
+        };
+        if elements.iter().any(|e| e.rest) {
+            return None;
+        }
+        if let Some(element) = elements.get(offset) {
+            found.push(element.type_id);
+        }
+    }
+    Some(found)
 }
 
 fn required_param_count(params: &[Param]) -> usize {
@@ -1087,6 +1136,42 @@ fn is_sorted_by_name(properties: &[crate::types::PropertyEntry]) -> bool {
 // real relation cannot drift apart. If the cache bypassed on a rule that this
 // function did not also apply, a cached run and an uncached run could disagree, and
 // that class of bug only shows up as flaky diagnostics, never as a crash.
+// The global `Function` and `Object` interfaces, found by their members since the library
+// declares them as plain interfaces. tsc relates a value to them by kind (every function or
+// class value is a `Function`; everything but null and undefined is an `Object`) and not by
+// comparing members, which the interface's `this:` parameters and merged parts would make
+// fail for a perfectly ordinary function.
+fn is_global_function_or_object(arena: &TypeArena, sub: TypeId, sup: TypeId) -> bool {
+    let Type::Object(target) = arena.get(sup) else {
+        return false;
+    };
+    let has = |name: &str| target.properties.iter().any(|p| &*p.name == name);
+    if has("apply") && has("call") && has("bind") && has("caller") {
+        return matches!(arena.get(sub), Type::Function(_));
+    }
+    if has("hasOwnProperty")
+        && has("isPrototypeOf")
+        && has("propertyIsEnumerable")
+        && has("valueOf")
+    {
+        return matches!(
+            arena.get(sub),
+            Type::Number
+                | Type::String
+                | Type::Boolean
+                | Type::StringLiteral(_)
+                | Type::NumberLiteral(_)
+                | Type::BooleanLiteral(_)
+                | Type::Function(_)
+                | Type::Array(_)
+                | Type::NonPrimitive
+                | Type::Template(_)
+                | Type::Object(_)
+        );
+    }
+    false
+}
+
 pub fn is_trivial_subtype(arena: &TypeArena, sub: TypeId, sup: TypeId) -> bool {
     sub == sup || is_universally_compatible(arena, sub) || is_universally_compatible(arena, sup)
 }

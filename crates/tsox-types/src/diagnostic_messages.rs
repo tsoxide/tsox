@@ -153,6 +153,21 @@ pub mod messages {
         )
     }
 
+    pub fn number_index_not_assignable_to_string_index(
+        arena: &TypeArena,
+        number_index: TypeId,
+        string_index: TypeId,
+    ) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::NumberIndexNotAssignableToStringIndex,
+            format!(
+                "'number' index type '{}' is not assignable to 'string' index type '{}'.",
+                crate::type_display::display_type_unqualified(arena, number_index),
+                crate::type_display::display_type_unqualified(arena, string_index),
+            ),
+        )
+    }
+
     // `own` is the class member's type and `inherited` the base member's; tsc explains the
     // mismatch between the two under the headline.
     pub fn class_property_incompatible(

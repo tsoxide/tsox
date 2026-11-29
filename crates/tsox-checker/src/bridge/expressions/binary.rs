@@ -179,9 +179,9 @@ pub(super) fn entity_name(expr: &Expression) -> Option<String> {
     }
 }
 
-// TS2367: the two sides of `===` (or `==`, `!==`, `!=`) can never be equal. Only the clear cases
-// are reported: primitives of different kinds, two different literals, or a primitive against an
-// object, array or tuple. Unions, generics, enums and anything unmodelled are left alone.
+// TS2367: the two sides of an equality comparison are not comparable. Literal-set
+// and constrained-parameter cases are kept here because they also determine how the
+// diagnostic prints its operands; the semantic relation itself lives in SemanticQueries.
 // The literal types a type is made of, when it is one literal or a union of only literals.
 fn literal_members(ctx: &CheckContext<'_, '_>, type_id: TypeId) -> Option<Vec<TypeId>> {
     let is_literal = |id: TypeId| {
@@ -197,18 +197,7 @@ fn literal_members(ctx: &CheckContext<'_, '_>, type_id: TypeId) -> Option<Vec<Ty
     }
 }
 
-// A type parameter's constraint, when it has one. tsc reads a constrained type parameter as its
-// constraint for the overlap check, so `T extends "a" | "b"` compared with `"x"` has no overlap.
-// An unconstrained type parameter is `unknown` to tsc, which is comparable to everything, so it
-// returns None and the caller leaves the comparison alone.
-fn constraint_of(ctx: &CheckContext<'_, '_>, type_id: TypeId) -> Option<TypeId> {
-    match ctx.arena.get(type_id) {
-        Type::GenericParameter(_, _, Some(bound)) => Some(*bound),
-        _ => None,
-    }
-}
-
-fn comparison_has_no_overlap(ctx: &CheckContext<'_, '_>, left: TypeId, right: TypeId) -> bool {
+fn comparison_has_no_overlap(ctx: &mut CheckContext<'_, '_>, left: TypeId, right: TypeId) -> bool {
     // Two sets of literals with no member in common (`"a" | "b"` against `"c"`).
     if let (Some(left_members), Some(right_members)) =
         (literal_members(ctx, left), literal_members(ctx, right))
@@ -219,57 +208,10 @@ fn comparison_has_no_overlap(ctx: &CheckContext<'_, '_>, left: TypeId, right: Ty
                 .any(|r| ctx.arena.get(*l) == ctx.arena.get(*r))
         });
     }
-    // A constrained type parameter reads as its constraint: `T extends "a" | "b"` against `"x"`
-    // is the same as `"a" | "b"` against `"x"`. Resolve both sides once and re-run the check.
-    let (left_resolved, right_resolved) =
-        match (constraint_of(ctx, left), constraint_of(ctx, right)) {
-            (Some(l), Some(r)) => (Some(l), Some(r)),
-            (Some(l), None) => (Some(l), Some(right)),
-            (None, Some(r)) => (Some(left), Some(r)),
-            (None, None) => (None, None),
-        };
-    if let (Some(l), Some(r)) = (left_resolved, right_resolved) {
-        if l != left || r != right {
-            return comparison_has_no_overlap(ctx, l, r);
-        }
-    }
-    #[derive(PartialEq, Clone, Copy)]
-    enum Kind {
-        String,
-        Number,
-        Boolean,
-        Composite,
-        Other,
-    }
-    let kind_of = |type_id: TypeId| match ctx.arena.get(type_id) {
-        Type::String | Type::StringLiteral(_) => Kind::String,
-        Type::Number | Type::NumberLiteral(_) => Kind::Number,
-        Type::Boolean | Type::BooleanLiteral(_) => Kind::Boolean,
-        Type::Object(object)
-            if object.properties.iter().any(|p| !p.optional) && object.string_index.is_none() =>
-        {
-            Kind::Composite
-        }
-        Type::Array(_) | Type::Tuple(_) => Kind::Composite,
-        _ => Kind::Other,
-    };
-    let (left_kind, right_kind) = (kind_of(left), kind_of(right));
-    if left_kind == Kind::Other || right_kind == Kind::Other {
-        return false;
-    }
-    if left_kind == Kind::Composite && right_kind == Kind::Composite {
-        return false;
-    }
-    if left_kind != right_kind {
-        return true;
-    }
-    // The same primitive kind: only two different literals cannot meet.
-    match (ctx.arena.get(left), ctx.arena.get(right)) {
-        (Type::StringLiteral(a), Type::StringLiteral(b)) => a != b,
-        (Type::NumberLiteral(a), Type::NumberLiteral(b)) => a != b,
-        (Type::BooleanLiteral(a), Type::BooleanLiteral(b)) => a != b,
-        _ => false,
-    }
+    // Constraint expansion, union handling, and the comparison-specific rules for
+    // unrelated object/function shapes and distinct open type parameters all live in
+    // SemanticQueries. The bridge only owns diagnostic selection and rendering.
+    !ctx.semantic().is_comparable(left, right)
 }
 
 pub(super) fn infer_binary_expression_type(
@@ -331,12 +273,11 @@ pub(super) fn infer_binary_expression_type(
         | BinaryOperator::GreaterThan
         | BinaryOperator::GreaterEqualThan => {
             // tsc accepts a relational comparison when either side is any, when both sides
-            // are numeric (each assignable to number or bigint), or when neither is numeric
-            // and the two are comparable (related in some direction: the same type, two
-            // strings, two instances of a shared base). That third branch is why `date <
-            // date` and `obj < obj` pass while `string < number` and two unrelated
-            // interfaces are TS2365, one error on the whole expression. Literal types are
-            // widened to their base primitive first, so `"a" < "b"` reads as string <
+            // are numeric, or when neither is numeric and the operands satisfy
+            // TypeScript's symmetric `areTypesComparable` relation. Equality uses
+            // the same relation with its nullable-target exception. The additional
+            // numeric branch is why `1 < 2` is accepted while `string < number` is TS2365.
+            // Literal types are widened to their base primitive first, so `"a" < "b"` reads as string <
             // string and a union of number literals counts as numeric.
             let error_ty = ctx.arena.error();
             if left == error_ty || right == error_ty {
@@ -360,7 +301,7 @@ pub(super) fn infer_binary_expression_type(
             let ok = if left_numeric && right_numeric {
                 true
             } else if !left_numeric && !right_numeric {
-                relational_comparable(ctx, left, right)
+                ctx.semantic().is_comparable(left, right)
             } else {
                 false
             };
@@ -538,71 +479,6 @@ fn widen_for_comparison(ctx: &CheckContext<'_, '_>, id: TypeId) -> TypeId {
         return id;
     }
     crate::types::widen(&ctx.arena, id)
-}
-
-// Whether a type parameter or a union holding one is a member: tsc's comparable relation
-// reads a type parameter as its constraint, and an unconstrained one as unknown, which is
-// comparable to everything. Where this checker cannot decide the instantiation, staying
-// quiet is right.
-fn generic_like(ctx: &CheckContext<'_, '_>, id: TypeId) -> bool {
-    match ctx.arena.get(id) {
-        Type::GenericParameter(..) => true,
-        Type::Union(members) => members
-            .iter()
-            .any(|&m| matches!(ctx.arena.get(m), Type::GenericParameter(..))),
-        _ => false,
-    }
-}
-
-// tsc's comparable relation is looser than assignability, and the difference shows in
-// the corpus: a type parameter is comparable to everything, method and construct
-// signatures compare their parameters bivariantly, and arrays compare element-wise.
-// This approximation accepts exactly those shapes besides plain assignability, so the
-// comparisons it still rejects are the ones with nothing in common: two primitives of
-// different kinds, a primitive against an object, and two objects sharing no member.
-fn relational_comparable(ctx: &mut CheckContext<'_, '_>, left: TypeId, right: TypeId) -> bool {
-    if generic_like(ctx, left) || generic_like(ctx, right) {
-        return true;
-    }
-    // tsc's comparable relation holds for a union on either side when any one member is
-    // comparable (`"ABC" | "XYZ" | number` against `string` is fine through the string
-    // literals). Each literal member is widened first, as for a plain comparison.
-    for (union_side, other) in [(left, right), (right, left)] {
-        if let Type::Union(members) = ctx.arena.get(union_side) {
-            let members = members.iter().copied().collect::<Vec<_>>();
-            return members.into_iter().any(|member| {
-                let member = crate::types::widen(&ctx.arena, member);
-                let other = widen_for_comparison(ctx, other);
-                relational_comparable(ctx, member, other)
-            });
-        }
-    }
-    if ctx.semantic().is_assignable(left, right) || ctx.semantic().is_assignable(right, left) {
-        return true;
-    }
-    let shape_compatible = |ctx: &CheckContext<'_, '_>, a: TypeId, b: TypeId| match (
-        ctx.arena.get(a),
-        ctx.arena.get(b),
-    ) {
-        // Two function types (a plain one or a `new (...) => T` construct signature):
-        // bivariance means this stays quiet.
-        (Type::Function(_), Type::Function(_)) => true,
-        // Two arrays or tuples: element-wise comparability, quiet.
-        (Type::Array(_), Type::Array(_))
-        | (Type::Array(_), Type::Tuple(_))
-        | (Type::Tuple(_), Type::Array(_))
-        | (Type::Tuple(_), Type::Tuple(_)) => true,
-        // Two object shapes: sharing a member name is what bivariance turns into a
-        // match, so any shared name keeps this quiet.
-        (Type::Object(a_obj), Type::Object(b_obj)) => a_obj.properties.iter().any(|a_prop| {
-            b_obj
-                .properties
-                .iter()
-                .any(|b_prop| a_prop.name == b_prop.name)
-        }),
-        _ => false,
-    };
-    shape_compatible(ctx, left, right)
 }
 
 // Both mismatch sites above (`+` and the arithmetic group) need the same

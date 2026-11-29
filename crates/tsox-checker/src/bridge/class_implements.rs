@@ -331,14 +331,46 @@ fn check_interface<'ast>(
     interface: &oxc_ast::ast::TSInterfaceDeclaration<'ast>,
     ctx: &mut CheckContext<'ast, '_>,
 ) {
-    check_index_signatures(&interface.body.body, ctx);
+    let derived = match ctx.namespace.resolve(&interface.id.name, &mut ctx.arena) {
+        Resolution::Resolved(derived) => Some(derived),
+        _ => None,
+    };
+    // Duplicate index declarations are syntax/shape errors even if another part of
+    // the interface failed to resolve, so keep that pass independent of resolution.
+    // One interface, one report: tsc anchors the number-versus-string index error on the first
+    // declaration that writes the number signature, else the first that writes the string
+    // one, else the interface name, so only that declaration part reports.
+    let parts = ctx.namespace.interface_parts(&interface.id.name);
+    let writes = |part: &oxc_ast::ast::TSInterfaceDeclaration<'_>, number: bool| {
+        part.body.body.iter().any(|member| match member {
+            oxc_ast::ast::TSSignature::TSIndexSignature(signature) => matches!(
+                (&signature.parameter.type_annotation.type_annotation, number),
+                (oxc_ast::ast::TSType::TSNumberKeyword(_), true)
+                    | (oxc_ast::ast::TSType::TSStringKeyword(_), false)
+            ),
+            _ => false,
+        })
+    };
+    let anchor = parts
+        .iter()
+        .find(|part| writes(part, true))
+        .or_else(|| parts.iter().find(|part| writes(part, false)))
+        .or_else(|| parts.first())
+        .copied();
+    let is_anchor = anchor.is_none_or(|part| std::ptr::eq(part, interface));
+    check_index_signatures(
+        &interface.body.body,
+        derived,
+        interface.id.span,
+        is_anchor,
+        ctx,
+    );
+    let Some(derived) = derived else {
+        return;
+    };
     if interface.extends.is_empty() {
         return;
     }
-    let Resolution::Resolved(derived) = ctx.namespace.resolve(&interface.id.name, &mut ctx.arena)
-    else {
-        return;
-    };
     for heritage in &interface.extends {
         let Some(base) = crate::type_annotation::resolve_interface_base(
             heritage,
@@ -435,6 +467,9 @@ fn first_incompatible_index(
 
 fn check_index_signatures<'ast>(
     members: &[oxc_ast::ast::TSSignature<'ast>],
+    resolved: Option<crate::arena::TypeId>,
+    declaration_span: oxc_span::Span,
+    is_anchor: bool,
     ctx: &mut CheckContext<'ast, '_>,
 ) {
     use oxc_ast::ast::{TSSignature, TSType};
@@ -468,6 +503,73 @@ fn check_index_signatures<'ast>(
             &mut ctx.arena,
         );
     }
+
+    // A numeric property key is also observable as a string key in JavaScript.
+    // Therefore every value admitted by a number index signature must also fit
+    // the string index signature. Read the effective indexes from the resolved
+    // interface so inherited and merged declarations participate in the same
+    // relation; retain the locally resolved values as a fallback for partially
+    // resolved declarations.
+    let resolved_object = match resolved.map(|id| ctx.arena.get(id)) {
+        Some(crate::types::Type::Object(object)) => Some(object.clone()),
+        _ => None,
+    };
+    let effective_string_index = resolved_object
+        .as_ref()
+        .and_then(|object| object.string_index.as_ref().map(|index| index.value))
+        .or(string_index);
+    let effective_number_index = resolved_object
+        .as_ref()
+        .and_then(|object| object.number_index.as_ref().map(|index| index.value))
+        .or(number_index);
+    // A primitive is read through its apparent type by tsc (`string` has a `length`), which the
+    // relation here does not model: leave a primitive against an object type alone.
+    let primitive_vs_object = |ctx: &CheckContext<'ast, '_>,
+                               number: crate::arena::TypeId,
+                               string: crate::arena::TypeId| {
+        matches!(
+            ctx.arena.get(number),
+            crate::types::Type::String
+                | crate::types::Type::Number
+                | crate::types::Type::Boolean
+                | crate::types::Type::StringLiteral(_)
+                | crate::types::Type::NumberLiteral(_)
+                | crate::types::Type::BooleanLiteral(_)
+        ) && matches!(ctx.arena.get(string), crate::types::Type::Object(_))
+    };
+    if is_anchor
+        && let (Some(number), Some(string)) = (effective_number_index, effective_string_index)
+        && !primitive_vs_object(ctx, number, string)
+        && !crate::subtyping::is_subtype(&ctx.arena, number, string)
+    {
+        let span = members
+            .iter()
+            .find_map(|member| match member {
+                TSSignature::TSIndexSignature(signature)
+                    if matches!(
+                        &signature.parameter.type_annotation.type_annotation,
+                        TSType::TSNumberKeyword(_)
+                    ) =>
+                {
+                    Some(signature.parameter.span)
+                }
+                _ => None,
+            })
+            .or_else(|| {
+                members.iter().find_map(|member| match member {
+                    TSSignature::TSIndexSignature(signature) => Some(signature.parameter.span),
+                    _ => None,
+                })
+            })
+            .unwrap_or(declaration_span);
+        ctx.error(
+            crate::diagnostic_messages::messages::number_index_not_assignable_to_string_index(
+                &ctx.arena, number, string,
+            ),
+            span,
+        );
+    }
+
     for member in members {
         let TSSignature::TSPropertySignature(property) = member else {
             continue;
@@ -497,6 +599,54 @@ fn check_index_signatures<'ast>(
                         &ctx.arena, &name, own, label, index,
                     ),
                     property.key.span(),
+                );
+            }
+        }
+    }
+
+    // Method signatures are named properties too. The namespace resolver builds
+    // their function type (including overloads), so use the resolved property
+    // rather than trying to reconstruct a function type from the method AST.
+    let Some(resolved) = resolved else {
+        return;
+    };
+    let crate::types::Type::Object(object) = ctx.arena.get(resolved).clone() else {
+        return;
+    };
+    let mut checked_methods = std::collections::HashSet::new();
+    for member in members {
+        let TSSignature::TSMethodSignature(method) = member else {
+            continue;
+        };
+        let Some(name) = method.key.static_name() else {
+            continue;
+        };
+        if !checked_methods.insert(name.to_string()) {
+            continue;
+        }
+        let Some(property) = object
+            .properties
+            .iter()
+            .find(|property| *property.name == *name)
+        else {
+            continue;
+        };
+        let numeric = name.parse::<f64>().is_ok();
+        for (index, label) in [
+            (string_index, "string"),
+            (number_index.filter(|_| numeric), "number"),
+        ] {
+            let Some(index) = index else { continue };
+            if !crate::subtyping::is_subtype(&ctx.arena, property.type_id, index) {
+                ctx.error(
+                    crate::diagnostic_messages::messages::property_not_assignable_to_index(
+                        &ctx.arena,
+                        &name,
+                        property.type_id,
+                        label,
+                        index,
+                    ),
+                    method.key.span(),
                 );
             }
         }

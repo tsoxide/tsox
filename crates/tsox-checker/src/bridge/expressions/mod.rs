@@ -443,9 +443,9 @@ pub(super) fn import_specifier_text(source: &Expression<'_>) -> Option<String> {
 // type — the common case at the top of a sequence of comparisons — keep it literal, so
 // `comparison_has_no_overlap` reports the mismatch exactly as tsc does.
 //
-// The narrowed-to-`never` case is left to `comparison_has_no_overlap`: `Never` reads as
-// `Kind::Other`, the function returns `false`, and no TS2367 is reported, matching tsc's
-// silence inside the true branch of an impossible comparison.
+// The narrowed-to-`never` case is left to `SemanticQueries::is_comparable`: `never` is
+// assignable to every type, so the relation stays comparable and does not report TS2367,
+// matching tsc's silence inside the true branch of an impossible comparison.
 //
 // One tsox-specific gap remains: tsox's flow analysis does not narrow a literal binding to
 // `never` after an always-true comparison that ends in `break`/`continue`/`return`/`throw`

@@ -1012,6 +1012,19 @@ impl<'a> TypeNamespace<'a> {
         Some(substitute_type_params(arena, found, &bindings))
     }
 
+    /// Every declaration part of the interface called `name`, in source order.
+    pub fn interface_parts(&self, name: &str) -> Vec<&'a TSInterfaceDeclaration<'a>> {
+        let name = &*self.canonical(name);
+        let mut parts = Vec::new();
+        if let Some(DeclKind::Interface(first)) = self.entries.get(name).map(|e| e.kind) {
+            parts.push(first);
+        }
+        if let Some(rest) = self.merged_interface_parts.get(name) {
+            parts.extend(rest.iter().copied());
+        }
+        parts
+    }
+
     pub fn declared_type_param_decl(
         &self,
         name: &str,

@@ -1,4 +1,4 @@
-use crate::arena::{TypeArena, TypeId};
+use crate::arena::{PairStack, TypeArena, TypeId};
 use crate::fxhash::FxHashMap;
 use crate::subtyping;
 use crate::types::Type;
@@ -88,6 +88,7 @@ impl RelationCache {
 pub enum Relation {
     Subtype,
     Disjoint,
+    Comparable,
 }
 
 pub struct SemanticQueries<'a> {
@@ -161,6 +162,198 @@ impl<'a> SemanticQueries<'a> {
         result
     }
 
+    /// Whether two types can be compared under TypeScript's comparison relation.
+    ///
+    /// This is not mathematical set intersection. It mirrors TypeScript's
+    /// `areTypesComparable`: either directional comparable relation may establish
+    /// compatibility, and a union remains comparable when any constituent pair is
+    /// comparable. Two distinct unconstrained type parameters are not comparable.
+    #[cfg(test)]
+    fn cache_len(&self) -> usize {
+        self.cache.len()
+    }
+
+    pub fn is_comparable(&mut self, a: TypeId, b: TypeId) -> bool {
+        self.is_comparable_inner(a, b, &mut PairStack::new())
+    }
+
+    fn comparable_direction(&mut self, source: TypeId, target: TypeId) -> bool {
+        // The structured relation starts with the same directional property and
+        // signature checks as assignability. Comparability is symmetric at the
+        // public boundary, so the reverse direction is checked by the caller.
+        self.is_assignable(source, target)
+    }
+
+    fn array_tuple_types_may_overlap(
+        &mut self,
+        a: TypeId,
+        b: TypeId,
+        active: &mut PairStack,
+    ) -> bool {
+        let left = self.arena.get(a).clone();
+        let right = self.arena.get(b).clone();
+        match (left, right) {
+            (Type::Array(left), Type::Array(right)) => {
+                self.is_comparable_inner(left, right, active)
+            }
+            (Type::Array(element), Type::Tuple(elements))
+            | (Type::Tuple(elements), Type::Array(element)) => elements
+                .iter()
+                .all(|item| self.is_comparable_inner(element, item.type_id, active)),
+            (Type::Tuple(left), Type::Tuple(right)) => {
+                left.len() == right.len()
+                    && left.iter().zip(&right).all(|(left, right)| {
+                        self.is_comparable_inner(left.type_id, right.type_id, active)
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    // Two plain object types, compared property by property under the comparable relation: one
+    // side must have every property the other requires, and each shared property's types must
+    // themselves be comparable (`{ a: 1; b: string }` and `{ a: number; b: "a" }` are, as each
+    // pair of members is). Either direction is enough.
+    fn objects_comparable(&mut self, a: TypeId, b: TypeId, active: &mut PairStack) -> bool {
+        let (Type::Object(left), Type::Object(right)) =
+            (self.arena.get(a).clone(), self.arena.get(b).clone())
+        else {
+            return false;
+        };
+        // An index signature is a member too: both sides write it and the value types are
+        // comparable, or neither does. A side without the signature does not meet one that has it.
+        for (l, r) in [
+            (left.string_index.as_ref(), right.string_index.as_ref()),
+            (left.number_index.as_ref(), right.number_index.as_ref()),
+        ] {
+            match (l, r) {
+                (Some(l), Some(r)) => {
+                    if !self.is_comparable_inner(l.value, r.value, active) {
+                        return false;
+                    }
+                }
+                (None, None) => {}
+                _ => return false,
+            }
+        }
+        let covers = |this: &mut Self,
+                      source: &crate::types::ObjectType,
+                      target: &crate::types::ObjectType,
+                      active: &mut PairStack| {
+            target.properties.iter().all(|wanted| {
+                match source
+                    .properties
+                    .iter()
+                    .find(|have| have.name == wanted.name)
+                {
+                    Some(have) => this.is_comparable_inner(have.type_id, wanted.type_id, active),
+                    None => wanted.optional,
+                }
+            })
+        };
+        covers(self, &left, &right, active) || covers(self, &right, &left, active)
+    }
+
+    fn is_comparable_inner(&mut self, a: TypeId, b: TypeId, active: &mut PairStack) -> bool {
+        let (first, second) = if a.index() <= b.index() {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let key = (Relation::Comparable, first, second);
+        if let Some(cached) = self.cache.get(&key) {
+            return cached;
+        }
+        if active.contains(&(first, second)) {
+            // Recursive constraints and recursive unions are treated conservatively:
+            // revisiting a pair is not evidence that the types are disjoint.
+            return true;
+        }
+        if a == b {
+            self.cache.insert(key, true);
+            return true;
+        }
+        // Enum identity is stricter than the literal union behind an enum. Two
+        // different enums with the same underlying values are still unrelated.
+        if let Some(related) = self.arena.enum_related(a, b) {
+            self.cache.insert(key, related);
+            return related;
+        }
+
+        active.push((first, second));
+        // TypeScript decomposes unions before applying the type-parameter rules.
+        // This order matters for `(T | number)` compared with `U`: even if both
+        // parameters have the same concrete constraint, neither union member is
+        // necessarily comparable to the other parameter.
+        let result = if let Type::Union(members) = self.arena.get(a) {
+            let members = members.clone();
+            members
+                .into_iter()
+                .any(|member| self.is_comparable_inner(member, b, active))
+        } else if let Type::Union(members) = self.arena.get(b) {
+            let members = members.clone();
+            members
+                .into_iter()
+                .any(|member| self.is_comparable_inner(a, member, active))
+        } else {
+            let left_parameter = match self.arena.get(a) {
+                Type::GenericParameter(id, _, bound) => Some((*id, *bound)),
+                _ => None,
+            };
+            let right_parameter = match self.arena.get(b) {
+                Type::GenericParameter(id, _, bound) => Some((*id, *bound)),
+                _ => None,
+            };
+
+            match (left_parameter, right_parameter) {
+                // TypeScript's comparable relation deliberately does not compare two
+                // independent type parameters merely because their constraints happen
+                // to be the same. It only relates them when one parameter's constraint
+                // chain actually names the other parameter (T extends U).
+                (Some((left_id, left_bound)), Some((right_id, right_bound))) => {
+                    left_bound.is_some_and(|bound| {
+                        constraint_mentions_parameter(self.arena, bound, right_id, &mut Vec::new())
+                    }) || right_bound.is_some_and(|bound| {
+                        constraint_mentions_parameter(self.arena, bound, left_id, &mut Vec::new())
+                    })
+                }
+                // A single type parameter is compared through its constraint. An
+                // unconstrained parameter has the implicit `unknown` constraint, which
+                // can overlap a concrete type; this is why T vs number is not the same
+                // case as two unrelated parameters T vs U.
+                (Some((_, Some(bound))), None) => self.is_comparable_inner(bound, b, active),
+                (None, Some((_, Some(bound)))) => self.is_comparable_inner(a, bound, active),
+                (Some((_, None)), None) | (None, Some((_, None))) => true,
+                (None, None) => {
+                    if self.comparable_direction(a, b) || self.comparable_direction(b, a) {
+                        true
+                    } else if distinct_literal_values(self.arena, a, b)
+                        || definitely_unrelated_comparison_types(self.arena, a, b)
+                    {
+                        false
+                    } else if matches!(self.arena.get(a), Type::Array(_) | Type::Tuple(_))
+                        && matches!(self.arena.get(b), Type::Array(_) | Type::Tuple(_))
+                    {
+                        self.array_tuple_types_may_overlap(a, b, active)
+                    } else if comparison_object_like(self.arena, a)
+                        && comparison_object_like(self.arena, b)
+                    {
+                        // Structured object-like types must establish a real
+                        // structural relation. A shared property name alone does
+                        // not imply overlap.
+                        signatures_leniently_comparable(self.arena, a, b)
+                            || self.objects_comparable(a, b, active)
+                    } else {
+                        true
+                    }
+                }
+            }
+        };
+        active.pop();
+        self.cache.insert(key, result);
+        result
+    }
+
     /// Whether no value can belong to both types. True only when that is certain; see
     /// subtyping::is_disjoint for why an undecidable pair answers false.
     ///
@@ -186,6 +379,166 @@ impl<'a> SemanticQueries<'a> {
     }
 }
 
+// True when a type-parameter constraint reaches another type parameter through
+// parameter constraints and union/intersection composition. The comparable relation
+// uses this narrow rule for T vs U: equal concrete bounds are not enough, but
+// `T extends U` (including a chain of parameter constraints) is related.
+fn constraint_mentions_parameter(
+    arena: &TypeArena,
+    constraint: TypeId,
+    target: crate::types::TypeParameterId,
+    active: &mut Vec<TypeId>,
+) -> bool {
+    if active.contains(&constraint) {
+        return false;
+    }
+    active.push(constraint);
+    let result = match arena.get(constraint) {
+        Type::GenericParameter(id, _, bound) => {
+            *id == target
+                || bound.is_some_and(|bound| {
+                    constraint_mentions_parameter(arena, bound, target, active)
+                })
+        }
+        Type::Union(members) | Type::Intersection(members) => members
+            .iter()
+            .any(|&member| constraint_mentions_parameter(arena, member, target, active)),
+        _ => false,
+    };
+    active.pop();
+    result
+}
+
+// Equality comparison has its own relation. Do not change `is_disjoint`: that
+// query answers a stricter mathematical question and is used by flow narrowing.
+//
+// `Object` (capital O) is the global wrapper type and remains comparable with
+// primitives. An alias of it is followed to the original declaration so aliases
+// do not accidentally acquire the stricter `object` keyword semantics.
+fn comparison_global_object(arena: &TypeArena, id: TypeId) -> bool {
+    let mut current = id;
+    // Aliases and applications are transparent here, but a malformed recursive
+    // alias must not turn a semantic query into unbounded recursion.
+    for _ in 0..8 {
+        if arena.display_name(current) == Some("Object") {
+            return true;
+        }
+        match arena.raw(current) {
+            Type::Named(_, inner) | Type::App(_, _, inner) if *inner != current => {
+                current = *inner;
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+// Signatures tsc instantiates or reads loosely when relating by comparability: a generic
+// signature (its type parameters take whatever the other side needs) and an optional
+// parameter (which also admits `undefined`, so two unrelated parameter types still overlap
+// there). Only the pairs of function types, or objects sharing a method name, are asked.
+fn signatures_leniently_comparable(arena: &TypeArena, a: TypeId, b: TypeId) -> bool {
+    let lenient = |f: &crate::types::FunctionType, g: &crate::types::FunctionType| {
+        !f.type_params.is_empty()
+            || !g.type_params.is_empty()
+            || f.params.iter().any(|p| p.optional)
+            || g.params.iter().any(|p| p.optional)
+    };
+    match (arena.get(a), arena.get(b)) {
+        (Type::Function(f), Type::Function(g)) => lenient(f, g),
+        (Type::Object(left), Type::Object(right)) => left.properties.iter().any(|l| {
+            right.properties.iter().any(|r| {
+                l.name == r.name
+                    && matches!(
+                        (arena.get(l.type_id), arena.get(r.type_id)),
+                        (Type::Function(f), Type::Function(g)) if lenient(f, g)
+                    )
+            })
+        }),
+        _ => false,
+    }
+}
+
+fn comparison_object_like(arena: &TypeArena, id: TypeId) -> bool {
+    if comparison_global_object(arena, id) {
+        return false;
+    }
+    match arena.get(id) {
+        Type::Object(_)
+        | Type::Function(_)
+        | Type::Array(_)
+        | Type::Tuple(_)
+        | Type::NonPrimitive => true,
+        Type::Intersection(members) => {
+            members
+                .iter()
+                .any(|&member| comparison_object_like(arena, member))
+                && comparison_domain(arena, id).is_none()
+        }
+        _ => false,
+    }
+}
+
+fn comparison_domain(arena: &TypeArena, id: TypeId) -> Option<subtyping::PrimitiveDomain> {
+    // `void` behaves like undefined for this check, but `null` and `undefined`
+    // are kept conservative because their comparability depends on strictNullChecks,
+    // which is not part of this option-independent semantic query.
+    match arena.get(id) {
+        Type::Void => Some(subtyping::PrimitiveDomain::Undefined),
+        ty @ (Type::String
+        | Type::Number
+        | Type::Boolean
+        | Type::StringLiteral(_)
+        | Type::NumberLiteral(_)
+        | Type::BooleanLiteral(_)) => subtyping::primitive_domain(ty),
+        Type::Intersection(members) => {
+            let mut domain = None;
+            for &member in members {
+                if let Some(next) = comparison_domain(arena, member) {
+                    if domain.is_some_and(|current| current != next) {
+                        return None;
+                    }
+                    domain = Some(next);
+                }
+            }
+            domain
+        }
+        _ => None,
+    }
+}
+
+fn distinct_literal_values(arena: &TypeArena, a: TypeId, b: TypeId) -> bool {
+    match (arena.get(a), arena.get(b)) {
+        (Type::StringLiteral(left), Type::StringLiteral(right)) => left != right,
+        (Type::NumberLiteral(left), Type::NumberLiteral(right)) => left != right,
+        (Type::BooleanLiteral(left), Type::BooleanLiteral(right)) => left != right,
+        _ => false,
+    }
+}
+
+fn definitely_unrelated_comparison_types(arena: &TypeArena, a: TypeId, b: TypeId) -> bool {
+    if let (Some(left), Some(right)) = (comparison_domain(arena, a), comparison_domain(arena, b))
+        && left != right
+    {
+        return true;
+    }
+
+    // A weak object (nothing required) reads like a primitive's apparent type, so `string` is
+    // comparable to `{ toLowerCase?(): string }`; against another object it still counts.
+    let strict_object = |id: TypeId| {
+        comparison_object_like(arena, id)
+            && !matches!(
+                arena.get(id),
+                Type::Object(object)
+                    if object.properties.iter().all(|p| p.optional)
+                        && object.string_index.is_none()
+                        && object.number_index.is_none()
+            )
+    };
+    (strict_object(a) && comparison_domain(arena, b).is_some())
+        || (strict_object(b) && comparison_domain(arena, a).is_some())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{RelationCache, SemanticQueries};
@@ -200,6 +553,376 @@ mod tests {
 
         assert!(queries.is_assignable(arena.string(), arena.unknown()));
         assert!(!queries.is_assignable(arena.number(), arena.string()));
+    }
+
+    #[test]
+    fn comparison_relation_preserves_distinct_enum_identity() {
+        use crate::types::Type;
+
+        let mut arena = TypeArena::new();
+        let one = arena.alloc(Type::NumberLiteral(1.0));
+        let (first, _) = arena.build_enum("First", vec![("A".into(), one)]);
+        let (second, _) = arena.build_enum("Second", vec![("A".into(), one)]);
+        let mut cache = RelationCache::default();
+        let mut queries = SemanticQueries::new(&arena, &mut cache);
+
+        assert!(!queries.is_comparable(first, second));
+        assert!(queries.is_comparable(first, arena.number()));
+    }
+
+    #[test]
+    fn comparison_relation_is_symmetric_and_shares_one_cache_entry() {
+        let arena = TypeArena::new();
+        let mut cache = RelationCache::default();
+        let mut queries = SemanticQueries::new(&arena, &mut cache);
+
+        assert!(!queries.is_comparable(arena.string(), arena.number()));
+        let after_first = queries.cache_len();
+        assert!(!queries.is_comparable(arena.number(), arena.string()));
+        // The reverse order is the same question: it adds nothing.
+        assert_eq!(queries.cache_len(), after_first);
+    }
+
+    #[test]
+    fn comparison_relation_detects_unrelated_object_shapes() {
+        use crate::types::{ObjectType, PropModifiers, PropertyEntry, Type};
+
+        let mut arena = TypeArena::new();
+        let string = arena.string();
+        let number = arena.number();
+        let left = arena.alloc(Type::Object(ObjectType::new(vec![PropertyEntry {
+            order: Default::default(),
+            name: "value".into(),
+            type_id: string,
+            optional: false,
+            is_method: false,
+            modifiers: PropModifiers::default(),
+        }])));
+        let conflicting = arena.alloc(Type::Object(ObjectType::new(vec![PropertyEntry {
+            order: Default::default(),
+            name: "value".into(),
+            type_id: number,
+            optional: false,
+            is_method: false,
+            modifiers: PropModifiers::default(),
+        }])));
+        let unrelated = arena.alloc(Type::Object(ObjectType::new(vec![PropertyEntry {
+            order: Default::default(),
+            name: "other".into(),
+            type_id: number,
+            optional: false,
+            is_method: false,
+            modifiers: PropModifiers::default(),
+        }])));
+        let mut cache = RelationCache::default();
+        let mut queries = SemanticQueries::new(&arena, &mut cache);
+
+        assert!(!queries.is_comparable(left, conflicting));
+        assert!(!queries.is_comparable(left, unrelated));
+        assert!(queries.is_comparable(left, left));
+    }
+
+    #[test]
+    fn comparison_relation_rejects_objects_that_only_share_one_of_two_required_members() {
+        use crate::types::{ObjectType, PropModifiers, PropertyEntry, Type};
+
+        let mut arena = TypeArena::new();
+        let string = arena.string();
+        let number = arena.number();
+        let boolean = arena.boolean();
+        let left = arena.alloc(Type::Object(ObjectType::new(vec![
+            PropertyEntry {
+                order: Default::default(),
+                name: "shared".into(),
+                type_id: string,
+                optional: false,
+                is_method: false,
+                modifiers: PropModifiers::default(),
+            },
+            PropertyEntry {
+                order: Default::default(),
+                name: "leftOnly".into(),
+                type_id: number,
+                optional: false,
+                is_method: false,
+                modifiers: PropModifiers::default(),
+            },
+        ])));
+        let right = arena.alloc(Type::Object(ObjectType::new(vec![
+            PropertyEntry {
+                order: Default::default(),
+                name: "shared".into(),
+                type_id: string,
+                optional: false,
+                is_method: false,
+                modifiers: PropModifiers::default(),
+            },
+            PropertyEntry {
+                order: Default::default(),
+                name: "rightOnly".into(),
+                type_id: boolean,
+                optional: false,
+                is_method: false,
+                modifiers: PropModifiers::default(),
+            },
+        ])));
+        let mut cache = RelationCache::default();
+        let mut queries = SemanticQueries::new(&arena, &mut cache);
+
+        // A common property is not sufficient when the other required members
+        // are missing in both directions.
+        assert!(!queries.is_comparable(left, right));
+    }
+
+    #[test]
+    fn comparison_relation_does_not_apply_weak_target_common_property_checks() {
+        use crate::types::{ObjectType, PropModifiers, PropertyEntry, Type};
+
+        let mut arena = TypeArena::new();
+        let string = arena.string();
+        let source = arena.alloc(Type::Object(ObjectType::new(vec![PropertyEntry {
+            order: Default::default(),
+            name: "sourceOnly".into(),
+            type_id: string,
+            optional: false,
+            is_method: false,
+            modifiers: PropModifiers::default(),
+        }])));
+        let weak_target = arena.alloc(Type::Object(ObjectType::new(vec![PropertyEntry {
+            order: Default::default(),
+            name: "targetOnly".into(),
+            type_id: string,
+            optional: true,
+            is_method: false,
+            modifiers: PropModifiers::default(),
+        }])));
+        let mut cache = RelationCache::default();
+        let mut queries = SemanticQueries::new(&arena, &mut cache);
+
+        // TS6 only applies the common-property check to unit sources. This is an
+        // ordinary object source, so the weak optional target remains comparable.
+        assert!(queries.is_comparable(source, weak_target));
+    }
+
+    #[test]
+    fn comparison_relation_does_not_overlap_arrays_with_disjoint_element_types() {
+        use crate::types::Type;
+
+        let mut arena = TypeArena::new();
+        let number = arena.number();
+        let string = arena.string();
+        let numbers = arena.alloc(Type::Array(number));
+        let strings = arena.alloc(Type::Array(string));
+        let mut cache = RelationCache::default();
+        let mut queries = SemanticQueries::new(&arena, &mut cache);
+
+        assert!(!queries.is_comparable(numbers, strings));
+    }
+
+    #[test]
+    fn comparison_relation_detects_call_construct_and_index_signature_mismatches() {
+        use crate::types::{FunctionType, IndexSignature, ObjectType, Param, Type};
+
+        let mut arena = TypeArena::new();
+        let string = arena.string();
+        let number = arena.number();
+        let call = arena.alloc(Type::Function(FunctionType {
+            params: Vec::new(),
+            return_type: string,
+            type_params: Vec::new(),
+            is_untyped: false,
+            construct: false,
+        }));
+        let construct = arena.alloc(Type::Function(FunctionType {
+            params: Vec::new(),
+            return_type: string,
+            type_params: Vec::new(),
+            is_untyped: false,
+            construct: true,
+        }));
+        let string_call = arena.alloc(Type::Function(FunctionType {
+            params: vec![Param::required(string)],
+            return_type: string,
+            type_params: Vec::new(),
+            is_untyped: false,
+            construct: false,
+        }));
+        let number_call = arena.alloc(Type::Function(FunctionType {
+            params: vec![Param::required(number)],
+            return_type: number,
+            type_params: Vec::new(),
+            is_untyped: false,
+            construct: false,
+        }));
+        let string_index = arena.alloc(Type::Object(ObjectType::new(Vec::new()).with_indexes(
+            Some(IndexSignature {
+                key_name: "key".into(),
+                value: string,
+                readonly: false,
+            }),
+            None,
+        )));
+        let number_index = arena.alloc(Type::Object(ObjectType::new(Vec::new()).with_indexes(
+            Some(IndexSignature {
+                key_name: "key".into(),
+                value: number,
+                readonly: false,
+            }),
+            None,
+        )));
+        let mut cache = RelationCache::default();
+        let mut queries = SemanticQueries::new(&arena, &mut cache);
+
+        assert!(!queries.is_comparable(call, construct));
+        assert!(!queries.is_comparable(string_call, number_call));
+        assert!(!queries.is_comparable(string_index, number_index));
+    }
+
+    #[test]
+    fn comparison_relation_checks_union_members_instead_of_the_union_as_one_primitive() {
+        let mut arena = TypeArena::new();
+        let string = arena.string();
+        let number = arena.number();
+        let boolean = arena.boolean();
+        let string_or_number = arena.alloc_union(vec![string, number]);
+        let string_or_boolean = arena.alloc_union(vec![string, boolean]);
+        let mut cache = RelationCache::default();
+        let mut queries = SemanticQueries::new(&arena, &mut cache);
+
+        assert!(queries.is_comparable(string_or_number, string));
+        assert!(!queries.is_comparable(string_or_number, boolean));
+        assert!(queries.is_comparable(string_or_number, string_or_boolean));
+    }
+
+    #[test]
+    fn comparison_relation_checks_distinct_literals_inside_mixed_unions() {
+        use crate::types::Type;
+
+        let mut arena = TypeArena::new();
+        let a = arena.alloc(Type::StringLiteral("a".into()));
+        let b = arena.alloc(Type::StringLiteral("b".into()));
+        let number = arena.number();
+        let boolean = arena.boolean();
+        let left = arena.alloc_union(vec![a, number]);
+        let right = arena.alloc_union(vec![b, boolean]);
+        let mut cache = RelationCache::default();
+        let mut queries = SemanticQueries::new(&arena, &mut cache);
+
+        assert!(!queries.is_comparable(left, right));
+    }
+
+    #[test]
+    fn comparison_relation_uses_generic_constraints() {
+        use crate::types::{FileId, Type, TypeParameterId};
+
+        let mut arena = TypeArena::new();
+        let string = arena.string();
+        let number = arena.number();
+        let bounded = arena.alloc(Type::GenericParameter(
+            TypeParameterId::with_file(FileId::ROOT, 30, 0),
+            "T".into(),
+            Some(string),
+        ));
+        let mut cache = RelationCache::default();
+        let mut queries = SemanticQueries::new(&arena, &mut cache);
+
+        assert!(queries.is_comparable(bounded, string));
+        assert!(!queries.is_comparable(bounded, number));
+    }
+
+    #[test]
+    fn comparison_relation_handles_open_type_parameters_and_void() {
+        use crate::types::{FileId, Type, TypeParameterId};
+
+        let mut arena = TypeArena::new();
+        let t = arena.alloc(Type::GenericParameter(
+            TypeParameterId::with_file(FileId::ROOT, 10, 0),
+            "T".into(),
+            None,
+        ));
+        let u = arena.alloc(Type::GenericParameter(
+            TypeParameterId::with_file(FileId::ROOT, 20, 0),
+            "U".into(),
+            None,
+        ));
+        let number = arena.number();
+        let void = arena.void();
+        let null = arena.null();
+        let mut cache = RelationCache::default();
+        let mut queries = SemanticQueries::new(&arena, &mut cache);
+
+        assert!(!queries.is_comparable(t, u));
+        assert!(queries.is_comparable(t, number));
+        assert!(!queries.is_comparable(number, void));
+        // The option-dependent nullish cases remain conservative at this layer.
+        assert!(queries.is_comparable(number, null));
+    }
+
+    #[test]
+    fn comparison_relation_decomposes_a_union_before_comparing_to_a_parameter() {
+        use crate::types::{FileId, Type, TypeParameterId};
+
+        let mut arena = TypeArena::new();
+        let string = arena.string();
+        let number = arena.number();
+        let t = arena.alloc(Type::GenericParameter(
+            TypeParameterId::with_file(FileId::ROOT, 60, 0),
+            "T".into(),
+            Some(string),
+        ));
+        let u = arena.alloc(Type::GenericParameter(
+            TypeParameterId::with_file(FileId::ROOT, 61, 0),
+            "U".into(),
+            Some(string),
+        ));
+        let union = arena.alloc_union(vec![t, number]);
+        let mut cache = RelationCache::default();
+        let mut queries = SemanticQueries::new(&arena, &mut cache);
+
+        assert!(!queries.is_comparable(union, u));
+    }
+
+    #[test]
+    fn comparison_relation_does_not_equate_distinct_parameters_with_the_same_bound() {
+        use crate::types::{FileId, Type, TypeParameterId};
+
+        let mut arena = TypeArena::new();
+        let string = arena.string();
+        let t = arena.alloc(Type::GenericParameter(
+            TypeParameterId::with_file(FileId::ROOT, 40, 0),
+            "T".into(),
+            Some(string),
+        ));
+        let u = arena.alloc(Type::GenericParameter(
+            TypeParameterId::with_file(FileId::ROOT, 41, 0),
+            "U".into(),
+            Some(string),
+        ));
+        let mut cache = RelationCache::default();
+        let mut queries = SemanticQueries::new(&arena, &mut cache);
+
+        assert!(!queries.is_comparable(t, u));
+    }
+
+    #[test]
+    fn comparison_relation_recognizes_a_parameter_that_extends_another_parameter() {
+        use crate::types::{FileId, Type, TypeParameterId};
+
+        let mut arena = TypeArena::new();
+        let u = arena.alloc(Type::GenericParameter(
+            TypeParameterId::with_file(FileId::ROOT, 50, 0),
+            "U".into(),
+            None,
+        ));
+        let t = arena.alloc(Type::GenericParameter(
+            TypeParameterId::with_file(FileId::ROOT, 51, 0),
+            "T".into(),
+            Some(u),
+        ));
+        let mut cache = RelationCache::default();
+        let mut queries = SemanticQueries::new(&arena, &mut cache);
+
+        assert!(queries.is_comparable(t, u));
     }
 
     #[test]
