@@ -2837,7 +2837,15 @@ fn check_file(project: &Project<'_>, worker: &mut Worker, id: FileId) -> Checked
                             globals: output.globals,
                             return_reads: output.return_reads,
                         });
-                        FileOutcome::Checked(output.diagnostics)
+                        // `skipLibCheck` silences every diagnostic a declaration file would
+                        // report; its declarations still reach the files that import it.
+                        let skipped = graph.compiler_options().skip_lib_check
+                            && path.to_string_lossy().ends_with(".d.ts");
+                        FileOutcome::Checked(if skipped {
+                            Default::default()
+                        } else {
+                            output.diagnostics
+                        })
                     }
                     Err(UnitError::Checker(error)) => FileOutcome::CheckFailed(error),
                     Err(UnitError::Cancelled) => FileOutcome::ReadFailed(CANCELLED.to_string()),

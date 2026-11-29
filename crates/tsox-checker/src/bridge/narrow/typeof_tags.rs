@@ -21,7 +21,7 @@ pub(super) fn matches_typeof_tag(arena: &TypeArena, id: TypeId, tag: &str) -> bo
             | (Type::BigInt, "bigint")
             | (Type::Undefined, "undefined")
             | (
-                Type::Object(_) | Type::Array(_) | Type::Tuple(_) | Type::Null,
+                Type::Object(_) | Type::Array(_) | Type::Tuple(_) | Type::Null | Type::NonPrimitive,
                 "object"
             )
             | (Type::Function(_), "function")
@@ -62,7 +62,19 @@ pub(super) fn narrow_by_typeof(
             Type::Any | Type::Error | Type::GenericParameter(..)
         );
         let is_unknown = matches!(arena.get(member), Type::Unknown);
-        if opaque {
+        // `{}` holds every non-nullish value, strings and numbers included. `typeof x ===
+        // "string"` makes it a string, and the false side of `typeof x === "object"` cannot
+        // remove it (`{} | string[]` after an early return for objects still holds the `{}` a
+        // string would be).
+        let empty_object = matches!(arena.get(member), Type::Object(object)
+            if object.properties.is_empty()
+                && object.string_index.is_none()
+                && object.number_index.is_none());
+        if empty_object && want_match && matches!(tag, "string" | "number" | "boolean" | "bigint") {
+            kept.push(primitive_for_tag(arena, tag).unwrap_or(member));
+        } else if empty_object && !want_match && tag == "object" {
+            kept.push(member);
+        } else if opaque {
             kept.push(member);
         } else if is_unknown {
             if want_match {

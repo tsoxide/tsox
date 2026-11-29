@@ -77,6 +77,13 @@ fn check_identifier_declarator(
         crate::bridge::declare::record_function_type_predicate(function, symbol_id, ctx);
     }
 
+    if let Some(init) = &declarator.init
+        && declarator.type_annotation.is_none()
+        && let Some(symbol_id) = id.symbol_id.get()
+    {
+        crate::bridge::declare::record_initializer_type_predicate(init, symbol_id, ctx);
+    }
+
     // `const isString = typeof x === "string"` stands for its condition in a later `if (isString)`.
     if decl_kind == VariableDeclarationKind::Const
         && declarator.type_annotation.is_none()

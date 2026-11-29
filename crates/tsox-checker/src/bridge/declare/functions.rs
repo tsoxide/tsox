@@ -154,6 +154,61 @@ pub(in crate::bridge) fn record_function_type_predicate(
     );
 }
 
+// `const isFoo = (x: unknown): x is Foo => ...` and the same written as a function expression:
+// the predicate of a variable initialised with a function that declares one. A generic
+// function is left alone, as its claimed type would name the function's own parameters.
+pub(in crate::bridge) fn record_initializer_type_predicate(
+    init: &oxc_ast::ast::Expression<'_>,
+    symbol_id: oxc_semantic::SymbolId,
+    ctx: &mut CheckContext<'_, '_>,
+) {
+    use oxc_ast::ast::{Expression, TSType, TSTypePredicateName};
+    let (params, return_type, generic) = match init {
+        Expression::ArrowFunctionExpression(arrow) => (
+            &*arrow.params,
+            arrow.return_type.as_deref(),
+            arrow.type_parameters.is_some(),
+        ),
+        Expression::FunctionExpression(function) => (
+            &*function.params,
+            function.return_type.as_deref(),
+            function.type_parameters.is_some(),
+        ),
+        _ => return,
+    };
+    if generic {
+        return;
+    }
+    let Some(TSType::TSTypePredicate(predicate)) = return_type.map(|r| &r.type_annotation) else {
+        return;
+    };
+    let TSTypePredicateName::Identifier(name) = &predicate.parameter_name else {
+        return;
+    };
+    let Some(param_index) = params.items.iter().position(|param| {
+        matches!(&param.pattern, oxc_ast::ast::BindingPattern::BindingIdentifier(id) if id.name == name.name)
+    }) else {
+        return;
+    };
+    let type_id = match &predicate.type_annotation {
+        Some(annotation) => {
+            match resolve_type_annotation(annotation, &mut ctx.namespace, &mut ctx.arena) {
+                Some(resolved) => Some(resolved),
+                None => return,
+            }
+        }
+        None => None,
+    };
+    ctx.type_predicates.insert(
+        symbol_id,
+        super::super::context::TypePredicate {
+            param_index,
+            type_id,
+            asserts: predicate.asserts,
+        },
+    );
+}
+
 pub(in crate::bridge) fn resolve_overload_params_lenient(
     params: &oxc_ast::ast::FormalParameters<'_>,
     ctx: &mut CheckContext<'_, '_>,

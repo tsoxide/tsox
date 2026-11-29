@@ -55,6 +55,13 @@ pub fn resolve_identifier_type(
         if use_legacy_ambient_fallback && is_ambient_global(&ident.name) {
             return ctx.arena.any();
         }
+        // `globalThis` is intrinsic in tsc: no library file declares it, so a configured
+        // project never finds it among the global values. Its members are the globals, which
+        // are not modelled as one object here, so it reads as `any` (an error is lost, none
+        // invented).
+        if ident.name == "globalThis" {
+            return ctx.arena.any();
+        }
         // A project global whose declaration could not be carried over: it exists, but its
         // type is not known.
         if ctx.namespace.is_unmodelled_global(&ident.name)
