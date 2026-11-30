@@ -587,7 +587,7 @@
 "conformance__es6__modules__exportsAndImportsWithUnderscores4/m1.ts": {"v":"MATCH","lines":[]},
 "conformance__es6__modules__exportsAndImportsWithUnderscores4/m2.ts": {"v":"MATCH","lines":[]},
 "conformance__es6__modules__multipleDefaultExports01/m1.ts": {"v":"GAP","lines":[{"line":1,"result":"gap","tsox":[],"tsc":["TS2323 Cannot redeclare exported variable 'default'.","TS2528 A module cannot have multiple default exports.","TS2813 Class declaration cannot implement overload list for 'default'."]},{"line":5,"result":"gap","tsox":[],"tsc":["TS2323 Cannot redeclare exported variable 'default'.","TS2528 A module cannot have multiple default exports.","TS2814 Function with bodies can only merge with classes that are ambient."]},{"line":10,"result":"gap","tsox":[],"tsc":["TS2528 A module cannot have multiple default exports."]}]},
-"conformance__es6__modules__multipleDefaultExports01/m2.ts": {"v":"FALSE POSITIVE","lines":[{"line":3,"result":"fp","tsox":["TS2349 This expression is not callable.\n  Type 'Number' has no call signatures."],"tsc":[]}]},
+"conformance__es6__modules__multipleDefaultExports01/m2.ts": {"v":"MATCH","lines":[]},
 "conformance__es6__modules__multipleDefaultExports02/m1.ts": {"v":"GAP","lines":[{"line":1,"result":"gap","tsox":[],"tsc":["TS2323 Cannot redeclare exported variable 'default'.","TS2393 Duplicate function implementation."]},{"line":5,"result":"gap","tsox":[],"tsc":["TS2323 Cannot redeclare exported variable 'default'.","TS2393 Duplicate function implementation."]}]},
 "conformance__es6__modules__multipleDefaultExports02/m2.ts": {"v":"MATCH","lines":[]},
 "conformance__es6__modules__reExportDefaultExport/m1.ts": {"v":"MATCH","lines":[]},

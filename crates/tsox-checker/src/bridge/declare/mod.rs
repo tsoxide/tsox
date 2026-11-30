@@ -482,6 +482,39 @@ fn declare_namespace_values<'ast>(
                 }
                 None => whole = false,
             }
+            // `namespace N { export { a, b as c } }` (re-exports of imported or outer names, as
+            // `@types/node` writes `assert/strict`) adds members no declaration lists. Their types
+            // are not read here, so they are `any`: the members exist, and nothing is checked
+            // through them.
+            if let TSNamespaceDeclarationBody::TSModuleBlock(module_block) = &block.body {
+                for statement in &module_block.body {
+                    let Statement::ExportNamedDeclaration(named) = statement else {
+                        continue;
+                    };
+                    for specifier in &named.specifiers {
+                        let exported: String = match &specifier.exported {
+                            oxc_ast::ast::ModuleExportName::IdentifierName(n) => n.name.to_string(),
+                            oxc_ast::ast::ModuleExportName::IdentifierReference(n) => {
+                                n.name.to_string()
+                            }
+                            oxc_ast::ast::ModuleExportName::StringLiteral(text) => {
+                                text.value.to_string()
+                            }
+                        };
+                        if properties.iter().any(|p| p.name.as_ref() == exported) {
+                            continue;
+                        }
+                        properties.push(crate::types::PropertyEntry {
+                            order: Default::default(),
+                            name: exported.as_str().into(),
+                            type_id: ctx.arena.any(),
+                            optional: false,
+                            is_method: false,
+                            modifiers: Default::default(),
+                        });
+                    }
+                }
+            }
             if let Some(symbol) = block.id.symbol_id.get() {
                 if !targets.contains(&symbol) {
                     targets.push(symbol);
@@ -508,7 +541,9 @@ fn declare_namespace_values<'ast>(
             }
             .and_then(|id| id.symbol_id.get());
             if let Some(symbol) = symbol {
-                if base.is_some() {
+                // The overloads of one function share a symbol, so a second signature is the
+                // same declaration seen again and not another one to merge with.
+                if base.is_some() && !targets.contains(&symbol) {
                     mergeable = false;
                 }
                 match ctx.symbols.get(symbol) {
@@ -577,8 +612,17 @@ fn namespace_properties(
         if !(exported || (ambient && !any_marked)) {
             continue;
         }
+        // A member this checker has no type for (`const strict: Omit<typeof assert, ...> & {...}`
+        // in `@types/node`, which names its own namespace) must not take the whole namespace
+        // with it. In a declaration context it reads as `any`: an error is lost, and the
+        // members that are known stay known.
+        let any_type = ctx.arena.any();
         let mut add = |name: &str, symbol: Option<oxc_semantic::SymbolId>| -> Option<()> {
-            let type_id = ctx.symbols.get(symbol?)?;
+            let type_id = match symbol.and_then(|symbol| ctx.symbols.get(symbol)) {
+                Some(type_id) => type_id,
+                None if ambient => any_type,
+                None => return None,
+            };
             properties.push(crate::types::PropertyEntry {
                 order: Default::default(),
                 name: name.into(),
@@ -603,6 +647,9 @@ fn namespace_properties(
             TopLevelItem::Variable(v) => {
                 for d in &v.declarations {
                     let BindingPattern::BindingIdentifier(id) = &d.id else {
+                        if ambient {
+                            continue;
+                        }
                         return None;
                     };
                     // No annotation means no type yet. A plain literal initializer is
@@ -614,9 +661,13 @@ fn namespace_properties(
                         .and_then(|symbol| ctx.symbols.get(symbol));
                     let type_id = match declared {
                         Some(type_id) => type_id,
-                        None => d.init.as_ref().and_then(|init| {
+                        None => match d.init.as_ref().and_then(|init| {
                             literal_initializer_type(init, v.kind.is_const(), &mut ctx.arena)
-                        })?,
+                        }) {
+                            Some(type_id) => type_id,
+                            None if ambient => ctx.arena.any(),
+                            None => return None,
+                        },
                     };
                     properties.push(crate::types::PropertyEntry {
                         order: Default::default(),

@@ -696,11 +696,66 @@ pub fn run_project(
         if remembered.is_none() {
             memo = None;
         }
+        let from_memo = remembered.is_some();
         let checked = remembered.unwrap_or_else(|| check_files(&project, &providers));
+        let mut reports: Vec<FileReport> = Vec::new();
         for (report, unit_exports) in checked {
             if let Some(unit_exports) = unit_exports {
                 provider_units.push((report.file_id, unit_exports));
             }
+            reports.push(report);
+        }
+        // Problem: the providers above ran with no globals, so a declaration file that only
+        // declares ambient modules (`@types/node`) read `Error`, `Date` or `Promise` as unknown
+        // names, and a class extending `Error` in a namespace was dropped from what the module
+        // exports (`assert.strictEqual` then went missing). The standard-library providers do not
+        // need anything from each other, so what they declare is known after this round.
+        // Picked: check the other declaration providers once more against those globals.
+        // Cost: a second check of each such file; the first result is replaced, not merged.
+        if !from_memo {
+            let library_directory = tsox_base::standard_lib::library_directory();
+            let is_library = |id: FileId| {
+                graph
+                    .files()
+                    .path(id)
+                    .is_some_and(|path| path.starts_with(&library_directory))
+            };
+            let again: Vec<FileId> = providers
+                .iter()
+                .copied()
+                .filter(|id| !is_library(*id))
+                .collect();
+            if !again.is_empty() {
+                let library_units: Vec<(FileId, &UnitExports)> = provider_units
+                    .iter()
+                    .filter(|(id, _)| is_library(*id))
+                    .map(|(id, unit)| (*id, unit))
+                    .collect();
+                let library_globals = Globals::build(graph, &library_units);
+                let second = Project {
+                    graph,
+                    tables: RwLock::new(Tables::default()),
+                    globals: Arc::new(library_globals),
+                    cancel,
+                    collect_global_decls: true,
+                    texts: options.texts,
+                    sequential: false,
+                    registry_applies: Default::default(),
+                    #[cfg(feature = "snapshot")]
+                    fingerprints: Default::default(),
+                    probe: None,
+                };
+                provider_units.retain(|(id, _)| is_library(*id));
+                reports.retain(|report| is_library(report.file_id));
+                for (report, unit_exports) in check_files(&second, &again) {
+                    if let Some(unit_exports) = unit_exports {
+                        provider_units.push((report.file_id, unit_exports));
+                    }
+                    reports.push(report);
+                }
+            }
+        }
+        for report in reports {
             if !graph.is_dependency_declaration(report.file_id) {
                 files.push(report);
             }

@@ -644,26 +644,67 @@ fn collect_global_blocks<'ast>(
 ) {
     let mut ordinal = 0;
     for stmt in &program.body {
-        let Statement::TSGlobalDeclaration(block) = stmt else {
-            continue;
-        };
-        let key = ModuleKey::ambient_child("{global}", owner, ordinal);
-        ordinal += 1;
-        let collected = collect_in(&block.body.body, true, true, scoping, ctx, key);
-        table.global_unmodelled.extend(collected.dropped_names);
-        table.global_generics.extend(collected.dropped_generics);
-        table
-            .global_consts
-            .extend(const_variable_names(&block.body.body));
-        table
-            .global_unmodelled_types
-            .extend(collected.dropped_type_names);
-        table
-            .global_unmodelled_values
-            .extend(collected.dropped_value_names);
-        table.global_names.extend(collected.names);
-        table.global_decls.extend(collected.decls);
+        match stmt {
+            Statement::TSGlobalDeclaration(block) => {
+                collect_one_global_block(
+                    &block.body.body,
+                    scoping,
+                    ctx,
+                    owner,
+                    &mut ordinal,
+                    table,
+                );
+            }
+            // `declare module "node:buffer" { global { type BufferEncoding = ...; } }`: a global
+            // block inside an ambient module declares globals the same way a top-level one does
+            // (`@types/node` declares `BufferEncoding`, `Buffer`, `process` this way).
+            Statement::TSExternalModuleDeclaration(module) => {
+                let Some(body) = &module.body else {
+                    continue;
+                };
+                for inner in &body.body {
+                    if let Statement::TSGlobalDeclaration(block) = inner {
+                        ctx.namespace
+                            .push_scope(&super::declare::module_scope(&module.id.value));
+                        collect_one_global_block(
+                            &block.body.body,
+                            scoping,
+                            ctx,
+                            owner,
+                            &mut ordinal,
+                            table,
+                        );
+                        ctx.namespace.pop_scope();
+                    }
+                }
+            }
+            _ => {}
+        }
     }
+}
+
+fn collect_one_global_block<'ast>(
+    statements: &'ast [Statement<'ast>],
+    scoping: &Scoping,
+    ctx: &mut CheckContext<'ast, '_>,
+    owner: ModuleKey,
+    ordinal: &mut u32,
+    table: &mut ExportTable,
+) {
+    let key = ModuleKey::ambient_child("{global}", owner, *ordinal);
+    *ordinal += 1;
+    let collected = collect_in(statements, true, true, scoping, ctx, key);
+    table.global_unmodelled.extend(collected.dropped_names);
+    table.global_generics.extend(collected.dropped_generics);
+    table.global_consts.extend(const_variable_names(statements));
+    table
+        .global_unmodelled_types
+        .extend(collected.dropped_type_names);
+    table
+        .global_unmodelled_values
+        .extend(collected.dropped_value_names);
+    table.global_names.extend(collected.names);
+    table.global_decls.extend(collected.decls);
 }
 
 // The modules a script file declares with `declare module "x" { ... }`: each is a module

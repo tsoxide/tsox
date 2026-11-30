@@ -1340,7 +1340,27 @@ fn bind_key_as<'ast>(
             let Some(type_id) = ctx.importer.import_decl(&mut ctx.arena, provider, key) else {
                 return;
             };
-            if let Some(symbol_id) = symbol {
+            // A function and a namespace of one name (`function assert(); namespace assert {}`,
+            // exported together by `export = assert`) are one value: callable, with the
+            // namespace's members. They arrive as two keys; whichever comes second is joined to
+            // the first instead of replacing it.
+            let paired = symbol.and_then(|symbol_id| {
+                let existing = ctx.symbols.get(symbol_id)?;
+                let other_kind = previous_keys.iter().any(|previous| {
+                    provider.decl(*previous).is_some_and(|previous_decl| {
+                        matches!(previous_decl.kind, DeclKind::Function | DeclKind::Var)
+                            && previous_decl.kind != decl.kind
+                    })
+                });
+                (other_kind && existing != type_id).then_some((symbol_id, existing))
+            });
+            if let Some((symbol_id, existing)) = paired {
+                let combined = ctx
+                    .arena
+                    .alloc_intersection(vec![existing, type_id])
+                    .unwrap_or(type_id);
+                ctx.symbols.declare(symbol_id, combined);
+            } else if let Some(symbol_id) = symbol {
                 if decl.kind == DeclKind::Function
                     && let Some(existing) = ctx.symbols.get(symbol_id)
                     && matches!(
