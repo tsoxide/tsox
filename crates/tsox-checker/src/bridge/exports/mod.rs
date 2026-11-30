@@ -1318,6 +1318,20 @@ fn collect_in<'ast>(
             Node::ReExportNamespace { source } => re_export_namespace(ctx, module, item, source),
             Node::Typed(body) => Some(pending_of(module, item, *body)),
         };
+        let predicate_symbol = match &item.node {
+            Node::Function(f) => f.id.as_ref().and_then(|id| id.symbol_id.get()),
+            Node::Var { symbol } => *symbol,
+            _ => None,
+        };
+        if exported
+            && !item.exported_as.is_empty()
+            && let Some(symbol) = predicate_symbol
+            && let Some(predicate) = ctx.type_predicates.get(&symbol).copied()
+            && let Some(sibling) = predicate_pending(ctx, module, item, predicate)
+            && let Some(sibling) = register(&mut keys, ctx, sibling)
+        {
+            pending.push(sibling);
+        }
         match built.and_then(|p| register(&mut keys, ctx, p)) {
             Some(p) => pending.push(p),
             None if exported => {
@@ -1538,3 +1552,47 @@ mod items;
 mod register;
 use self::items::*;
 use self::register::*;
+
+// The name a function's type predicate travels under: a hidden sibling export of the function.
+// The importing file asks for it by this name (`PREDICATE_PREFIX` + the function's name) and
+// reads its parameter index, `asserts` flag and claimed type back; `export_all` hides it.
+pub const PREDICATE_PREFIX: &str = "{pred}";
+
+// The predicate as a declaration of its own: a tuple of a marker literal, `"<index>:<asserts>"`,
+// and the claimed type (`unknown` for a bare `asserts x`).
+fn predicate_pending(
+    ctx: &mut CheckContext<'_, '_>,
+    module: ModuleKey,
+    item: &Item<'_>,
+    predicate: crate::bridge::context::TypePredicate,
+) -> Option<Pending> {
+    use crate::types::{TupleElement, Type};
+    let name = format!("{PREDICATE_PREFIX}{}", item.name);
+    let marker = ctx.arena.alloc(Type::StringLiteral(format!(
+        "{}:{}:{}",
+        predicate.param_index,
+        u8::from(predicate.asserts),
+        u8::from(predicate.type_id.is_some())
+    )));
+    let claimed = predicate.type_id.unwrap_or_else(|| ctx.arena.unknown());
+    let body = ctx.arena.alloc_tuple(vec![
+        TupleElement {
+            type_id: marker,
+            optional: false,
+            rest: false,
+        },
+        TupleElement {
+            type_id: claimed,
+            optional: false,
+            rest: false,
+        },
+    ]);
+    Some(Pending {
+        key: DeclKey::new(module, &name, DeclKind::Var, 0),
+        name: name.clone(),
+        kind: DeclKind::Var,
+        body,
+        type_params: Vec::new(),
+        exported_as: vec![name],
+    })
+}

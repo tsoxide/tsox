@@ -1036,6 +1036,9 @@ fn bind_name<'ast>(
     for key in source.export_keys(specifier, imported) {
         bind_key(ctx, source, key, local, type_only);
     }
+    if !type_only && let Some(symbol) = local.symbol_id.get() {
+        bind_imported_predicate(ctx, source, specifier, imported, symbol);
+    }
     // `import { N }` also brings the types written inside `namespace N`, so `N.I` resolves.
     let prefix = format!("{imported}.");
     for (name, key) in source.export_prefixed(specifier, &prefix) {
@@ -1443,5 +1446,54 @@ fn bind_key_as<'ast>(
             }
         }
         _ => {}
+    }
+}
+
+// A function exported with a type predicate (`x is T`, `asserts x is T`) carries it as a hidden
+// sibling export (see `exports::PREDICATE_PREFIX`). Reads it and records it for the local
+// symbol, so a call of the imported function narrows as one of a local function does.
+fn bind_imported_predicate<'ast>(
+    ctx: &mut CheckContext<'ast, '_>,
+    source: &dyn ImportSource,
+    specifier: &str,
+    imported: &str,
+    symbol: oxc_semantic::SymbolId,
+) {
+    let hidden = format!("{}{imported}", super::exports::PREDICATE_PREFIX);
+    let provider: &dyn DeclProvider = source;
+    for key in source.export_keys(specifier, &hidden) {
+        let Some(decl) = provider.decl(key) else {
+            continue;
+        };
+        let Some(body) = ctx.importer.import_decl(&mut ctx.arena, provider, key) else {
+            continue;
+        };
+        let crate::types::Type::Tuple(elements) = ctx.arena.get(body).clone() else {
+            continue;
+        };
+        let _ = decl;
+        let [marker, claimed] = elements.as_slice() else {
+            continue;
+        };
+        let crate::types::Type::StringLiteral(marker) = ctx.arena.get(marker.type_id).clone()
+        else {
+            continue;
+        };
+        let mut parts = marker.split(':');
+        let (Some(index), Some(asserts), Some(typed)) = (
+            parts.next().and_then(|p| p.parse::<usize>().ok()),
+            parts.next(),
+            parts.next(),
+        ) else {
+            continue;
+        };
+        ctx.type_predicates.insert(
+            symbol,
+            super::context::TypePredicate {
+                param_index: index,
+                type_id: (typed == "1").then_some(claimed.type_id),
+                asserts: asserts == "1",
+            },
+        );
     }
 }

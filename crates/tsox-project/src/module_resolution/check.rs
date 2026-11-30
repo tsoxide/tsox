@@ -2538,7 +2538,7 @@ impl ImportSource for ImportsOf<'_> {
         if let Some((names, _)) = self.project.globals.ambient_entry(specifier) {
             return names
                 .iter()
-                .filter(|(name, _)| name != "default")
+                .filter(|(name, _)| name != "default" && !name.starts_with("{pred}"))
                 .cloned()
                 .collect();
         }
@@ -2552,7 +2552,7 @@ impl ImportSource for ImportsOf<'_> {
             .names(&target)
             .into_iter()
             .flat_map(|names| names.iter())
-            .filter(|(name, _)| name != "default")
+            .filter(|(name, _)| name != "default" && !name.starts_with("{pred}"))
             .cloned()
             .collect::<Vec<_>>();
         self.append_augmentations(target, &mut names);
