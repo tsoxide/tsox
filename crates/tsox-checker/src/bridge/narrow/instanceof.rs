@@ -27,6 +27,13 @@ pub(super) fn narrow_by_instanceof(
     let Some(symbol_id) = resolve_symbol_id(value, scoping) else {
         return empty_pair();
     };
+    // `x instanceof Object` and `x instanceof Function` say nothing tsc narrows by: `any` stays
+    // `any`, and any other member is kept. They are library interfaces now, which would
+    // otherwise be read as a class the file declares.
+    if matches!(&*class.name, "Object" | "Function") && resolve_symbol_id(class, scoping).is_none()
+    {
+        return empty_pair();
+    }
     let resolution = ctx.namespace.resolve(&class.name, &mut ctx.arena);
     let Resolution::Resolved(target) = resolution else {
         // A name the file binds itself (a variable holding a constructor) says nothing

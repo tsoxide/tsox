@@ -217,6 +217,26 @@ pub fn analyze_as(program: &Program<'_>, scoping: &Scoping, forced_module: bool)
     analyze_exhausting(program, scoping, forced_module, &HashSet::new())
 }
 
+// True when the file has at least one top-level `import` or `export` (a real module, as opposed
+// to a script forced into module shape by `moduleDetection: "force"`).
+fn is_real_module(program: &Program<'_>) -> bool {
+    use oxc_ast::ast::Statement;
+    // `export const`/`export function`/`export class` are `ExportDeclaration`; the bare re-export
+    // list `export { a }` is `ExportNamedDeclaration`; `export * from "m"` is `ExportFromDeclaration`
+    // / `ExportAllDeclaration`. Any of them, or a top-level `import`, makes this a real module.
+    program.body.iter().any(|stmt| match stmt {
+        Statement::ImportDeclaration(_)
+        | Statement::ExportDeclaration(_)
+        | Statement::ExportNamedDeclaration(_)
+        | Statement::ExportFromDeclaration(_)
+        | Statement::ExportAllDeclaration(_)
+        | Statement::ExportDefaultDeclaration(_)
+        | Statement::TSImportEqualsDeclaration(_)
+        | Statement::TSExportAssignment(_) => true,
+        _ => false,
+    })
+}
+
 // The same walk, told which `switch` statements (by the start offset of the statement) have
 // cases that cover their discriminant. Past such a switch, with no `default`, the flow can only
 // arrive from a case, which is what tsc's `isExhaustiveSwitchStatement` gives its binder's
@@ -233,6 +253,7 @@ pub fn analyze_exhausting(
     let mut discover = Analyzer::new(scoping, HashMap::new(), HashMap::new(), HashSet::new());
     discover.exhausted = exhausted.clone();
     discover.is_script = program.source_type.is_script() && !forced_module;
+    discover.is_real_module = is_real_module(program);
     let predicates = predicate_functions(program);
     discover.predicates = predicates.clone();
     let never_functions = never_functions(program);
@@ -249,6 +270,7 @@ pub fn analyze_exhausting(
     );
     analyzer.exhausted = exhausted.clone();
     analyzer.is_script = program.source_type.is_script() && !forced_module;
+    analyzer.is_real_module = is_real_module(program);
     analyzer.predicates = predicates;
     analyzer.never_functions = never_functions;
     analyzer.namespaces = namespaces;
@@ -308,7 +330,7 @@ fn predicate_functions(program: &Program<'_>) -> HashSet<SymbolId> {
 // The names that are declared to return `never` and so end the flow when called as a statement:
 // `function f(): never`, and a variable or parameter annotated `(..) => never`. An unannotated
 // arrow that happens to return `never` is not one, as in tsc.
-fn never_functions(program: &Program<'_>) -> HashSet<SymbolId> {
+pub fn never_functions(program: &Program<'_>) -> HashSet<SymbolId> {
     use oxc_ast::ast::TSType;
     struct Scan(HashSet<SymbolId>);
     fn never_return(
@@ -577,6 +599,12 @@ struct Analyzer<'s> {
     // another function). Learned in the first walk. tsc's `lastAssignmentPos`.
     last_assignment: HashMap<SymbolId, u32>,
     is_script: bool,
+    // Whether this file is a real module (has at least one top-level `import` or `export`).
+    // Under `moduleDetection: "force"` a file with neither is still parsed as a module, but tsc
+    // keeps treating its top-level `let`s like script globals for definite-assignment: a read
+    // of one from a nested function is silent. `is_script` is false under `forced_module`, so
+    // this flag distinguishes "forced-only" (script-like) from "real module" for that rule.
+    is_real_module: bool,
     // Functions declared with a type predicate (`x is T`) as their return type, which narrow
     // their argument where a call to one is a condition.
     predicates: HashSet<SymbolId>,
@@ -626,6 +654,7 @@ impl<'s> Analyzer<'s> {
             statements: Vec::new(),
             last_assignment,
             is_script: false,
+            is_real_module: false,
             out: Reachability::default(),
         }
     }
@@ -1511,8 +1540,21 @@ impl<'a, 's> Visit<'a> for Analyzer<'s> {
             // From inside another function tsc assumes the variable is assigned, unless it is a
             // `let` that nothing assigns with a plain `=`.
             // Narrowed inside this function (`while (cond) { cond; }`): `undefined` is gone.
-            self.closure_read_is_unassigned(symbol, tracked, id.span)
-                && !self.st.assigned.has(tracked.index)
+            //
+            // A top-level `let` (container 0) read from a nested function is not reported when the
+            // file is not a real module: tsc treats such a `let` like a script global whose
+            // initialization order is not part of this function's flow. `let cond: boolean;
+            // function a() { while (cond) {} }` is silent in tsc for a script (or a file that
+            // `moduleDetection: "force"` only forced into module shape); the same declaration in a
+            // real module (one with an `import`/`export`) IS reported. Learned from
+            // controlFlowWhileStatement.ts (no import/export, silent) vs typeGuardsAsAssertions.ts
+            // (has `export`, reports).
+            if tracked.container == 0 && !self.is_real_module {
+                false
+            } else {
+                self.closure_read_is_unassigned(symbol, tracked, id.span)
+                    && !self.st.assigned.has(tracked.index)
+            }
         };
         if unassigned {
             self.out.unassigned.push(UnassignedRead {

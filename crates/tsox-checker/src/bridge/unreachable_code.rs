@@ -30,6 +30,7 @@ pub fn analyze_flow(program: &Program<'_>, scoping: &Scoping, ctx: &mut CheckCon
     }
     let forced_module = ctx.option(crate::check_options::OptionField::ModuleDetectionForce)
         && !program.source_type.is_typescript_definition();
+    ctx.never_functions = crate::reachability::never_functions(program);
     ctx.flow = crate::reachability::analyze_as(program, scoping, forced_module);
 }
 

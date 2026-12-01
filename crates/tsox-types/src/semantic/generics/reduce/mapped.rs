@@ -78,6 +78,7 @@ pub fn reduce_mapped(arena: &mut TypeArena, mapped: crate::types::MappedType) ->
             Type::Number
                 | Type::String
                 | Type::Boolean
+                | Type::BigInt
                 | Type::Null
                 | Type::Undefined
                 | Type::Void

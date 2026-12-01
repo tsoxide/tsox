@@ -17,7 +17,7 @@ use super::super::narrow::{
 };
 use super::{
     bind_pattern, check_block_statements, check_statement, check_variable_declaration,
-    statement_leaves_flow,
+    statement_leaves_flow, statement_leaves_flow_with,
 };
 
 // Where control flow joins after an `if`. What the code after the statement sees
@@ -48,14 +48,17 @@ pub(super) fn check_if_statement(
 
     ctx.narrow.extend(true_overrides);
     check_statement(&if_stmt.consequent, scoping, ctx);
-    let consequent_always_exits = statement_leaves_flow(&if_stmt.consequent);
+    let consequent_always_exits = statement_leaves_flow_with(scoping, ctx, &if_stmt.consequent);
     let consequent_end = std::mem::replace(&mut ctx.narrow, outer_narrow.clone());
 
     let (alternate_always_exits, alternate_end) = match &if_stmt.alternate {
         Some(alternate) => {
             ctx.narrow.extend(false_overrides);
             check_statement(alternate, scoping, ctx);
-            (statement_leaves_flow(alternate), ctx.narrow.clone())
+            (
+                statement_leaves_flow_with(scoping, ctx, alternate),
+                ctx.narrow.clone(),
+            )
         }
         None => {
             let mut implicit_else = outer_narrow.clone();
@@ -495,6 +498,23 @@ pub(super) fn check_labeled_statement(
     scoping: &Scoping,
     ctx: &mut CheckContext<'_, '_>,
 ) {
+    // TS1344: a label may prefix a real statement (a loop, `if`, block, expression statement,
+    // ...), but not a declaration. tsc reports "A label is not allowed here." once per chain,
+    // on the innermost label whose body is the declaration -- so fire only when the body is
+    // *directly* the declaration, not another labeled statement (the recursion below reaches
+    // that innermost one). `let`-bodies usually do not reach here: oxc rejects a lexical
+    // declaration as a labeled body in some contexts, which is a separate parser gap.
+    if matches!(
+        &labeled.body,
+        Statement::VariableDeclaration(_)
+            | Statement::FunctionDeclaration(_)
+            | Statement::ClassDeclaration(_)
+    ) {
+        ctx.error(
+            crate::diagnostic_messages::messages::label_not_allowed_here(),
+            labeled.label.span,
+        );
+    }
     let label = labeled.label.name.to_string();
     if matches!(
         &labeled.body,

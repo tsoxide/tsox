@@ -197,8 +197,9 @@ fn union_display_order(arena: &TypeArena, members: &[TypeId]) -> Vec<TypeId> {
     let has_string = has(|t| matches!(t, Type::String));
     let has_number = has(|t| matches!(t, Type::Number));
     let has_boolean = has(|t| matches!(t, Type::Boolean));
+    let has_bigint = has(|t| matches!(t, Type::BigInt));
     let mut ordered: Vec<TypeId> = Vec::with_capacity(members.len());
-    let (mut string, mut number, mut boolean) = (None, None, None);
+    let (mut string, mut number, mut bigint, mut boolean) = (None, None, None, None);
     let (mut null, mut undefined) = (None, None);
     for &member in members {
         match arena.get(member) {
@@ -207,6 +208,7 @@ fn union_display_order(arena: &TypeArena, members: &[TypeId]) -> Vec<TypeId> {
             Type::BooleanLiteral(_) if has_boolean => {}
             Type::String => string = Some(member),
             Type::Number => number = Some(member),
+            Type::BigInt if has_bigint => bigint = Some(member),
             Type::Boolean => boolean = Some(member),
             Type::Null => null = Some(member),
             Type::Undefined => undefined = Some(member),
@@ -220,6 +222,7 @@ fn union_display_order(arena: &TypeArena, members: &[TypeId]) -> Vec<TypeId> {
     let mut front: Vec<TypeId> = Vec::with_capacity(members.len());
     front.extend(string);
     front.extend(number);
+    front.extend(bigint);
     front.extend(boolean);
     front.extend(ordered);
     front.extend(null);
@@ -340,6 +343,7 @@ fn write_type(arena: &TypeArena, type_id: TypeId, out: &mut String, depth: usize
         Type::Number => out.push_str("number"),
         Type::String => out.push_str("string"),
         Type::Boolean => out.push_str("boolean"),
+        Type::BigInt => out.push_str("bigint"),
         Type::Null => out.push_str("null"),
         Type::Undefined => out.push_str("undefined"),
         Type::Any => out.push_str("any"),
@@ -639,6 +643,7 @@ mod tests {
         assert_eq!(render(&arena, arena.number()), "number");
         assert_eq!(render(&arena, arena.string()), "string");
         assert_eq!(render(&arena, arena.boolean()), "boolean");
+        assert_eq!(render(&arena, arena.bigint()), "bigint");
         assert_eq!(render(&arena, arena.null()), "null");
         assert_eq!(render(&arena, arena.undefined()), "undefined");
         assert_eq!(render(&arena, arena.any()), "any");
@@ -741,6 +746,10 @@ mod tests {
         // See array_of_union_gets_parens on why this bypasses alloc_union.
         let union = arena.alloc(Type::Union(vec![number, string]));
         assert_eq!(render(&arena, union), "string | number");
+
+        let (boolean, bigint) = (arena.boolean(), arena.bigint());
+        let bigint_union = arena.alloc(Type::Union(vec![boolean, bigint, string]));
+        assert_eq!(render(&arena, bigint_union), "string | bigint | boolean");
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use oxc_ast::ast::{ObjectPropertyKind, PropertyKey, PropertyKind};
 use oxc_semantic::Scoping;
+use oxc_span::GetSpan;
 
 use crate::arena::TypeId;
 use crate::types::{ObjectType, PropertyEntry, Type};
@@ -57,6 +58,24 @@ pub(super) fn infer_object_expression_type(
                 continue;
             }
         };
+        // A computed key must still be a PropertyKey even when this checker cannot retain
+        // its dynamic name in the inferred object shape. In particular, `[key]` where
+        // `key: bigint` is TS2464, not an unsupported-property warning. Inspect it once here
+        // and leave all other computed key forms to the existing conservative shape policy.
+        if property.computed
+            && matches!(&property.key, PropertyKey::Identifier(_))
+            && let Some(key_expression) = property.key.as_expression()
+        {
+            let key_type = infer_expression_type(key_expression, scoping, ctx);
+            if contains_bigint_key(&ctx.arena, key_type) {
+                ctx.error(
+                    crate::diagnostic_messages::messages::computed_property_name_type_invalid(),
+                    key_expression.span(),
+                );
+                continue;
+            }
+        }
+
         // A key can be a plain identifier (`{ a: 1 }`), a string literal
         // (`{ "a": 1 }`), or a numeric literal (`{ 1: "x" }`); JavaScript stores
         // all three as string-keyed properties, so a numeric key is formatted the
@@ -67,6 +86,20 @@ pub(super) fn infer_object_expression_type(
             PropertyKey::StaticIdentifier(key) => key.name.to_string(),
             PropertyKey::StringLiteral(key) => key.value.to_string(),
             PropertyKey::NumericLiteral(key) => key.value.to_string(),
+            PropertyKey::BigIntLiteral(_) if property.computed => {
+                ctx.error(
+                    crate::diagnostic_messages::messages::computed_property_name_type_invalid(),
+                    property.key.span(),
+                );
+                continue;
+            }
+            PropertyKey::BigIntLiteral(_) => {
+                ctx.error(
+                    crate::diagnostic_messages::messages::bigint_property_name_invalid(),
+                    property.key.span(),
+                );
+                continue;
+            }
             other => match tsox_types::type_annotation::well_known_symbol_key(other) {
                 Some(name) => name,
                 None => continue,
@@ -123,6 +156,17 @@ pub(super) fn infer_object_expression_type(
         return ctx.arena.error();
     }
     ctx.arena.alloc(Type::Object(ObjectType::new(properties)))
+}
+
+fn contains_bigint_key(arena: &crate::arena::TypeArena, type_id: TypeId) -> bool {
+    match arena.get(type_id) {
+        Type::BigInt => true,
+        Type::Union(members) => members
+            .iter()
+            .any(|member| contains_bigint_key(arena, *member)),
+        Type::GenericParameter(_, _, Some(bound)) => contains_bigint_key(arena, *bound),
+        _ => false,
+    }
 }
 
 // The type an accessor stands for: what a getter returns, what a setter takes first.
@@ -195,7 +239,7 @@ pub(super) fn holds_literal(ctx: &CheckContext<'_, '_>, declared: TypeId) -> boo
 
 fn holds_primitive(ctx: &CheckContext<'_, '_>, declared: TypeId) -> bool {
     match ctx.arena.get(declared) {
-        Type::String | Type::Number | Type::Boolean => true,
+        Type::String | Type::Number | Type::Boolean | Type::BigInt => true,
         Type::Union(members) => members.iter().any(|m| holds_primitive(ctx, *m)),
         _ => false,
     }

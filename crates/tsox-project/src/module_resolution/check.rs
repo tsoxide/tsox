@@ -696,11 +696,66 @@ pub fn run_project(
         if remembered.is_none() {
             memo = None;
         }
+        let from_memo = remembered.is_some();
         let checked = remembered.unwrap_or_else(|| check_files(&project, &providers));
+        let mut reports: Vec<FileReport> = Vec::new();
         for (report, unit_exports) in checked {
             if let Some(unit_exports) = unit_exports {
                 provider_units.push((report.file_id, unit_exports));
             }
+            reports.push(report);
+        }
+        // Problem: the providers above ran with no globals, so a declaration file that only
+        // declares ambient modules (`@types/node`) read `Error`, `Date` or `Promise` as unknown
+        // names, and a class extending `Error` in a namespace was dropped from what the module
+        // exports (`assert.strictEqual` then went missing). The standard-library providers do not
+        // need anything from each other, so what they declare is known after this round.
+        // Picked: check the other declaration providers once more against those globals.
+        // Cost: a second check of each such file; the first result is replaced, not merged.
+        if !from_memo {
+            let library_directory = tsox_base::standard_lib::library_directory();
+            let is_library = |id: FileId| {
+                graph
+                    .files()
+                    .path(id)
+                    .is_some_and(|path| path.starts_with(&library_directory))
+            };
+            let again: Vec<FileId> = providers
+                .iter()
+                .copied()
+                .filter(|id| !is_library(*id))
+                .collect();
+            if !again.is_empty() {
+                let library_units: Vec<(FileId, &UnitExports)> = provider_units
+                    .iter()
+                    .filter(|(id, _)| is_library(*id))
+                    .map(|(id, unit)| (*id, unit))
+                    .collect();
+                let library_globals = Globals::build(graph, &library_units);
+                let second = Project {
+                    graph,
+                    tables: RwLock::new(Tables::default()),
+                    globals: Arc::new(library_globals),
+                    cancel,
+                    collect_global_decls: true,
+                    texts: options.texts,
+                    sequential: false,
+                    registry_applies: Default::default(),
+                    #[cfg(feature = "snapshot")]
+                    fingerprints: Default::default(),
+                    probe: None,
+                };
+                provider_units.retain(|(id, _)| is_library(*id));
+                reports.retain(|report| is_library(report.file_id));
+                for (report, unit_exports) in check_files(&second, &again) {
+                    if let Some(unit_exports) = unit_exports {
+                        provider_units.push((report.file_id, unit_exports));
+                    }
+                    reports.push(report);
+                }
+            }
+        }
+        for report in reports {
             if !graph.is_dependency_declaration(report.file_id) {
                 files.push(report);
             }
@@ -2483,7 +2538,7 @@ impl ImportSource for ImportsOf<'_> {
         if let Some((names, _)) = self.project.globals.ambient_entry(specifier) {
             return names
                 .iter()
-                .filter(|(name, _)| name != "default")
+                .filter(|(name, _)| name != "default" && !name.starts_with("{pred}"))
                 .cloned()
                 .collect();
         }
@@ -2497,7 +2552,7 @@ impl ImportSource for ImportsOf<'_> {
             .names(&target)
             .into_iter()
             .flat_map(|names| names.iter())
-            .filter(|(name, _)| name != "default")
+            .filter(|(name, _)| name != "default" && !name.starts_with("{pred}"))
             .cloned()
             .collect::<Vec<_>>();
         self.append_augmentations(target, &mut names);
@@ -2547,9 +2602,12 @@ impl ImportSource for ImportsOf<'_> {
         };
         let dynamic_only = self.is_unordered_dynamic(edge);
         let Some(target) = edge.target else {
-            // A relative specifier no file answers is missing. A package specifier is only
-            // known to be missing when the project's configuration cannot be hiding it.
-            let relative = specifier.starts_with('.');
+            // A relative or absolute file-path specifier no file answers is missing. A
+            // `/// <reference path="/.lib/react16.d.ts" />` that points nowhere is a file
+            // path, not a package, so a `/`-prefixed specifier with no target is missing too
+            // (TS6053 from report_reference_directives, TS2307 from an import). A package
+            // specifier is only known to be missing when the configuration cannot hide it.
+            let relative = specifier.starts_with('.') || specifier.starts_with('/');
             return if relative || (globals.bare_reportable && !is_special_specifier(specifier)) {
                 ModuleExports::Unresolved
             } else {
@@ -2837,7 +2895,15 @@ fn check_file(project: &Project<'_>, worker: &mut Worker, id: FileId) -> Checked
                             globals: output.globals,
                             return_reads: output.return_reads,
                         });
-                        FileOutcome::Checked(output.diagnostics)
+                        // `skipLibCheck` silences every diagnostic a declaration file would
+                        // report; its declarations still reach the files that import it.
+                        let skipped = graph.compiler_options().skip_lib_check
+                            && path.to_string_lossy().ends_with(".d.ts");
+                        FileOutcome::Checked(if skipped {
+                            Default::default()
+                        } else {
+                            output.diagnostics
+                        })
                     }
                     Err(UnitError::Checker(error)) => FileOutcome::CheckFailed(error),
                     Err(UnitError::Cancelled) => FileOutcome::ReadFailed(CANCELLED.to_string()),

@@ -129,6 +129,11 @@ pub struct TypeNamespace<'a> {
     // shared semantic state cannot mistake each other's parameters for their own.
     file_id: FileId,
 
+    // True while a typed array interface is resolved: the library's polymorphic `this` in its
+    // signatures reads as `any`, so the interface is still representable. Elsewhere `this` is
+    // left unresolved (`Set.add(): this` leaves its part out, as the other parts expect).
+    this_reads_as_any: bool,
+
     entries: FxHashMap<String, TypeEntry<'a>>,
 
     // Set when the stack guard cut a resolution short, so the check can report it once.
@@ -492,6 +497,7 @@ impl<'a> TypeNamespace<'a> {
     pub fn with_file_id(file_id: FileId) -> Self {
         Self {
             file_id,
+            this_reads_as_any: false,
             entries: FxHashMap::default(),
             depth_cut: false,
             signatures_enabled: true,
@@ -543,6 +549,10 @@ impl<'a> TypeNamespace<'a> {
     /// pushed before.
     pub fn type_param_node(&self, id: TypeParameterId) -> Option<TypeId> {
         self.type_param_cache.get(&id).copied()
+    }
+
+    pub fn this_reads_as_any(&self) -> bool {
+        self.this_reads_as_any
     }
 
     pub fn file_id(&self) -> FileId {
@@ -597,6 +607,7 @@ impl<'a> TypeNamespace<'a> {
         let slot = arena.alloc_name(name.to_owned());
         let arguments = bindings.iter().map(|&(_, argument)| argument).collect();
         let application = arena.alloc_app(slot, arguments, reference);
+        arena.set_app_origin_base(slot, base);
         arena.register_app_template(
             application,
             base,
@@ -639,6 +650,7 @@ impl<'a> TypeNamespace<'a> {
                 Type::Number => arena.number(),
                 Type::String => arena.string(),
                 Type::Boolean => arena.boolean(),
+                Type::BigInt => arena.bigint(),
                 Type::Null => arena.null(),
                 Type::Undefined => arena.undefined(),
                 Type::Any => arena.any(),
@@ -1010,6 +1022,19 @@ impl<'a> TypeNamespace<'a> {
             bindings.push((parameter_id, bound));
         }
         Some(substitute_type_params(arena, found, &bindings))
+    }
+
+    /// Every declaration part of the interface called `name`, in source order.
+    pub fn interface_parts(&self, name: &str) -> Vec<&'a TSInterfaceDeclaration<'a>> {
+        let name = &*self.canonical(name);
+        let mut parts = Vec::new();
+        if let Some(DeclKind::Interface(first)) = self.entries.get(name).map(|e| e.kind) {
+            parts.push(first);
+        }
+        if let Some(rest) = self.merged_interface_parts.get(name) {
+            parts.extend(rest.iter().copied());
+        }
+        parts
     }
 
     pub fn declared_type_param_decl(
@@ -1796,7 +1821,16 @@ impl<'a> TypeNamespace<'a> {
                 if let Some(merged) = self.merged_interface_parts.get(name) {
                     parts.extend(merged.iter().copied());
                 }
-                self.resolve_merged_interface_shape(&parts, Vec::new(), FxHashMap::default(), arena)
+                let outer =
+                    std::mem::replace(&mut self.this_reads_as_any, is_typed_array_name(name));
+                let shape = self.resolve_merged_interface_shape(
+                    &parts,
+                    Vec::new(),
+                    FxHashMap::default(),
+                    arena,
+                );
+                self.this_reads_as_any = outer;
+                shape
             }
             DeclKind::Class(class) => self.resolve_class_with_interfaces(name, class, arena),
             DeclKind::Resolved => None,
@@ -2631,4 +2665,23 @@ fn alloc_with_indexes(
     arena.alloc(Type::Object(
         ObjectType::new(properties).with_indexes(string_index, number_index),
     ))
+}
+
+// The library's typed arrays (`Uint8Array`, `Float64Array`, `BigInt64Array`, ...).
+fn is_typed_array_name(name: &str) -> bool {
+    matches!(
+        name,
+        "Int8Array"
+            | "Uint8Array"
+            | "Uint8ClampedArray"
+            | "Int16Array"
+            | "Uint16Array"
+            | "Int32Array"
+            | "Uint32Array"
+            | "Float16Array"
+            | "Float32Array"
+            | "Float64Array"
+            | "BigInt64Array"
+            | "BigUint64Array"
+    )
 }

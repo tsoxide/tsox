@@ -15,6 +15,7 @@ mod variables;
 
 pub(super) use patterns::{bind_params, bind_pattern};
 pub(super) use support::statement_leaves_flow;
+pub(super) use support::statement_leaves_flow_with;
 pub(in crate::bridge) use support::{implicit_any_bindings, report_implicit_any_params};
 
 use classes::check_class_declaration;

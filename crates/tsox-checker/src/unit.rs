@@ -277,7 +277,11 @@ impl Worker {
         let ran = catch_unwind(AssertUnwindSafe(|| self.run_unit(ctx, check)));
 
         match ran {
-            Ok(Ok(Some((diagnostics, _metrics, table)))) => {
+            Ok(Ok(Some((mut diagnostics, _metrics, table)))) => {
+                // The error type stands for a type that could not be resolved. A report that
+                // names it was judged against a type nobody knows, so it is dropped: an error
+                // may be lost, none is invented.
+                diagnostics.retain(|d| !mentions_unresolved_type(d));
                 let partial = table.is_incomplete();
                 let reasons = all_reasons(&table);
                 Ok(UnitOutput {
@@ -622,4 +626,41 @@ mod tests {
         );
         assert!(hits.is_empty(), "unrecorded option reads: {hits:?}");
     }
+}
+
+// Whether a type-mismatch report names the internal error type (printed `error`) as one of
+// its types: `(a: error) => X`, `Option<error>`, `error | A[]`.
+fn mentions_unresolved_type(d: &Diagnostic) -> bool {
+    let Some(code) = d.code.tsc_code() else {
+        return false;
+    };
+    if !matches!(
+        code,
+        2322 | 2345 | 2339 | 2353 | 2344 | 2349 | 2769 | 2488 | 7053 | 2741 | 2551 | 2559 | 2554
+    ) {
+        return false;
+    }
+    // `Property 'error' does not exist on type 'X'` names a property, not a type.
+    let text = match code {
+        2339 | 2551 => d.message.split_once("on type").map_or("", |(_, rest)| rest),
+        _ => d.message.as_str(),
+    };
+    let bytes = text.as_bytes();
+    let mut from = 0;
+    while let Some(at) = text[from..].find("error") {
+        let start = from + at;
+        let end = start + 5;
+        let before = start.checked_sub(1).map(|i| bytes[i]);
+        let after = bytes.get(end).copied();
+        let ident = |b: Option<u8>| {
+            b.is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b == b'.')
+        };
+        // Not part of a longer name, and not a quoted property or name (`'error'` alone).
+        let quoted = before == Some(b'\'') && after == Some(b'\'');
+        if !ident(before) && !ident(after) && !quoted {
+            return true;
+        }
+        from = end;
+    }
+    false
 }

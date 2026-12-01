@@ -421,3 +421,22 @@ fn object_spread_keeps_the_spread_properties() {
         "expected no false positives, got: {diagnostics:?}"
     );
 }
+
+#[test]
+fn never_returning_call_ends_the_if_branch() {
+    // `fail()` is declared `: never`, so `if (x === undefined) fail()` makes the consequent
+    // leave the flow: `x` narrows to `string` on the fall-through, and `x.length` is not a
+    // possibly-undefined false positive. tsc is silent here.
+    let source = r####"
+function fail(message?: string): never { throw new Error(message); }
+function f(x: string | undefined) {
+    if (x === undefined) fail("undefined argument");
+    x.length;
+}
+"####;
+    let diagnostics = check(source, "never_call_narrowing.ts");
+    assert!(
+        diagnostics.is_empty(),
+        "expected no false positives after a never-returning call ends the if branch, got: {diagnostics:?}"
+    );
+}

@@ -192,6 +192,7 @@ pub fn resolve_ts_type(
         TSType::TSNumberKeyword(_) => Some(arena.number()),
         TSType::TSStringKeyword(_) => Some(arena.string()),
         TSType::TSBooleanKeyword(_) => Some(arena.boolean()),
+        TSType::TSBigIntKeyword(_) => Some(arena.bigint()),
         TSType::TSNullKeyword(_) => Some(arena.null()),
         TSType::TSUndefinedKeyword(_) => Some(arena.undefined()),
         TSType::TSAnyKeyword(_) => Some(arena.any()),
@@ -540,6 +541,11 @@ pub fn resolve_ts_type(
                 _ => arena.alloc_union(members),
             })
         }
+
+        // The library's polymorphic `this` (`copyWithin(...): this`, `array: this`) reads as `any`
+        // inside a typed array interface, so that interface stays representable; elsewhere it is left
+        // unresolved. An error is lost, none invented.
+        TSType::TSThisType(_) if namespace.this_reads_as_any() => Some(arena.any()),
 
         _ => None,
     }
@@ -1307,6 +1313,18 @@ pub fn resolve_object_members(
                     PropertyKey::StaticIdentifier(key) => key.name.to_string().into(),
                     other => well_known_symbol_key(other)?.into(),
                 };
+                // The library's plain `readonly [Symbol.toStringTag]: string` (on `Set`, `Map`,
+                // `Promise`, ...) is on the part of an interface whose other parts hold the real
+                // members. Read alone it would bind a toStringTag-only shape and every member of
+                // the other parts would be reported missing, so such a part stays unrepresentable
+                // as before. A literal tag (the typed arrays') distinguishes types and is kept.
+                if &*name == "@@toStringTag"
+                    && property.type_annotation.as_ref().is_some_and(|annotation| {
+                        matches!(annotation.type_annotation, TSType::TSStringKeyword(_))
+                    })
+                {
+                    return None;
+                }
                 // A member written without a type (`x;`) is `any`, as in tsc, which reports the
                 // implicit any (TS7008) at the member and goes on with the rest of the type.
                 let type_id = match property.type_annotation.as_ref() {
@@ -1480,7 +1498,7 @@ fn resolve_method_signature(
     namespace: &mut TypeNamespace,
     arena: &mut TypeArena,
 ) -> Option<PropertyEntry> {
-    if !matches!(method.kind, TSMethodSignatureKind::Method) || method.this_param.is_some() {
+    if !matches!(method.kind, TSMethodSignatureKind::Method) {
         return None;
     }
     let name: std::rc::Rc<str> = match &method.key {
@@ -1514,9 +1532,9 @@ fn resolve_method_signature(
     })
 }
 
-/// The name a member written `[Symbol.iterator]` is stored under: `@@iterator`. An identifier cannot
-/// start with `@`, so it never meets a property of that name written in source. Only the
-/// well-known symbols are read; a computed key of any other kind stays unrepresentable.
+/// The name a member written `[Symbol.iterator]` or `[Symbol.toStringTag]` is stored under
+/// (`@@iterator`, `@@toStringTag`). An identifier cannot start with `@`, so these never meet a
+/// property of that name written in source. Only explicitly modelled well-known symbols are read.
 pub fn well_known_symbol_key(key: &PropertyKey) -> Option<String> {
     let PropertyKey::StaticMemberExpression(member) = key else {
         return None;
@@ -1524,11 +1542,15 @@ pub fn well_known_symbol_key(key: &PropertyKey) -> Option<String> {
     let oxc_ast::ast::Expression::Identifier(object) = &member.object else {
         return None;
     };
-    // Only the iteration protocol is modelled: the other well-known members (`hasInstance`,
-    // `toStringTag`, `toPrimitive`, ...) sit on interfaces whose other parts are not all
-    // representable, and a type with only those members is worse than one without them.
-    (object.name == "Symbol" && matches!(&*member.property.name, "iterator" | "asyncIterator"))
-        .then(|| format!("@@{}", member.property.name))
+    // Include the iteration keys and toStringTag. The latter is structurally significant for
+    // typed arrays: without it, every numeric typed-array interface has the same visible shape
+    // and unrelated typed arrays become assignable to one another.
+    (object.name == "Symbol"
+        && matches!(
+            &*member.property.name,
+            "iterator" | "asyncIterator" | "toStringTag"
+        ))
+    .then(|| format!("@@{}", member.property.name))
 }
 
 struct DottedName<'n> {

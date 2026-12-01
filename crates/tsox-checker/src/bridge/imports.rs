@@ -277,6 +277,25 @@ fn bind_global_type_name(
     keys: &[DeclKey],
 ) {
     let provider: &dyn DeclProvider = source;
+    // Same rule as `bind_global_name`: one unrepresentable part leaves the name unresolved.
+    let interface_keys: Vec<DeclKey> = keys
+        .iter()
+        .copied()
+        .filter(|&key| {
+            provider
+                .decl(key)
+                .is_some_and(|d| d.kind == DeclKind::Interface)
+        })
+        .collect();
+    if interface_keys.len() > 1
+        && interface_keys.iter().any(|&key| {
+            ctx.importer
+                .import_decl(&mut ctx.arena, provider, key)
+                .is_none()
+        })
+    {
+        return;
+    }
     for &key in keys {
         let Some(decl) = provider.decl(key) else {
             continue;
@@ -341,6 +360,29 @@ fn bind_global_name<'ast>(
     keys: &[DeclKey],
 ) {
     let provider: &dyn DeclProvider = source;
+    // An interface written in several lib files is one interface. When any part is not
+    // representable, binding the rest alone gives a partial shape (`Set<T>` with only
+    // `[Symbol.toStringTag]`) that reports the missing parts' members as unknown. The name
+    // is left unresolved instead, which reads leniently.
+    let interface_keys: Vec<DeclKey> = keys
+        .iter()
+        .copied()
+        .filter(|&key| {
+            provider
+                .decl(key)
+                .is_some_and(|d| d.kind == DeclKind::Interface)
+        })
+        .collect();
+    if interface_keys.len() > 1
+        && interface_keys.iter().any(|&key| {
+            ctx.importer
+                .import_decl(&mut ctx.arena, provider, key)
+                .is_none()
+        })
+    {
+        bind_global_value_name(ctx, source, name, keys);
+        return;
+    }
     for &key in keys {
         let Some(decl) = provider.decl(key) else {
             continue;
@@ -994,6 +1036,9 @@ fn bind_name<'ast>(
     for key in source.export_keys(specifier, imported) {
         bind_key(ctx, source, key, local, type_only);
     }
+    if !type_only && let Some(symbol) = local.symbol_id.get() {
+        bind_imported_predicate(ctx, source, specifier, imported, symbol);
+    }
     // `import { N }` also brings the types written inside `namespace N`, so `N.I` resolves.
     let prefix = format!("{imported}.");
     for (name, key) in source.export_prefixed(specifier, &prefix) {
@@ -1206,9 +1251,8 @@ fn bind_key_as<'ast>(
             let mut binding_params = params;
             if mergeable {
                 let previous_generic = ctx.namespace.imported_generic(name);
-                if let crate::namespace::Resolution::Resolved(previous_type) =
-                    ctx.namespace.resolve(name, &mut ctx.arena)
-                {
+                let previous_resolution = ctx.namespace.resolve(name, &mut ctx.arena);
+                if let crate::namespace::Resolution::Resolved(previous_type) = previous_resolution {
                     let merge_input = match (&previous_generic, &binding_params[..]) {
                         (Some(previous), current)
                             if previous.params.len() == current.len() && !current.is_empty() =>
@@ -1299,7 +1343,27 @@ fn bind_key_as<'ast>(
             let Some(type_id) = ctx.importer.import_decl(&mut ctx.arena, provider, key) else {
                 return;
             };
-            if let Some(symbol_id) = symbol {
+            // A function and a namespace of one name (`function assert(); namespace assert {}`,
+            // exported together by `export = assert`) are one value: callable, with the
+            // namespace's members. They arrive as two keys; whichever comes second is joined to
+            // the first instead of replacing it.
+            let paired = symbol.and_then(|symbol_id| {
+                let existing = ctx.symbols.get(symbol_id)?;
+                let other_kind = previous_keys.iter().any(|previous| {
+                    provider.decl(*previous).is_some_and(|previous_decl| {
+                        matches!(previous_decl.kind, DeclKind::Function | DeclKind::Var)
+                            && previous_decl.kind != decl.kind
+                    })
+                });
+                (other_kind && existing != type_id).then_some((symbol_id, existing))
+            });
+            if let Some((symbol_id, existing)) = paired {
+                let combined = ctx
+                    .arena
+                    .alloc_intersection(vec![existing, type_id])
+                    .unwrap_or(type_id);
+                ctx.symbols.declare(symbol_id, combined);
+            } else if let Some(symbol_id) = symbol {
                 if decl.kind == DeclKind::Function
                     && let Some(existing) = ctx.symbols.get(symbol_id)
                     && matches!(
@@ -1382,5 +1446,54 @@ fn bind_key_as<'ast>(
             }
         }
         _ => {}
+    }
+}
+
+// A function exported with a type predicate (`x is T`, `asserts x is T`) carries it as a hidden
+// sibling export (see `exports::PREDICATE_PREFIX`). Reads it and records it for the local
+// symbol, so a call of the imported function narrows as one of a local function does.
+fn bind_imported_predicate<'ast>(
+    ctx: &mut CheckContext<'ast, '_>,
+    source: &dyn ImportSource,
+    specifier: &str,
+    imported: &str,
+    symbol: oxc_semantic::SymbolId,
+) {
+    let hidden = format!("{}{imported}", super::exports::PREDICATE_PREFIX);
+    let provider: &dyn DeclProvider = source;
+    for key in source.export_keys(specifier, &hidden) {
+        let Some(decl) = provider.decl(key) else {
+            continue;
+        };
+        let Some(body) = ctx.importer.import_decl(&mut ctx.arena, provider, key) else {
+            continue;
+        };
+        let crate::types::Type::Tuple(elements) = ctx.arena.get(body).clone() else {
+            continue;
+        };
+        let _ = decl;
+        let [marker, claimed] = elements.as_slice() else {
+            continue;
+        };
+        let crate::types::Type::StringLiteral(marker) = ctx.arena.get(marker.type_id).clone()
+        else {
+            continue;
+        };
+        let mut parts = marker.split(':');
+        let (Some(index), Some(asserts), Some(typed)) = (
+            parts.next().and_then(|p| p.parse::<usize>().ok()),
+            parts.next(),
+            parts.next(),
+        ) else {
+            continue;
+        };
+        ctx.type_predicates.insert(
+            symbol,
+            super::context::TypePredicate {
+                param_index: index,
+                type_id: (typed == "1").then_some(claimed.type_id),
+                asserts: asserts == "1",
+            },
+        );
     }
 }

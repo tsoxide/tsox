@@ -386,15 +386,24 @@ impl<'ast> FlowShadow<'ast> {
         // argument from the statement on, and a call is not a node of the graph. So a variable in a
         // destructuring group, and every variable in a file that declares an assertion function,
         // stays with the overlay.
+        //
+        // A call to a function declared `: never` ends the flow (`if (x === undefined) fail();
+        // x.length`), and a call is not a node of the graph either: the walk would join the
+        // consequent's narrowing into the read after the `if`, where tsc (and the forward overlay,
+        // via `statement_leaves_flow_with`) drop it. So a file that declares a never-returning
+        // function stays with the overlay too.
         if ctx.destructured_index.contains_key(&symbol)
             || ctx
                 .type_predicates
                 .values()
                 .any(|predicate| predicate.asserts)
             || ctx.method_guards.values().any(|guard| guard.asserts)
+            || !ctx.never_functions.is_empty()
         {
             if ctx.destructured_index.contains_key(&symbol) {
                 self.stats.fallback.destructured += 1;
+            } else if !ctx.never_functions.is_empty() {
+                self.stats.fallback.assertion_function += 1;
             } else {
                 self.stats.fallback.assertion_function += 1;
             }

@@ -10,15 +10,6 @@ use crate::types::{ObjectType, Param, TupleElement, Type, TypeParameterId};
 // that already failed to check, would need its own arm in every single case of that
 // match instead of one shared escape hatch here.
 pub fn is_subtype(arena: &TypeArena, sub: TypeId, sup: TypeId) -> bool {
-    // A deferred type (`T["k"]`, an indexed access on a type parameter) cannot be
-    // reduced here, and tsc decides it by rules this checker does not have. Giving up in the
-    // lenient direction reports fewer errors, never an invented one.
-    if sub != sup
-        && matches!(arena.get(sub), Type::IndexedAccess(..))
-        && crate::semantic::GenericSolver::contains_type_param(arena, sub)
-    {
-        return true;
-    }
     is_subtype_inner(arena, sub, sup, &mut PairStack::new(), &[])
 }
 
@@ -204,6 +195,9 @@ fn is_subtype_inner(
     if is_trivial_subtype(arena, sub, sup) {
         return true;
     }
+    if is_global_function_or_object(arena, sub, sup) {
+        return true;
+    }
     // The same type parameter reached through an application that reads as it (`Id<K>` for
     // `type Id<T> = T`) is that parameter, though the application is a node of its own.
     if let (Type::GenericParameter(sub_id, _, _), Type::GenericParameter(sup_id, _, _)) =
@@ -228,6 +222,7 @@ fn is_subtype_inner(
             Type::Number
                 | Type::String
                 | Type::Boolean
+                | Type::BigInt
                 | Type::NumberLiteral(_)
                 | Type::StringLiteral(_)
                 | Type::BooleanLiteral(_)
@@ -394,6 +389,7 @@ fn is_subtype_uncached(
         (Type::Number, Type::Number)
         | (Type::String, Type::String)
         | (Type::Boolean, Type::Boolean)
+        | (Type::BigInt, Type::BigInt)
         | (Type::Null, Type::Null)
         | (Type::Undefined, Type::Undefined)
         | (Type::Void, Type::Void) => true,
@@ -494,6 +490,39 @@ fn is_subtype_uncached(
             .iter()
             .any(|&member| is_subtype_inner(arena, member, sup, seen, binders)),
 
+        // A generic indexed access is not an escape hatch: `T[K]` can be narrower
+        // than its constraint, and it is not assignable to an arbitrary target just
+        // because the checker cannot expand it. When the object and key constraints
+        // identify a concrete property/index signature, compare that upper bound;
+        // otherwise keep the relation conservative and reject the unproven assignment.
+        (Type::IndexedAccess(object, index), _)
+            if crate::semantic::GenericSolver::contains_type_param(arena, sub) =>
+        {
+            // `T[K]` is contained by `T[keyof T]` when K is constrained to keyof T.
+            // This preserves the common generic relationship without treating every
+            // unresolved indexed access as assignable to every concrete target.
+            if let Type::IndexedAccess(target_object, target_index) = arena.get(sup)
+                && object == target_object
+                && is_subtype_inner(arena, *index, *target_index, seen, binders)
+            {
+                true
+            } else if indexed_access_undecidable(arena, *index, sup) {
+                // Where this checker cannot tell what the other side is (another deferred
+                // access, a type that still mentions type parameters, `{}`, or a key it could
+                // not resolve) the answer stays lenient: no error is invented.
+                true
+            } else {
+                match indexed_access_fits(arena, *object, *index, sup, seen, binders) {
+                    Some(fits) => fits,
+                    // The object's constraint does not pin the property down. Only a bare
+                    // unconstrained type parameter is known to be too loose for a concrete
+                    // target; anything else (a mapped type, an index signature with a generic
+                    // key) is left alone.
+                    None => !indexed_object_is_unbounded(arena, *object),
+                }
+            }
+        }
+
         (Type::Function(a), Type::Function(b)) => function_is_subtype(arena, a, b, seen, binders),
 
         // A readonly array is not assignable to a mutable one (tsc: TS4104).
@@ -555,7 +584,8 @@ fn is_subtype_uncached(
             | Type::Number
             | Type::NumberLiteral(_)
             | Type::Boolean
-            | Type::BooleanLiteral(_),
+            | Type::BooleanLiteral(_)
+            | Type::BigInt,
             Type::Object(target),
         ) => {
             (target.properties.is_empty()
@@ -587,6 +617,7 @@ fn is_wrapper_of(arena: &TypeArena, sub: TypeId, sup: TypeId) -> bool {
         Type::String | Type::StringLiteral(_) => "String",
         Type::Number | Type::NumberLiteral(_) => "Number",
         Type::Boolean | Type::BooleanLiteral(_) => "Boolean",
+        Type::BigInt => "BigInt",
         _ => return false,
     };
     arena.display_name(sup) == Some(wrapper)
@@ -724,8 +755,11 @@ fn function_is_subtype_with(
         // types, which a relation cannot make, so the type parameters on either side are
         // taken to match whatever they are compared with: a missed error, never a false one.
         let mut erased = binders.to_vec();
+        // A parameter position is compared the other way round (target to source), so the
+        // source's parameter is met on the target side there as well.
         for parameter in &sub.type_params {
             erased.push((parameter.id, erased_parameter()));
+            erased.push((erased_parameter(), parameter.id));
         }
         for parameter in &sup.type_params {
             erased.push((erased_parameter(), parameter.id));
@@ -774,14 +808,26 @@ fn function_is_subtype_with(
 
     let checked_positions = sub.params.len().max(sup.params.len());
     for position in 0..checked_positions {
-        if let (Some(sub_param), Some(sup_param)) = (
-            param_type_at(arena, &sub.params, position),
-            param_type_at(arena, &sup.params, position),
-        ) && !is_subtype_inner(arena, sup_param, sub_param, seen, &active_binders)
-            && !(bivariant_params
-                && is_subtype_inner(arena, sub_param, sup_param, seen, &active_binders))
-        {
-            return false;
+        let Some(sub_param) = param_type_at(arena, &sub.params, position) else {
+            continue;
+        };
+        // A target rest parameter that is a union of tuples calls with any one of them, so the
+        // source's parameter has to take the element each tuple has at this position.
+        let source_has_rest = sub.params.last().is_some_and(|p| p.rest);
+        let sup_candidates =
+            match rest_union_elements(arena, &sup.params, position).filter(|_| !source_has_rest) {
+                Some(elements) => elements,
+                None => param_type_at(arena, &sup.params, position)
+                    .into_iter()
+                    .collect(),
+            };
+        for sup_param in sup_candidates {
+            if !is_subtype_inner(arena, sup_param, sub_param, seen, &active_binders)
+                && !(bivariant_params
+                    && is_subtype_inner(arena, sub_param, sup_param, seen, &active_binders))
+            {
+                return false;
+            }
         }
     }
 
@@ -797,6 +843,37 @@ fn function_is_subtype_with(
             seen,
             &active_binders,
         )
+}
+
+// The element at `position` of each tuple, when the last parameter is a rest whose type is a
+// union of fixed tuples (or a type parameter bounded by one). None for any other parameter list.
+fn rest_union_elements(
+    arena: &TypeArena,
+    params: &[Param],
+    position: usize,
+) -> Option<Vec<TypeId>> {
+    let rest = params.last().filter(|p| p.rest)?;
+    let offset = position.checked_sub(params.len() - 1)?;
+    let mut ty = rest.type_id;
+    if let Type::GenericParameter(_, _, Some(bound)) = arena.get(ty) {
+        ty = *bound;
+    }
+    let Type::Union(members) = arena.get(ty) else {
+        return None;
+    };
+    let mut found = Vec::with_capacity(members.len());
+    for &member in members {
+        let Type::Tuple(elements) = arena.get(member) else {
+            return None;
+        };
+        if elements.iter().any(|e| e.rest) {
+            return None;
+        }
+        if let Some(element) = elements.get(offset) {
+            found.push(element.type_id);
+        }
+    }
+    Some(found)
 }
 
 fn required_param_count(params: &[Param]) -> usize {
@@ -917,6 +994,161 @@ fn object_is_subtype(
     }
 
     index_signatures_fit(arena, sub, sup, seen, binders)
+}
+
+// Whether a generic indexed access is known to fit `target` from the constraints
+// carried by its object and key. `None` means the constraints do not determine a
+// safe upper bound; callers must not treat that uncertainty as proof of assignability.
+// A type parameter's constraint is an upper bound for a fixed property access: if
+// `T extends { value: number }`, then `T["value"]` is assignable to `number`, but
+// not necessarily to a narrower subtype such as `1`.
+fn indexed_access_fits(
+    arena: &TypeArena,
+    object: TypeId,
+    index: TypeId,
+    target: TypeId,
+    seen: &mut PairStack,
+    binders: &[(TypeParameterId, TypeParameterId)],
+) -> Option<bool> {
+    match arena.get(object) {
+        Type::GenericParameter(_, _, Some(bound)) => {
+            indexed_access_fits(arena, *bound, index, target, seen, binders)
+        }
+        Type::Union(members) => {
+            let mut unknown = false;
+            for &member in members {
+                match indexed_access_fits(arena, member, index, target, seen, binders) {
+                    Some(false) => return Some(false),
+                    Some(true) => {}
+                    None => unknown = true,
+                }
+            }
+            (!unknown).then_some(true)
+        }
+        Type::Intersection(members) => {
+            if arena.intersection_reduces_to_never(object) {
+                return Some(true);
+            }
+            let mut unknown = false;
+            for &member in members {
+                match indexed_access_fits(arena, member, index, target, seen, binders) {
+                    Some(true) => return Some(true),
+                    Some(false) => {}
+                    None => unknown = true,
+                }
+            }
+            if unknown { None } else { Some(false) }
+        }
+        Type::Object(object_type) => {
+            indexed_object_access_fits(arena, object_type, index, target, seen, binders)
+        }
+        _ => None,
+    }
+}
+
+fn indexed_access_undecidable(arena: &TypeArena, index: TypeId, target: TypeId) -> bool {
+    matches!(arena.get(index), Type::Unknown | Type::Error)
+        || matches!(arena.get(target), Type::IndexedAccess(..) | Type::Unknown)
+        || crate::semantic::GenericSolver::contains_type_param(arena, target)
+        || matches!(arena.get(target), Type::Object(o)
+            if o.properties.is_empty() && o.string_index.is_none() && o.number_index.is_none())
+}
+
+// A type parameter with no constraint at all (possibly behind a union or intersection of such).
+fn indexed_object_is_unbounded(arena: &TypeArena, object: TypeId) -> bool {
+    match arena.get(object) {
+        Type::GenericParameter(_, _, None) => true,
+        Type::GenericParameter(_, _, Some(bound)) => indexed_object_is_unbounded(arena, *bound),
+        _ => false,
+    }
+}
+
+fn indexed_object_access_fits(
+    arena: &TypeArena,
+    object: &ObjectType,
+    index: TypeId,
+    target: TypeId,
+    seen: &mut PairStack,
+    binders: &[(TypeParameterId, TypeParameterId)],
+) -> Option<bool> {
+    match arena.get(index) {
+        Type::GenericParameter(_, _, Some(bound)) => {
+            indexed_object_access_fits(arena, object, *bound, target, seen, binders)
+        }
+        Type::Union(keys) => {
+            let mut unknown = false;
+            for &key in keys {
+                match indexed_object_access_fits(arena, object, key, target, seen, binders) {
+                    Some(false) => return Some(false),
+                    Some(true) => {}
+                    None => unknown = true,
+                }
+            }
+            (!unknown).then_some(true)
+        }
+        Type::StringLiteral(name) => {
+            let property = object
+                .properties
+                .iter()
+                .find(|property| property.name.as_ref() == name);
+            let (value, optional) = if let Some(property) = property {
+                (property.type_id, property.optional)
+            } else if is_numeric_name(name) {
+                match object
+                    .number_index
+                    .as_ref()
+                    .or(object.string_index.as_ref())
+                {
+                    Some(signature) => (signature.value, false),
+                    None => return None,
+                }
+            } else {
+                match object.string_index.as_ref() {
+                    Some(signature) => (signature.value, false),
+                    None => return None,
+                }
+            };
+            // A property whose type still holds a type parameter (a deferred conditional in a
+            // parameter, say) cannot be judged yet: stay quiet rather than invent an error.
+            let value_fits = is_subtype_inner(arena, value, target, seen, binders)
+                || crate::semantic::GenericSolver::contains_type_param(arena, value);
+            Some(
+                value_fits
+                    && (!optional
+                        || is_subtype_inner(arena, arena.undefined(), target, seen, binders)),
+            )
+        }
+        Type::NumberLiteral(number) if number.is_finite() && number.fract() == 0.0 => {
+            let name = if *number == 0.0 {
+                "0".to_owned()
+            } else {
+                number.to_string()
+            };
+            let property = object
+                .properties
+                .iter()
+                .find(|property| property.name.as_ref() == name);
+            let (value, optional) = match property {
+                Some(property) => (property.type_id, property.optional),
+                None => match object
+                    .number_index
+                    .as_ref()
+                    .or(object.string_index.as_ref())
+                {
+                    Some(index) => (index.value, false),
+                    None => return None,
+                },
+            };
+            let value_fits = is_subtype_inner(arena, value, target, seen, binders)
+                || crate::semantic::GenericSolver::contains_type_param(arena, value);
+            Some(
+                value_fits
+                    && (!optional
+                        || is_subtype_inner(arena, arena.undefined(), target, seen, binders)),
+            )
+        }
+        _ => None,
+    }
 }
 
 // Whether what a source of the `{}`-target arm yields at a numeric index fits `value`.
@@ -1087,6 +1319,42 @@ fn is_sorted_by_name(properties: &[crate::types::PropertyEntry]) -> bool {
 // real relation cannot drift apart. If the cache bypassed on a rule that this
 // function did not also apply, a cached run and an uncached run could disagree, and
 // that class of bug only shows up as flaky diagnostics, never as a crash.
+// The global `Function` and `Object` interfaces, found by their members since the library
+// declares them as plain interfaces. tsc relates a value to them by kind (every function or
+// class value is a `Function`; everything but null and undefined is an `Object`) and not by
+// comparing members, which the interface's `this:` parameters and merged parts would make
+// fail for a perfectly ordinary function.
+fn is_global_function_or_object(arena: &TypeArena, sub: TypeId, sup: TypeId) -> bool {
+    let Type::Object(target) = arena.get(sup) else {
+        return false;
+    };
+    let has = |name: &str| target.properties.iter().any(|p| &*p.name == name);
+    if has("apply") && has("call") && has("bind") && has("caller") {
+        return matches!(arena.get(sub), Type::Function(_));
+    }
+    if has("hasOwnProperty")
+        && has("isPrototypeOf")
+        && has("propertyIsEnumerable")
+        && has("valueOf")
+    {
+        return matches!(
+            arena.get(sub),
+            Type::Number
+                | Type::String
+                | Type::Boolean
+                | Type::StringLiteral(_)
+                | Type::NumberLiteral(_)
+                | Type::BooleanLiteral(_)
+                | Type::Function(_)
+                | Type::Array(_)
+                | Type::NonPrimitive
+                | Type::Template(_)
+                | Type::Object(_)
+        );
+    }
+    false
+}
+
 pub fn is_trivial_subtype(arena: &TypeArena, sub: TypeId, sup: TypeId) -> bool {
     sub == sup || is_universally_compatible(arena, sub) || is_universally_compatible(arena, sup)
 }
@@ -1148,6 +1416,7 @@ pub enum PrimitiveDomain {
     String,
     Number,
     Boolean,
+    BigInt,
     Null,
     Undefined,
 }
@@ -1159,6 +1428,7 @@ pub fn primitive_domain(ty: &Type) -> Option<PrimitiveDomain> {
         Type::String | Type::StringLiteral(_) => Some(PrimitiveDomain::String),
         Type::Number | Type::NumberLiteral(_) => Some(PrimitiveDomain::Number),
         Type::Boolean | Type::BooleanLiteral(_) => Some(PrimitiveDomain::Boolean),
+        Type::BigInt => Some(PrimitiveDomain::BigInt),
         Type::Null => Some(PrimitiveDomain::Null),
         Type::Undefined | Type::Void => Some(PrimitiveDomain::Undefined),
         _ => None,
@@ -1235,6 +1505,8 @@ mod tests {
         assert!(is_disjoint(&arena, arena.string(), arena.number()));
         assert!(is_disjoint(&arena, arena.number(), arena.null()));
         assert!(is_disjoint(&arena, arena.boolean(), arena.undefined()));
+        assert!(is_disjoint(&arena, arena.bigint(), arena.number()));
+        assert!(is_disjoint(&arena, arena.bigint(), arena.string()));
         assert!(is_disjoint(&arena, arena.null(), arena.undefined()));
     }
 
@@ -1359,6 +1631,8 @@ mod tests {
     fn primitive_is_subtype_of_itself() {
         let arena = TypeArena::new();
         assert!(is_subtype(&arena, arena.number(), arena.number()));
+        assert!(is_subtype(&arena, arena.bigint(), arena.bigint()));
+        assert!(!is_subtype(&arena, arena.number(), arena.bigint()));
     }
 
     #[test]
@@ -2179,5 +2453,130 @@ mod intersection_relation_tests {
             None,
             "within budget: a plain mismatch"
         );
+    }
+}
+
+#[cfg(test)]
+mod generic_indexed_access_relation_tests {
+    use super::*;
+    use crate::types::{IndexSignature, ObjectType, PropertyEntry, TypeParameterId};
+
+    fn property(name: &str, type_id: TypeId, optional: bool) -> PropertyEntry {
+        PropertyEntry {
+            order: Default::default(),
+            name: name.into(),
+            type_id,
+            optional,
+            is_method: false,
+            modifiers: Default::default(),
+        }
+    }
+
+    fn generic_index(arena: &mut TypeArena, bound: Option<TypeId>, key: TypeId) -> TypeId {
+        let parameter = arena.alloc(Type::GenericParameter(
+            TypeParameterId::new(900, 0),
+            "T".into(),
+            bound,
+        ));
+        arena.alloc(Type::IndexedAccess(parameter, key))
+    }
+
+    #[test]
+    fn fixed_key_uses_the_generic_objects_property_constraint() {
+        let mut arena = TypeArena::new();
+        let number = arena.number();
+        let string = arena.string();
+        let bound = arena.alloc(Type::Object(ObjectType::new(vec![property(
+            "value", number, false,
+        )])));
+        let key = arena.alloc(Type::StringLiteral("value".into()));
+        let indexed = generic_index(&mut arena, Some(bound), key);
+
+        assert!(is_subtype(&arena, indexed, number));
+        assert!(!is_subtype(&arena, indexed, string));
+    }
+
+    #[test]
+    fn optional_property_constraint_keeps_undefined_in_the_indexed_result() {
+        let mut arena = TypeArena::new();
+        let number = arena.number();
+        let undefined = arena.undefined();
+        let string = arena.string();
+        let bound = arena.alloc(Type::Object(ObjectType::new(vec![property(
+            "value", number, true,
+        )])));
+        let key = arena.alloc(Type::StringLiteral("value".into()));
+        let indexed = generic_index(&mut arena, Some(bound), key);
+        let number_or_undefined = arena.alloc_union(vec![number, undefined]);
+
+        assert!(is_subtype(&arena, indexed, number_or_undefined));
+        assert!(!is_subtype(&arena, indexed, number));
+        assert!(!is_subtype(&arena, indexed, string));
+    }
+
+    #[test]
+    fn union_of_fixed_keys_requires_every_property_to_fit() {
+        let mut arena = TypeArena::new();
+        let number = arena.number();
+        let string = arena.string();
+        let bound = arena.alloc(Type::Object(ObjectType::new(vec![
+            property("a", number, false),
+            property("b", string, false),
+        ])));
+        let a = arena.alloc(Type::StringLiteral("a".into()));
+        let b = arena.alloc(Type::StringLiteral("b".into()));
+        let keys = arena.alloc_union(vec![a, b]);
+        let indexed = generic_index(&mut arena, Some(bound), keys);
+
+        assert!(!is_subtype(&arena, indexed, number));
+        assert!(is_subtype(&arena, indexed, arena.unknown()));
+    }
+
+    #[test]
+    fn unresolved_generic_indexed_access_is_not_a_proof_of_assignability() {
+        let mut arena = TypeArena::new();
+        let id = TypeParameterId::new(901, 0);
+        let key_id = TypeParameterId::new(902, 0);
+        let object = arena.alloc(Type::GenericParameter(id, "T".into(), None));
+        let key = arena.alloc(Type::GenericParameter(key_id, "K".into(), None));
+        let indexed = arena.alloc(Type::IndexedAccess(object, key));
+
+        assert!(!is_subtype(&arena, indexed, arena.number()));
+        assert!(is_subtype(&arena, indexed, arena.unknown()));
+        assert!(is_subtype(&arena, indexed, indexed));
+    }
+
+    #[test]
+    fn constrained_key_access_is_a_subtype_of_the_same_objects_full_key_access() {
+        let mut arena = TypeArena::new();
+        let object_id = TypeParameterId::new(910, 0);
+        let key_id = TypeParameterId::new(911, 0);
+        let object = arena.alloc(Type::GenericParameter(object_id, "T".into(), None));
+        let all_keys = arena.alloc(Type::Keyof(object));
+        let key = arena.alloc(Type::GenericParameter(key_id, "K".into(), Some(all_keys)));
+        let source = arena.alloc(Type::IndexedAccess(object, key));
+        let target = arena.alloc(Type::IndexedAccess(object, all_keys));
+
+        assert!(is_subtype(&arena, source, target));
+    }
+
+    #[test]
+    fn fixed_key_can_use_a_generic_objects_index_signature_constraint() {
+        let mut arena = TypeArena::new();
+        let number = arena.number();
+        let string = arena.string();
+        let bound = arena.alloc(Type::Object(ObjectType::new(Vec::new()).with_indexes(
+            Some(IndexSignature {
+                key_name: "key".into(),
+                value: number,
+                readonly: false,
+            }),
+            None,
+        )));
+        let key = arena.alloc(Type::StringLiteral("dynamic".into()));
+        let indexed = generic_index(&mut arena, Some(bound), key);
+
+        assert!(is_subtype(&arena, indexed, number));
+        assert!(!is_subtype(&arena, indexed, string));
     }
 }

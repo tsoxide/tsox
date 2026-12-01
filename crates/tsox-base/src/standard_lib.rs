@@ -287,7 +287,24 @@ fn normalize_library_name(name: &str) -> String {
     if let Some(without_suffix) = normalized.strip_suffix(".d.ts") {
         normalized = without_suffix.to_owned();
     }
-    normalized
+    // Names tsc still accepts in `lib` that point at a file that moved when the feature was
+    // standardised (`esnext.asynciterable` became `es2018.asynciterable`). Without these an
+    // otherwise valid tsconfig aborts the whole run.
+    match normalized.as_str() {
+        "esnext.asynciterable" => "es2018.asynciterable".to_owned(),
+        "esnext.symbol" => "es2019.symbol".to_owned(),
+        "esnext.bigint" => "es2020.bigint".to_owned(),
+        "esnext.string" => "es2019.string".to_owned(),
+        "esnext.array"
+            if library_path("es2019.array").is_ok() && library_path("esnext.array").is_err() =>
+        {
+            "es2019.array".to_owned()
+        }
+        "esnext.promise" if library_path("esnext.promise").is_err() => "es2021.promise".to_owned(),
+        "esnext.weakref" if library_path("esnext.weakref").is_err() => "es2021.weakref".to_owned(),
+        "esnext.intl" | "esnext.collection" | "esnext.iterator" => normalized,
+        _ => normalized,
+    }
 }
 
 fn library_path(name: &str) -> Result<PathBuf, StandardLibraryError> {

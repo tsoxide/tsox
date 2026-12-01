@@ -35,6 +35,11 @@ the message function that builds it, and the code areas that call that function 
 | TSR1029 | `DuplicateIndexSignature` | TS2374 | `duplicate_index_signature` | `tsox-checker/bridge/class_implements` |
 | TSR1030 | `MissingOverrideModifier` | TS4114 | `missing_override_modifier` | `tsox-checker/bridge/class_implements` |
 | TSR1031 | `ArithmeticOperandInvalid` | TS2356 | `arithmetic_operand_invalid` | `tsox-checker/bridge/expressions` |
+| TSR1032 | `NumberIndexNotAssignableToStringIndex` | TS2413 | `number_index_not_assignable_to_string_index` | `tsox-checker/bridge/class_implements` |
+| TSR1033 | `UnaryPlusBigInt` | TS2736 | `unary_plus_bigint` | `tsox-checker/bridge/expressions` |
+| TSR1034 | `BigIntPropertyNameInvalid` | TS1539 | `bigint_property_name_invalid` | `tsox-checker/bridge/bigint_checks`, `tsox-checker/bridge/expressions` |
+| TSR1035 | `ComputedPropertyNameTypeInvalid` | TS2464 | `computed_property_name_type_invalid` | `tsox-checker/bridge/bigint_checks`, `tsox-checker/bridge/expressions` |
+| TSR1036 | `BigIntIndexTypeInvalid` | TS2538 | `bigint_index_type_invalid` | `tsox-checker/bridge/expressions` |
 | TSR1101 | `NotCallable` | TS2349 | `not_callable` | `tsox-checker/bridge/expressions` |
 | TSR1102 | `ArgumentArityMismatch` | TS2554 | `argument_arity_exact`, `argument_arity_range` | `tsox-checker/bridge/expressions` |
 | TSR1103 | `NotConstructor` | TS2351 | `not_a_constructor` | `tsox-checker/bridge/expressions` |
@@ -167,6 +172,9 @@ the message function that builds it, and the code areas that call that function 
 | TSR3033 | `EvalOrArgumentsInStrictMode` | TS1100 | `eval_or_arguments_in_strict_mode` | `tsox-checker/bridge/strict_mode_names` |
 | TSR3034 | `EvalOrArgumentsInClass` | TS1210 | `eval_or_arguments_in_strict_mode` | `tsox-checker/bridge/strict_mode_names` |
 | TSR3035 | `EvalOrArgumentsInModule` | TS1215 | `eval_or_arguments_in_strict_mode` | `tsox-checker/bridge/strict_mode_names` |
+| TSR3036 | `ReservedWordInStrictMode` | TS1212 | `reserved_word_in_strict_mode` | `tsox-checker/bridge/strict_mode_names` |
+| TSR3037 | `LetNameInLetOrConst` | TS2480 | `let_name_in_let_or_const` | (none found) |
+| TSR3038 | `LabelNotAllowedHere` | TS1344 | `label_not_allowed_here` | `tsox-checker/bridge/statements` |
 | TSR3040 | `ElementAccessNeedsArgument` | TS1011 | - | `tsox-checker/bridge/syntax_repair` |
 | TSR3041 | `IndexSignatureNeedsType` | TS1021 | - | `tsox-checker/bridge/syntax_repair` |
 | TSR3051 | `ObjectMemberOptional` | TS1162 | - | `tsox-checker/bridge/syntax_repair` |
@@ -245,4 +253,5 @@ The code and its message exist, but no check calls them. Each is a gap against t
 | --- | --- | --- | --- |
 | TSR1214 | `ReadonlyToMutable` | TS4104 | `readonly_to_mutable` |
 | TSR1813 | `RedeclareExportedVariable` | TS2323 | - |
+| TSR3037 | `LetNameInLetOrConst` | TS2480 | `let_name_in_let_or_const` |
 | TSR9007 | `UnimplementedStaticAccessor` | - | `unimplemented_static_accessor` |

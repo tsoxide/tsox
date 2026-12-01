@@ -46,6 +46,9 @@ pub struct StableHasher<'a, R: KeyResolver> {
     // the export's own de-duplication, which must not merge two functions whose
     // parameters are named differently.
     names: bool,
+    // The declaration being exported: an application of it inside its own body is written as a
+    // plain reference to it (see `recursive_app_origin`).
+    own: Option<DeclKey>,
 }
 
 impl<'a, R: KeyResolver> StableHasher<'a, R> {
@@ -55,7 +58,13 @@ impl<'a, R: KeyResolver> StableHasher<'a, R> {
             resolver,
             cache: Vec::new(),
             names: false,
+            own: None,
         }
+    }
+
+    pub fn for_declaration(mut self, own: DeclKey) -> Self {
+        self.own = Some(own);
+        self
     }
 
     pub fn with_names(arena: &'a TypeArena, resolver: &'a R) -> Self {
@@ -99,6 +108,7 @@ impl<'a, R: KeyResolver> StableHasher<'a, R> {
             Type::Number => return Some(hash_node(&NodeIn::Prim(Prim::Number))),
             Type::String => return Some(hash_node(&NodeIn::Prim(Prim::String))),
             Type::Boolean => return Some(hash_node(&NodeIn::Prim(Prim::Boolean))),
+            Type::BigInt => return Some(hash_node(&NodeIn::Prim(Prim::BigInt))),
             Type::Null => return Some(hash_node(&NodeIn::Prim(Prim::Null))),
             Type::Undefined => return Some(hash_node(&NodeIn::Prim(Prim::Undefined))),
             Type::Any => return Some(hash_node(&NodeIn::Prim(Prim::Any))),
@@ -232,6 +242,15 @@ impl<'a, R: KeyResolver> StableHasher<'a, R> {
             Type::Ref(slot) => NodeIn::DeclRef(self.resolver.decl_key(*slot)?),
             // An alias is transparent for identity: hash what it stands for.
             Type::Named(_, inner) => return self.hash(*inner),
+            // An application inside its own declaration is written as the declaration itself.
+            Type::App(slot, _, _)
+                if self.resolver.decl_key(*slot).is_none()
+                    && let Some(origin) = self.arena.recursive_app_origin(*slot)
+                    && self.own.is_some()
+                    && self.resolver.decl_key(origin) == self.own =>
+            {
+                NodeIn::DeclRef(self.resolver.decl_key(origin)?)
+            }
             Type::App(slot, args, _body) => {
                 let key = self.resolver.decl_key(*slot)?;
                 let hs = self.all(args)?;

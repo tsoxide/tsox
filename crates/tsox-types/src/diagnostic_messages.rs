@@ -153,6 +153,21 @@ pub mod messages {
         )
     }
 
+    pub fn number_index_not_assignable_to_string_index(
+        arena: &TypeArena,
+        number_index: TypeId,
+        string_index: TypeId,
+    ) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::NumberIndexNotAssignableToStringIndex,
+            format!(
+                "'number' index type '{}' is not assignable to 'string' index type '{}'.",
+                crate::type_display::display_type_unqualified(arena, number_index),
+                crate::type_display::display_type_unqualified(arena, string_index),
+            ),
+        )
+    }
+
     // `own` is the class member's type and `inherited` the base member's; tsc explains the
     // mismatch between the two under the headline.
     pub fn class_property_incompatible(
@@ -250,6 +265,40 @@ pub mod messages {
         DiagnosticMessage::new(
             DiagnosticCode::ArithmeticOperandInvalid,
             "An arithmetic operand must be of type 'any', 'number', 'bigint' or an enum type.",
+        )
+    }
+
+    pub fn unary_plus_bigint(arena: &TypeArena, operand_type: TypeId) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::UnaryPlusBigInt,
+            format!(
+                "Operator '+' cannot be applied to type '{}'.",
+                crate::type_display::display_type_unqualified(arena, operand_type)
+            ),
+        )
+    }
+
+    pub fn bigint_property_name_invalid() -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::BigIntPropertyNameInvalid,
+            "A 'bigint' literal cannot be used as a property name.",
+        )
+    }
+
+    pub fn computed_property_name_type_invalid() -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::ComputedPropertyNameTypeInvalid,
+            "A computed property name must be of type 'string', 'number', 'symbol', or 'any'.",
+        )
+    }
+
+    pub fn bigint_index_type_invalid(arena: &TypeArena, key_type: TypeId) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::BigIntIndexTypeInvalid,
+            format!(
+                "Type '{}' cannot be used as an index type.",
+                crate::type_display::display_type_unqualified(arena, key_type)
+            ),
         )
     }
 
@@ -605,6 +654,7 @@ pub mod messages {
             Type::Number | Type::NumberLiteral(_) => "Number".to_string(),
             Type::String | Type::StringLiteral(_) => "String".to_string(),
             Type::Boolean | Type::BooleanLiteral(_) => "Boolean".to_string(),
+            Type::BigInt => "BigInt".to_string(),
             _ => display_type(arena, callee),
         }
     }
@@ -885,6 +935,36 @@ pub mod messages {
                 format!("Invalid use of '{name}' in strict mode."),
             )
         }
+    }
+
+    /// A binding identifier whose name is one of the words reserved only in strict code
+    /// (`implements`, `interface`, `let`, `package`, `private`, `protected`, `public`,
+    /// `static`, `yield`). tsc reports this as TS1212; the wording is fixed regardless of why
+    /// the code is strict.
+    pub fn reserved_word_in_strict_mode(name: &str) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::ReservedWordInStrictMode,
+            format!("Identifier expected. '{name}' is a reserved word in strict mode."),
+        )
+    }
+
+    /// `'let'` as the name of a binding in a `let` or `const` declaration (TS2480). tsc reports
+    /// this in addition to TS1212 on the same binding; the wording is fixed.
+    pub fn let_name_in_let_or_const() -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::LetNameInLetOrConst,
+            "'let' is not allowed to be used as a name in 'let' or 'const' declarations."
+                .to_string(),
+        )
+    }
+
+    /// A label prefixing a declaration rather than a statement (TS1344). tsc 6.0.3's message
+    /// text begins with a leading apostrophe; matched byte-for-byte so the line is `exact`.
+    pub fn label_not_allowed_here() -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::LabelNotAllowedHere,
+            "'A label is not allowed here.".to_string(),
+        )
     }
 
     pub fn unresolved_namespace(name: &str) -> DiagnosticMessage {

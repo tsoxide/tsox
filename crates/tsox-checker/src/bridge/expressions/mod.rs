@@ -61,6 +61,48 @@ fn through_constraint(expected: Option<TypeId>, ctx: &CheckContext<'_, '_>) -> O
     }
 }
 
+fn contains_bigint_type(arena: &crate::arena::TypeArena, type_id: TypeId) -> bool {
+    match arena.get(type_id) {
+        Type::BigInt => true,
+        Type::Union(members) => members
+            .iter()
+            .any(|member| contains_bigint_type(arena, *member)),
+        Type::GenericParameter(_, _, Some(bound)) => contains_bigint_type(arena, *bound),
+        _ => false,
+    }
+}
+
+fn numeric_unary_result_type(
+    arena: &mut crate::arena::TypeArena,
+    operand: TypeId,
+) -> Option<TypeId> {
+    fn collect(arena: &crate::arena::TypeArena, operand: TypeId, result: &mut Vec<TypeId>) -> bool {
+        match arena.get(operand) {
+            Type::Any | Type::Number | Type::NumberLiteral(_) => {
+                result.push(arena.number());
+                true
+            }
+            Type::BigInt => {
+                result.push(arena.bigint());
+                true
+            }
+            Type::Union(members) => members.iter().all(|member| collect(arena, *member, result)),
+            Type::GenericParameter(_, _, Some(bound)) => {
+                let mut constrained_result = Vec::new();
+                if collect(arena, *bound, &mut constrained_result) {
+                    result.push(arena.number());
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+    let mut result = Vec::new();
+    collect(arena, operand, &mut result).then(|| arena.alloc_union(result))
+}
+
 pub fn infer_expression_type(
     expr: &Expression,
     scoping: &Scoping,
@@ -84,6 +126,7 @@ fn infer_expression_type_inner(
     }
     match expr {
         Expression::NumericLiteral(n) => ctx.arena.alloc(Type::NumberLiteral(n.value)),
+        Expression::BigIntLiteral(_) => ctx.arena.bigint(),
         Expression::StringLiteral(s) => ctx.arena.alloc(Type::StringLiteral(s.value.to_string())),
         Expression::BooleanLiteral(b) => ctx.arena.alloc(Type::BooleanLiteral(b.value)),
         Expression::NullLiteral(_) => ctx.arena.null(),
@@ -280,6 +323,15 @@ fn infer_expression_type_inner(
                 return ctx.arena.boolean();
             }
             let operand = infer_expression_type(&unary.argument, scoping, ctx);
+            if unary.operator == UnaryOperator::UnaryPlus
+                && contains_bigint_type(&ctx.arena, operand)
+            {
+                ctx.error(
+                    crate::diagnostic_messages::messages::unary_plus_bigint(&ctx.arena, operand),
+                    unary.span,
+                );
+                return ctx.arena.error();
+            }
             // `-null`, `+undefined`, `~null`: the literal is the operand tsc will not take (TS18050).
             if matches!(
                 unary.operator,
@@ -294,9 +346,12 @@ fn infer_expression_type_inner(
             match unary.operator {
                 UnaryOperator::UnaryNegation => match &unary.argument {
                     Expression::NumericLiteral(n) => ctx.arena.alloc(Type::NumberLiteral(-n.value)),
-                    _ => ctx.arena.number(),
+                    _ => numeric_unary_result_type(&mut ctx.arena, operand)
+                        .unwrap_or_else(|| ctx.arena.number()),
                 },
-                UnaryOperator::UnaryPlus | UnaryOperator::BitwiseNot => ctx.arena.number(),
+                UnaryOperator::UnaryPlus => ctx.arena.number(),
+                UnaryOperator::BitwiseNot => numeric_unary_result_type(&mut ctx.arena, operand)
+                    .unwrap_or_else(|| ctx.arena.number()),
                 UnaryOperator::Void => ctx.arena.undefined(),
                 _ => {
                     let _ = operand;
@@ -443,9 +498,9 @@ pub(super) fn import_specifier_text(source: &Expression<'_>) -> Option<String> {
 // type — the common case at the top of a sequence of comparisons — keep it literal, so
 // `comparison_has_no_overlap` reports the mismatch exactly as tsc does.
 //
-// The narrowed-to-`never` case is left to `comparison_has_no_overlap`: `Never` reads as
-// `Kind::Other`, the function returns `false`, and no TS2367 is reported, matching tsc's
-// silence inside the true branch of an impossible comparison.
+// The narrowed-to-`never` case is left to `SemanticQueries::is_comparable`: `never` is
+// assignable to every type, so the relation stays comparable and does not report TS2367,
+// matching tsc's silence inside the true branch of an impossible comparison.
 //
 // One tsox-specific gap remains: tsox's flow analysis does not narrow a literal binding to
 // `never` after an always-true comparison that ends in `break`/`continue`/`return`/`throw`
@@ -624,8 +679,24 @@ fn references_react_lib(source: &str) -> bool {
 // it sits in a line comment (`// @jsx h`) or a block comment (`/** @jsx h */`). The file picks its
 // own JSX factory, and the compiler configuration that goes with it supplies `IntrinsicElements`,
 // so tsc does not report TS7026.
+//
+// `// @jsx: preserve` (with a colon) is not a pragma but a compiler option written in a test's
+// header, and it says nothing about a factory: tsc still reports TS7026 for such a file.
 fn has_jsx_factory_pragma(source: &str) -> bool {
     source.lines().take(40).any(|line| {
-        line.contains("@jsx") || line.contains("@jsxFrag") || line.contains("@jsxImportSource")
+        let mut rest = line;
+        while let Some(at) = rest.find("@jsx") {
+            let after = &rest[at + "@jsx".len()..];
+            let word = after
+                .chars()
+                .take_while(|c| c.is_ascii_alphabetic())
+                .collect::<String>();
+            let next = after[word.len()..].chars().next();
+            if matches!(word.as_str(), "" | "Frag" | "ImportSource") && next != Some(':') {
+                return true;
+            }
+            rest = after;
+        }
+        false
     })
 }

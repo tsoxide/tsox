@@ -82,6 +82,7 @@ pub enum Type {
     Number,
     String,
     Boolean,
+    BigInt,
     Null,
     Undefined,
 
@@ -209,6 +210,7 @@ impl PartialEq for Type {
             (Type::Number, Type::Number)
             | (Type::String, Type::String)
             | (Type::Boolean, Type::Boolean)
+            | (Type::BigInt, Type::BigInt)
             | (Type::Null, Type::Null)
             | (Type::Undefined, Type::Undefined)
             | (Type::Any, Type::Any)
@@ -255,6 +257,7 @@ impl PartialEq for Type {
                 Type::Number
                 | Type::String
                 | Type::Boolean
+                | Type::BigInt
                 | Type::Null
                 | Type::Undefined
                 | Type::Any
@@ -298,6 +301,7 @@ impl Hash for Type {
             Type::Number
             | Type::String
             | Type::Boolean
+            | Type::BigInt
             | Type::Null
             | Type::Undefined
             | Type::Any
