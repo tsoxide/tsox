@@ -250,9 +250,20 @@ fn an_outer_let_read_in_a_function_is_not_reported_in_a_script() {
     assert_eq!(unassigned_lines_in(OUTER_LET, false), Vec::<usize>::new());
 }
 
+// A file with no import or export that `moduleDetection: "force"` only made a module stays
+// silent, as the corpus (controlFlowWhileStatement.ts and its kin, recorded from tsc 6.0.3) shows.
+#[test]
+fn an_outer_let_read_in_a_function_is_not_reported_in_a_forced_module_without_exports() {
+    assert_eq!(unassigned_lines_in(OUTER_LET, true), Vec::<usize>::new());
+}
+
+// With an `export` the file is a real module, and the read is reported once per narrowing. The
+// `export {};` line moves every line down by one.
 #[test]
 fn an_outer_let_read_in_a_function_is_reported_once_per_narrowing_in_a_module() {
-    assert_eq!(unassigned_lines_in(OUTER_LET, true), vec![3, 8, 9, 11]);
+    let source = format!("export {{}};\n{OUTER_LET}");
+    assert_eq!(unassigned_lines_in(&source, true), vec![4, 9, 10, 12]);
+    assert_eq!(unassigned_lines_in(&source, false), vec![4, 9, 10, 12]);
 }
 
 // A `number` is assignable to a numeric enum, any number and not only a member; a literal that is
