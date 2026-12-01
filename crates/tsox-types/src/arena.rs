@@ -253,6 +253,10 @@ pub struct TypeArena {
     // (see type_annotation), which no declaration key is registered under, so an export
     // asks for the declaration it applies through this and `body_origins`.
     app_bases: FxHashMap<DeclSlot, TypeId>,
+    // Applications made while their declaration was still resolving: the declaration they apply,
+    // for writing one out as a plain reference to it. Kept apart from `app_bases`, which
+    // relations read.
+    app_origin_bases: FxHashMap<DeclSlot, TypeId>,
 
     // Arrays written `readonly T[]` or `ReadonlyArray<T>`. Such an array is a slot of its own
     // with the content of `T[]`, so the id says it is readonly and everything that does not
@@ -314,6 +318,7 @@ impl TypeArena {
             mapped_keys: FxHashMap::default(),
             active_app_instantiations: Vec::new(),
             app_bases: FxHashMap::default(),
+            app_origin_bases: FxHashMap::default(),
             readonly_arrays: Default::default(),
             body_origins: FxHashMap::default(),
             app_conditionals: FxHashMap::default(),
@@ -1095,6 +1100,16 @@ impl TypeArena {
         }
     }
 
+    pub fn set_app_origin_base(&mut self, application: DeclSlot, base: TypeId) {
+        self.app_origin_bases.insert(application, base);
+    }
+
+    /// The declaration slot a recursive application (one made inside its own declaration) applies.
+    pub fn recursive_app_origin(&self, application: DeclSlot) -> Option<DeclSlot> {
+        let base = *self.app_origin_bases.get(&application)?;
+        self.decl_parts(base).map(|(slot, _)| slot)
+    }
+
     pub fn set_app_base(&mut self, application: DeclSlot, base: TypeId) {
         self.app_bases.insert(application, base);
     }
@@ -1682,6 +1697,7 @@ impl TypeArena {
         self.mapped_keys.clear();
         self.active_app_instantiations.clear();
         self.app_bases.clear();
+        self.app_origin_bases.clear();
         self.readonly_arrays.clear();
         self.body_origins.clear();
         self.app_conditionals.clear();

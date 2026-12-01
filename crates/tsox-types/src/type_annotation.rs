@@ -542,6 +542,11 @@ pub fn resolve_ts_type(
             })
         }
 
+        // The library's polymorphic `this` (`copyWithin(...): this`, `array: this`) reads as `any`
+        // inside a typed array interface, so that interface stays representable; elsewhere it is left
+        // unresolved. An error is lost, none invented.
+        TSType::TSThisType(_) if namespace.this_reads_as_any() => Some(arena.any()),
+
         _ => None,
     }
 }

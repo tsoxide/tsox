@@ -228,6 +228,8 @@ struct Exporter<'a, R: KeyResolver> {
     full: StableHasher<'a, R>,
     nodes: Vec<PNode>,
     memo: FxHashMap<u128, u32>,
+    // The declaration being written out.
+    own: Option<DeclKey>,
 }
 
 impl<'a, R: KeyResolver> Exporter<'a, R> {
@@ -388,6 +390,17 @@ impl<'a, R: KeyResolver> Exporter<'a, R> {
                 key: self.resolver.decl_key(*slot)?,
                 name: self.resolver.decl_name(*slot)?.into(),
             },
+            Type::App(slot, _, _)
+                if self.resolver.decl_key(*slot).is_none()
+                    && let Some(origin) = self.arena.recursive_app_origin(*slot)
+                    && self.own.is_some()
+                    && self.resolver.decl_key(origin) == self.own =>
+            {
+                PNode::DeclRef {
+                    key: self.resolver.decl_key(origin)?,
+                    name: self.resolver.decl_name(origin)?.into(),
+                }
+            }
             Type::App(slot, args, body) => PNode::App {
                 key: self.resolver.decl_key(*slot)?,
                 name: self.resolver.decl_name(*slot)?.into(),
@@ -595,7 +608,14 @@ pub fn export_decl<R: KeyResolver>(
         scan_infer_binders(arena, &roots, input.key),
     );
     let resolver = &scoped;
+    // Only the library's typed arrays name themselves with other arguments inside their own
+    // body (`slice(): Uint8Array<ArrayBuffer>`) and need the cut below; for any other
+    // declaration such a part stays unrepresentable, as the other parts of its interface expect.
+    let own = is_typed_array(input.name).then_some(input.key);
     let mut ident = StableHasher::new(arena, resolver);
+    if let Some(own) = own {
+        ident = ident.for_declaration(own);
+    }
     let body_hash = ident.hash(input.body)?;
     let mut bound_hashes = Vec::with_capacity(input.type_params.len());
     let mut default_hashes = Vec::with_capacity(input.type_params.len());
@@ -614,7 +634,11 @@ pub fn export_decl<R: KeyResolver>(
         arena,
         resolver,
         ident,
-        full: StableHasher::with_names(arena, resolver),
+        full: match own {
+            Some(own) => StableHasher::with_names(arena, resolver).for_declaration(own),
+            None => StableHasher::with_names(arena, resolver),
+        },
+        own,
         nodes: Vec::new(),
         memo: FxHashMap::default(),
     };
@@ -2248,4 +2272,22 @@ mod tests {
             matches!(b.get(inner.false_type), Type::GenericParameter(id, _, _) if *id == outer.infer_params[0])
         );
     }
+}
+
+fn is_typed_array(name: &str) -> bool {
+    matches!(
+        name,
+        "Int8Array"
+            | "Uint8Array"
+            | "Uint8ClampedArray"
+            | "Int16Array"
+            | "Uint16Array"
+            | "Int32Array"
+            | "Uint32Array"
+            | "Float16Array"
+            | "Float32Array"
+            | "Float64Array"
+            | "BigInt64Array"
+            | "BigUint64Array"
+    )
 }
