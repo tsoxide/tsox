@@ -498,6 +498,23 @@ pub(super) fn check_labeled_statement(
     scoping: &Scoping,
     ctx: &mut CheckContext<'_, '_>,
 ) {
+    // TS1344: a label may prefix a real statement (a loop, `if`, block, expression statement,
+    // ...), but not a declaration. tsc reports "A label is not allowed here." once per chain,
+    // on the innermost label whose body is the declaration -- so fire only when the body is
+    // *directly* the declaration, not another labeled statement (the recursion below reaches
+    // that innermost one). `let`-bodies usually do not reach here: oxc rejects a lexical
+    // declaration as a labeled body in some contexts, which is a separate parser gap.
+    if matches!(
+        &labeled.body,
+        Statement::VariableDeclaration(_)
+            | Statement::FunctionDeclaration(_)
+            | Statement::ClassDeclaration(_)
+    ) {
+        ctx.error(
+            crate::diagnostic_messages::messages::label_not_allowed_here(),
+            labeled.label.span,
+        );
+    }
     let label = labeled.label.name.to_string();
     if matches!(
         &labeled.body,

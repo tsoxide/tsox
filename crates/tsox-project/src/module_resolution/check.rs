@@ -2602,9 +2602,12 @@ impl ImportSource for ImportsOf<'_> {
         };
         let dynamic_only = self.is_unordered_dynamic(edge);
         let Some(target) = edge.target else {
-            // A relative specifier no file answers is missing. A package specifier is only
-            // known to be missing when the project's configuration cannot be hiding it.
-            let relative = specifier.starts_with('.');
+            // A relative or absolute file-path specifier no file answers is missing. A
+            // `/// <reference path="/.lib/react16.d.ts" />` that points nowhere is a file
+            // path, not a package, so a `/`-prefixed specifier with no target is missing too
+            // (TS6053 from report_reference_directives, TS2307 from an import). A package
+            // specifier is only known to be missing when the configuration cannot hide it.
+            let relative = specifier.starts_with('.') || specifier.starts_with('/');
             return if relative || (globals.bare_reportable && !is_special_specifier(specifier)) {
                 ModuleExports::Unresolved
             } else {

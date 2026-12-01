@@ -172,6 +172,9 @@ the message function that builds it, and the code areas that call that function 
 | TSR3033 | `EvalOrArgumentsInStrictMode` | TS1100 | `eval_or_arguments_in_strict_mode` | `tsox-checker/bridge/strict_mode_names` |
 | TSR3034 | `EvalOrArgumentsInClass` | TS1210 | `eval_or_arguments_in_strict_mode` | `tsox-checker/bridge/strict_mode_names` |
 | TSR3035 | `EvalOrArgumentsInModule` | TS1215 | `eval_or_arguments_in_strict_mode` | `tsox-checker/bridge/strict_mode_names` |
+| TSR3036 | `ReservedWordInStrictMode` | TS1212 | `reserved_word_in_strict_mode` | `tsox-checker/bridge/strict_mode_names` |
+| TSR3037 | `LetNameInLetOrConst` | TS2480 | `let_name_in_let_or_const` | (none found) |
+| TSR3038 | `LabelNotAllowedHere` | TS1344 | `label_not_allowed_here` | `tsox-checker/bridge/statements` |
 | TSR3040 | `ElementAccessNeedsArgument` | TS1011 | - | `tsox-checker/bridge/syntax_repair` |
 | TSR3041 | `IndexSignatureNeedsType` | TS1021 | - | `tsox-checker/bridge/syntax_repair` |
 | TSR3051 | `ObjectMemberOptional` | TS1162 | - | `tsox-checker/bridge/syntax_repair` |
@@ -250,4 +253,5 @@ The code and its message exist, but no check calls them. Each is a gap against t
 | --- | --- | --- | --- |
 | TSR1214 | `ReadonlyToMutable` | TS4104 | `readonly_to_mutable` |
 | TSR1813 | `RedeclareExportedVariable` | TS2323 | - |
+| TSR3037 | `LetNameInLetOrConst` | TS2480 | `let_name_in_let_or_const` |
 | TSR9007 | `UnimplementedStaticAccessor` | - | `unimplemented_static_accessor` |

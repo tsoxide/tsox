@@ -1,7 +1,8 @@
 use oxc_ast::ast::{
     AssignmentExpression, AssignmentTarget, BindingPattern, CatchClause, Class, Function,
     FunctionType, Program, SimpleAssignmentTarget, TSExternalModuleDeclaration,
-    TSNamespaceDeclaration, UpdateExpression, VariableDeclarator,
+    TSNamespaceDeclaration, UpdateExpression, VariableDeclaration, VariableDeclarationKind,
+    VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::Span;
@@ -39,6 +40,7 @@ pub fn report_strict_mode_names<'ast>(
         in_module,
         class_depth: 0,
         ambient_depth: 0,
+        var_decl_let_or_const: false,
     };
     walker.visit_program(program);
 }
@@ -51,25 +53,87 @@ struct Walker<'c, 'ast, 'src> {
     // Inside `declare class`, `declare function` or `declare namespace`: tsc's binder skips the
     // strict-mode name check for ambient declarations.
     ambient_depth: u32,
+    // True while the walker is inside the binding pattern of a `let`/`const` (not `var`)
+    // declaration, so a binding named `let` there is TS2480 in addition to TS1212. Reset to
+    // false for the declarator's initializer (a function parameter or a nested `var` named
+    // `let` is not TS2480), and saved/restored across the whole declaration.
+    var_decl_let_or_const: bool,
 }
 
 impl Walker<'_, '_, '_> {
     fn check(&mut self, name: &str, span: Span) {
-        if self.ambient_depth > 0
-            || !matches!(name, "eval" | "arguments")
-            || !(self.file_strict || self.class_depth > 0)
-        {
+        // Both the `eval`/`arguments` rule and the strict-mode reserved-word rule are binder
+        // checks that tsc skips for ambient (`declare`) declarations, and that apply only in
+        // strict code: a strict file (`alwaysStrict`, a module, or a leading "use strict") or
+        // anywhere inside a class, whose body is always strict.
+        if self.ambient_depth > 0 || !(self.file_strict || self.class_depth > 0) {
             return;
         }
-        let message =
-            messages::eval_or_arguments_in_strict_mode(name, self.class_depth > 0, self.in_module);
-        let already = self
-            .ctx
-            .diagnostics
-            .iter()
-            .any(|d| d.start == span.start && d.code == message.code);
-        if !already {
-            self.ctx.error(message, span);
+        // A keyword written with a `\u` escape (e.g. `var \u0079ield = 1`) is NOT the reserved
+        // word for these checks: tsc leaves the binding alone and reports TS1260 ("Keywords
+        // cannot contain escape characters.") only where the escaped spelling is used in
+        // keyword position. The decoded `name` is "yield" but the raw source at the span is
+        // "\u0079ield", so they differ -- skip both TS1212 and TS2480 to avoid false positives.
+        let escaped = self.raw_identifier(span) != name;
+        // TS1212 (or the eval/arguments rule) for the reserved-word binding itself.
+        let reserved = if matches!(name, "eval" | "arguments") {
+            Some(messages::eval_or_arguments_in_strict_mode(
+                name,
+                self.class_depth > 0,
+                self.in_module,
+            ))
+        } else if !escaped
+            && matches!(
+                name,
+                "implements"
+                    | "interface"
+                    | "let"
+                    | "package"
+                    | "private"
+                    | "protected"
+                    | "public"
+                    | "static"
+                    | "yield"
+            )
+        {
+            // These are reserved only in strict code, so a binding of one of them (a variable,
+            // parameter, catch, function name, assignment target or `++`/`--` operand -- the
+            // positions this walker visits) is "Identifier expected. 'X' is a reserved word in
+            // strict mode." Property and member names are exempt, and the walker does not visit
+            // them, so `obj.implements` or `{ implements: 1 }` is left alone, matching tsc.
+            Some(messages::reserved_word_in_strict_mode(name))
+        } else {
+            None
+        };
+        // TS2480: `'let'` is additionally not allowed as a name in a `let`/`const` declaration
+        // (only `let`, only let/const -- `var let` and `const static` stay at TS1212 alone).
+        // It fires on the declarator's own binding pattern, where `var_decl_let_or_const` is set
+        // (see `visit_variable_declaration`/`visit_variable_declarator`), not on a parameter or
+        // a catch binding of a function nested in the initializer.
+        let let_name = (!escaped && name == "let" && self.var_decl_let_or_const)
+            .then(messages::let_name_in_let_or_const);
+        for message in reserved.into_iter().chain(let_name) {
+            let already = self
+                .ctx
+                .diagnostics
+                .iter()
+                .any(|d| d.start == span.start && d.code == message.code);
+            if !already {
+                self.ctx.error(message, span);
+            }
+        }
+    }
+
+    /// The identifier exactly as it is spelled in the source (escapes not decoded), by slicing
+    /// `source_text` at the binding's span. Equal to the decoded `name` for a plain identifier;
+    /// different when the name was written with a `\u` escape.
+    fn raw_identifier(&self, span: Span) -> &str {
+        let src = self.ctx.source_text;
+        let (start, end) = (span.start as usize, span.end as usize);
+        if start <= end && end <= src.len() {
+            &src[start..end]
+        } else {
+            ""
         }
     }
 
@@ -118,9 +182,28 @@ impl<'a> Visit<'a> for Walker<'_, '_, '_> {
         self.ambient_depth -= u32::from(it.declare);
     }
 
+    fn visit_variable_declaration(&mut self, it: &VariableDeclaration<'a>) {
+        // TS2480 applies only to `let`/`const` (not `var`) declarations, so remember the kind
+        // while the declarator bindings are checked. Saved/restored so a nested declaration in
+        // an initializer does not change the outer one's flag.
+        let saved = self.var_decl_let_or_const;
+        self.var_decl_let_or_const = matches!(
+            it.kind,
+            VariableDeclarationKind::Let | VariableDeclarationKind::Const
+        );
+        walk::walk_variable_declaration(self, it);
+        self.var_decl_let_or_const = saved;
+    }
+
     fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
+        // The declarator's own binding pattern is checked with `var_decl_let_or_const` still set
+        // (so a binding named `let` here gets TS2480). The initializer is walked with the flag
+        // off: a function parameter or a nested `var` named `let` inside it is not TS2480.
         self.check_pattern(&it.id);
+        let saved = self.var_decl_let_or_const;
+        self.var_decl_let_or_const = false;
         walk::walk_variable_declarator(self, it);
+        self.var_decl_let_or_const = saved;
     }
 
     fn visit_function(&mut self, it: &Function<'a>, flags: oxc_semantic::ScopeFlags) {

@@ -15,6 +15,9 @@ pub fn narrow_by_predicate_call(
     ctx: &mut CheckContext<'_, '_>,
     allow_asserts: bool,
 ) -> Option<(NarrowState, NarrowState)> {
+    if !allow_asserts && let Some(pair) = array_is_array_pair(call, scoping, ctx) {
+        return Some(pair);
+    }
     let Expression::Identifier(callee) = &call.callee else {
         return method_guard_pair(call, scoping, ctx, allow_asserts);
     };
@@ -176,4 +179,80 @@ pub(super) fn narrow_to_claimed(
             .unwrap_or(claimed);
     }
     arena.alloc_union(kept)
+}
+
+// `Array.isArray(x)`, the library's `arg is any[]`. In the true branch the arrays of `x` stay,
+// and a member that anything could be (`{}`, `object`, `unknown`, `any`) becomes `any[]`; every
+// other member keeps its type, which can only lose an error. In the false branch the arrays go.
+fn array_is_array_pair(
+    call: &oxc_ast::ast::CallExpression,
+    scoping: &Scoping,
+    ctx: &mut CheckContext<'_, '_>,
+) -> Option<(NarrowState, NarrowState)> {
+    let Expression::StaticMemberExpression(member) = &call.callee else {
+        return None;
+    };
+    let Expression::Identifier(object) = &member.object else {
+        return None;
+    };
+    if member.optional || object.name != "Array" || member.property.name != "isArray" {
+        return None;
+    }
+    // A local `Array` is not the library's.
+    if resolve_symbol_id(object, scoping).is_some() {
+        return None;
+    }
+    let Expression::Identifier(argument) = call.arguments.first()?.as_expression()? else {
+        return None;
+    };
+    let symbol = resolve_symbol_id(argument, scoping)?;
+    Some(by_symbol(ctx, symbol, |arena, current, want_true| {
+        let any = arena.any();
+        let any_array = arena.alloc(Type::Array(any));
+        let members = union_members(arena, current).unwrap_or_else(|| vec![current]);
+        let mut kept = Vec::with_capacity(members.len());
+        let mut arrays = Vec::new();
+        for member in members {
+            let is_array = matches!(arena.get(member), Type::Array(_) | Type::Tuple(_));
+            let anything = match arena.get(member) {
+                Type::Unknown | Type::Any | Type::NonPrimitive => true,
+                Type::Object(o) => {
+                    o.properties.is_empty() && o.string_index.is_none() && o.number_index.is_none()
+                }
+                _ => false,
+            };
+            if want_true {
+                if is_array {
+                    arrays.push(member);
+                }
+                let primitive = matches!(
+                    arena.get(member),
+                    Type::Undefined
+                        | Type::Null
+                        | Type::Void
+                        | Type::Number
+                        | Type::String
+                        | Type::Boolean
+                        | Type::BigInt
+                        | Type::StringLiteral(_)
+                        | Type::NumberLiteral(_)
+                        | Type::BooleanLiteral(_)
+                );
+                if !primitive {
+                    kept.push(if anything { any_array } else { member });
+                }
+            } else if !is_array {
+                kept.push(member);
+            }
+        }
+        // Members that are not arrays are not assignable to `any[]`, so any array left
+        // is all the true branch holds.
+        if want_true && !arrays.is_empty() {
+            return arena.alloc_union(arrays);
+        }
+        if kept.is_empty() {
+            return current;
+        }
+        arena.alloc_union(kept)
+    }))
 }

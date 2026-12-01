@@ -207,6 +207,20 @@ pub enum DiagnosticCode {
     EvalOrArgumentsInStrictMode,
     EvalOrArgumentsInClass,
     EvalOrArgumentsInModule,
+    /// A binding identifier (`var`, `let`, `const`, a parameter, a catch binding, a function
+    /// name, an assignment target or an `++`/`--` operand) whose name is one of the words
+    /// reserved only in strict code: implements, interface, let, package, private, protected,
+    /// public, static, yield. tsc reports this as TS1212; property and member names are exempt,
+    /// which is why the strict-mode-name walker (the only caller) visits binding positions.
+    ReservedWordInStrictMode,
+    /// `'let'` used as the name of a binding in a `let` or `const` declaration (TS2480). tsc
+    /// reports it alongside TS1212 for the same binding; it does not fire for `var`, for any
+    /// other reserved word, or (like TS1212) for an escaped `\u006cet` spelling.
+    LetNameInLetOrConst,
+    /// A label prefixing a declaration (`var`/`let`/`const`/`class`/`function`) rather than a
+    /// real statement (TS1344). tsc reports it once per chain, on the innermost label whose
+    /// body is the declaration.
+    LabelNotAllowedHere,
     ParameterPropertyOutsideConstructor,
     ElementAccessNeedsArgument,
     IndexSignatureNeedsType,
@@ -443,6 +457,9 @@ impl DiagnosticCode {
             EvalOrArgumentsInStrictMode => "TSR3033",
             EvalOrArgumentsInClass => "TSR3034",
             EvalOrArgumentsInModule => "TSR3035",
+            ReservedWordInStrictMode => "TSR3036",
+            LetNameInLetOrConst => "TSR3037",
+            LabelNotAllowedHere => "TSR3038",
             ParameterPropertyOutsideConstructor => "TSR3300",
             ElementAccessNeedsArgument => "TSR3040",
             IndexSignatureNeedsType => "TSR3041",
@@ -643,6 +660,9 @@ impl DiagnosticCode {
             EvalOrArgumentsInStrictMode => 1100,
             EvalOrArgumentsInClass => 1210,
             EvalOrArgumentsInModule => 1215,
+            ReservedWordInStrictMode => 1212,
+            LetNameInLetOrConst => 2480,
+            LabelNotAllowedHere => 1344,
             ParameterPropertyOutsideConstructor => 2369,
             ElementAccessNeedsArgument => 1011,
             IndexSignatureNeedsType => 1021,

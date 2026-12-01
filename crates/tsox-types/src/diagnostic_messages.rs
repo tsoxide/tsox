@@ -937,6 +937,36 @@ pub mod messages {
         }
     }
 
+    /// A binding identifier whose name is one of the words reserved only in strict code
+    /// (`implements`, `interface`, `let`, `package`, `private`, `protected`, `public`,
+    /// `static`, `yield`). tsc reports this as TS1212; the wording is fixed regardless of why
+    /// the code is strict.
+    pub fn reserved_word_in_strict_mode(name: &str) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::ReservedWordInStrictMode,
+            format!("Identifier expected. '{name}' is a reserved word in strict mode."),
+        )
+    }
+
+    /// `'let'` as the name of a binding in a `let` or `const` declaration (TS2480). tsc reports
+    /// this in addition to TS1212 on the same binding; the wording is fixed.
+    pub fn let_name_in_let_or_const() -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::LetNameInLetOrConst,
+            "'let' is not allowed to be used as a name in 'let' or 'const' declarations."
+                .to_string(),
+        )
+    }
+
+    /// A label prefixing a declaration rather than a statement (TS1344). tsc 6.0.3's message
+    /// text begins with a leading apostrophe; matched byte-for-byte so the line is `exact`.
+    pub fn label_not_allowed_here() -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::LabelNotAllowedHere,
+            "'A label is not allowed here.".to_string(),
+        )
+    }
+
     pub fn unresolved_namespace(name: &str) -> DiagnosticMessage {
         DiagnosticMessage::new(
             DiagnosticCode::UnresolvedNamespace,

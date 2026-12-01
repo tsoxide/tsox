@@ -113,6 +113,11 @@ fn syntactic_truthiness(expr: &Expression) -> Truthiness {
         // Parens are the one wrapper tsc skips before classifying, so `if ((2))` is
         // always truthy like `if (2)`. oxc keeps parens as their own node.
         Expression::ParenthesizedExpression(inner) => syntactic_truthiness(&inner.expression),
+        // tsc looks through a `as`/`<T>` cast at the operand: `if (null as any)` is always
+        // falsy like `if (null)`, `if ("x" as any)` is always truthy, while `if (0 as any)`
+        // stays quiet. Chained casts (`null as unknown as any`) unwrap to the operand too.
+        Expression::TSAsExpression(as_expr) => syntactic_truthiness(&as_expr.expression),
+        Expression::TSTypeAssertion(type_assert) => syntactic_truthiness(&type_assert.expression),
         _ => Truthiness::Sometimes,
     }
 }
