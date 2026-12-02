@@ -235,6 +235,12 @@ pub enum DiagnosticCode {
     HexDigitExpected,
     BinaryDigitExpected,
     OctalDigitExpected,
+    // Legacy octal forms oxc accepts but tsc flags: octal escape sequences in
+    // strings (TS1487), the invalid `\8`/`\9` escapes (TS1488), and legacy octal
+    // numeric literals such as `055` (TS1121).
+    OctalEscapeSequence,
+    InvalidEscapeSequence,
+    OctalLiteral,
     NumericSeparatorMisplaced,
     NumericSeparatorsConsecutive,
     VariableDeclarationListEmpty,
@@ -474,6 +480,9 @@ impl DiagnosticCode {
             HexDigitExpected => "TSR3092",
             BinaryDigitExpected => "TSR3093",
             OctalDigitExpected => "TSR3094",
+            OctalEscapeSequence => "TSR3104",
+            InvalidEscapeSequence => "TSR3105",
+            OctalLiteral => "TSR3106",
             NumericSeparatorMisplaced => "TSR3095",
             NumericSeparatorsConsecutive => "TSR3096",
             VariableDeclarationListEmpty => "TSR3061",
@@ -677,6 +686,9 @@ impl DiagnosticCode {
             HexDigitExpected => 1125,
             BinaryDigitExpected => 1177,
             OctalDigitExpected => 1178,
+            OctalEscapeSequence => 1487,
+            InvalidEscapeSequence => 1488,
+            OctalLiteral => 1121,
             NumericSeparatorMisplaced => 6188,
             NumericSeparatorsConsecutive => 6189,
             VariableDeclarationListEmpty => 1123,

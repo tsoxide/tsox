@@ -839,6 +839,26 @@ pub(super) fn infer_computed_member_access_type(
     scoping: &Scoping,
     ctx: &mut CheckContext<'_, '_>,
 ) -> TypeId {
+    // `x[Symbol.toStringTag]`: a well-known symbol names the member stored as `@@toStringTag`.
+    // Where the object has it, that is its type; where it does not, the access is left to the
+    // general path below, which reads it as unchecked.
+    if let Expression::StaticMemberExpression(member) = key_expr
+        && let Expression::Identifier(symbol) = &member.object
+        && symbol.name == "Symbol"
+        && symbol
+            .reference_id
+            .get()
+            .is_none_or(|id| scoping.get_reference(id).symbol_id().is_none())
+    {
+        let name = format!("@@{}", member.property.name);
+        let effective = match ctx.arena.get(object_type) {
+            Type::GenericParameter(_, _, Some(constraint)) => *constraint,
+            _ => object_type,
+        };
+        if let Some(found) = lookup_with_augmentation(ctx, effective, &name) {
+            return found;
+        }
+    }
     let key_type = infer_expression_type(key_expr, scoping, ctx);
 
     // JavaScript property keys are string, number or symbol. bigint is deliberately not

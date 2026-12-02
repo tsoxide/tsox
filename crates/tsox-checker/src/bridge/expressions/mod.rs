@@ -636,12 +636,28 @@ fn report_jsx_without_intrinsics(
 ) {
     use oxc_ast::ast::{JSXChild, JSXElementName};
     if !ctx.jsx_intrinsics_absent
+        || !ctx.option(crate::check_options::OptionField::NoImplicitAny)
         || references_react_lib(ctx.source_text)
+        || imports_resolved_jsx_library(ctx)
         || has_jsx_factory_pragma(ctx.source_text)
     {
         return;
     }
     if let JSXElementName::Identifier(name) = &element.opening_element.name
+        && name
+            .name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase())
+    {
+        ctx.error(
+            crate::diagnostic_messages::messages::jsx_element_implicitly_any(),
+            name.span,
+        );
+    }
+    // tsc resolves the closing tag's name as an expression too, so `</h1>` is its own TS7026.
+    if let Some(closing) = &element.closing_element
+        && let JSXElementName::Identifier(name) = &closing.name
         && name
             .name
             .chars()
@@ -665,6 +681,32 @@ fn report_jsx_without_intrinsics(
 // implicitly `any`. Scanned over the file's leading comment header the way the project path's
 // `report_reference_directives` scans directives; the path is matched case-insensitively so both
 // `React.d.ts` and `react18.d.ts` are recognized.
+// In a project, an `import ... from 'react'` (or preact) resolves a library whose `React.JSX`
+// namespace is the factory's, which tsc consults for intrinsic tags; the global-namespace probe
+// above does not see it, so such a file must not get TS7026.
+fn imports_resolved_jsx_library(ctx: &CheckContext<'_, '_>) -> bool {
+    let Some(source) = ctx.imports else {
+        return false;
+    };
+    ctx.source_text.lines().any(|line| {
+        let line = line.trim_start();
+        if !line.starts_with("import ") {
+            return false;
+        }
+        let Some(spec) = line
+            .split(['\'', '"'])
+            .nth(1)
+            .filter(|spec| spec.starts_with("react") || spec.starts_with("preact"))
+        else {
+            return false;
+        };
+        matches!(
+            source.module_exports(spec),
+            crate::portable::ModuleExports::Known { .. }
+        )
+    })
+}
+
 fn references_react_lib(source: &str) -> bool {
     source.lines().take(40).any(|line| {
         let line = line.trim_start();

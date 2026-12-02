@@ -17,6 +17,7 @@ mod implicit_any;
 mod imports;
 mod model;
 mod narrow;
+mod octal_escapes;
 mod parameter_properties;
 mod parse;
 mod passes;
@@ -221,6 +222,11 @@ pub fn check_file(
         })
         .collect();
     let (mut diagnostics, metrics) = publish(&mut ctx);
+    // Legacy octal numeric literals (TS1121) and octal/invalid string escapes
+    // (TS1487/TS1488): oxc accepts them, so this scan is the only place they are
+    // raised. Spans are in the parsed source's space, so the offset mapping below
+    // and the `// @ts-` directives applied after it cover them too.
+    diagnostics.extend(octal_escapes::scan(source, &program, file_name));
     // A repaired copy of the source was checked: its offsets go back to the original's.
     if let Some(map) = &offsets {
         for diagnostic in &mut diagnostics {

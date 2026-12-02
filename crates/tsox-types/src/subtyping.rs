@@ -458,6 +458,18 @@ fn is_subtype_uncached(
                 || sup_members
                     .iter()
                     .any(|&member| is_subtype_inner(arena, sub, member, seen, binders))
+                // A generic `T["value"]` over an optional property is `number | undefined`: no
+                // single member of `number | undefined` holds it, the whole union does.
+                || match arena.get(sub) {
+                    Type::IndexedAccess(object, index)
+                        if crate::semantic::GenericSolver::contains_type_param(arena, sub) =>
+                    {
+                        let (object, index) = (*object, *index);
+                        indexed_access_fits(arena, object, index, sup, seen, binders)
+                            == Some(true)
+                    }
+                    _ => false,
+                }
         }
 
         // Neither member of `{ a: number } & { b: string }` is assignable to `{ a:
