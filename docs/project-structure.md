@@ -87,7 +87,7 @@ scripts/
 ├── harness.sh
 ├── compare-local.sh
 ├── (layering, owners and corpus are `cargo xtask` commands: crates/tsox-xtask/src/bin/xtask/)
-├── coverage-probes.py     # tsox against tsc on small probe programs; feeds docs/language-coverage.md
+├── (coverage, split-conformance and flow-stress now live in crates/tsox-xtask as `cargo xtask` commands)
 ├── ts-diag-tool/          # tsc/tsgo diagnostic comparison, see README's own section on it
 └── enable-hooks.sh
 
