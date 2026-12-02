@@ -2158,6 +2158,13 @@ impl<'a> TypeNamespace<'a> {
         }
 
         for element in &class.body.body {
+            // `7n: string` is TS1539, reported where the name is written; tsc leaves such a
+            // member out of the class, so the rest of the shape is still modelled.
+            if let ClassElement::PropertyDefinition(prop) = element
+                && matches!(prop.key, PropertyKey::BigIntLiteral(_))
+            {
+                continue;
+            }
             match element {
                 // A computed field name, or any field/method this checker cannot
                 // fully resolve, makes the whole class unresolvable rather than

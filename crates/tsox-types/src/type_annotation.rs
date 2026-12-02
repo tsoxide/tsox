@@ -992,6 +992,24 @@ fn resolve_builtin_generic(
             } else {
                 None
             };
+            // A homomorphic mapped type over a primitive is that primitive: `Partial<bigint>` is
+            // `bigint`, as in tsc.
+            if matches!(name, "Partial" | "Required" | "Readonly")
+                && matches!(
+                    arena.get(target),
+                    Type::Number
+                        | Type::String
+                        | Type::Boolean
+                        | Type::BigInt
+                        | Type::Null
+                        | Type::Undefined
+                        | Type::StringLiteral(_)
+                        | Type::NumberLiteral(_)
+                        | Type::BooleanLiteral(_)
+                )
+            {
+                return Some(target);
+            }
             let Type::Object(object) = arena.get(target) else {
                 return None;
             };
