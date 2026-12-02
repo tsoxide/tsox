@@ -402,7 +402,7 @@
 "compiler__es5-commonjs7.ts": {"v":"MATCH","lines":[{"line":9,"result":"exact","tsox":["TS7005 Variable '__esModule' implicitly has an 'any' type."],"tsc":["TS7005 Variable '__esModule' implicitly has an 'any' type."]}]},
 "compiler__es5-commonjs8.ts": {"v":"MATCH","lines":[]},
 "compiler__es5-declaration-amd.ts": {"v":"MATCH","lines":[]},
-"compiler__es5-oldStyleOctalLiteralInEnums.ts": {"v":"GAP","lines":[{"line":3,"result":"gap","tsox":[],"tsc":["TS1121 Octal literals are not allowed. Use the syntax '-0o1'."]},{"line":4,"result":"gap","tsox":[],"tsc":["TS1121 Octal literals are not allowed. Use the syntax '0o2'."]}]},
+"compiler__es5-oldStyleOctalLiteralInEnums.ts": {"v":"MATCH","lines":[{"line":3,"result":"exact","tsox":["TS1121 Octal literals are not allowed. Use the syntax '-0o1'."],"tsc":["TS1121 Octal literals are not allowed. Use the syntax '-0o1'."]},{"line":4,"result":"exact","tsox":["TS1121 Octal literals are not allowed. Use the syntax '0o2'."],"tsc":["TS1121 Octal literals are not allowed. Use the syntax '0o2'."]}]},
 "compiler__es5-souremap-amd.ts": {"v":"MATCH","lines":[]},
 "compiler__es5-system.ts": {"v":"MATCH","lines":[]},
 "compiler__es5-system2.ts": {"v":"MATCH","lines":[]},
