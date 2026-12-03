@@ -209,6 +209,10 @@ pub struct FlowShadow<'ast> {
     cache: HashMap<Key, Found>,
     // Results computed while a loop head's type is only assumed; thrown away when it changes.
     scratch: HashMap<Key, Found>,
+    // Reads the walk could not answer during the current read, so a join chain that meets the same
+    // unanswerable node along every path asks once, not once per path. Cleared with `scratch`:
+    // the answer can change when a loop assumption does or when the next read starts.
+    unknown: HashSet<Key>,
     assumptions: HashMap<Key, Found>,
     loop_depth: u32,
     recursion: u32,
@@ -332,6 +336,7 @@ impl<'ast> FlowShadow<'ast> {
             assigned: HashMap::new(),
             cache: HashMap::new(),
             scratch: HashMap::new(),
+            unknown: HashSet::new(),
             assumptions: HashMap::new(),
             loop_depth: 0,
             recursion: 0,
@@ -429,6 +434,7 @@ impl<'ast> FlowShadow<'ast> {
             return None;
         }
         self.scratch.clear();
+        self.unknown.clear();
         let diagnostics_before = ctx.diagnostics.len();
         let found = self.type_at(ctx, scoping, body, flow, symbol.index() as u32, declared);
         ctx.diagnostics.truncate(diagnostics_before);
@@ -566,7 +572,7 @@ impl<'ast> FlowShadow<'ast> {
         if let Some(&found) = self.cache.get(&key).or_else(|| self.scratch.get(&key)) {
             return found;
         }
-        if self.recursion > 3000 {
+        if self.unknown.contains(&key) || self.recursion > 3000 {
             return Found::Unknown;
         }
         self.recursion += 1;
@@ -575,7 +581,9 @@ impl<'ast> FlowShadow<'ast> {
         // What the walk found is kept across reads, except `Unknown`: an assignment the forward
         // pass has not reached yet (later in a loop's body) turns an unknown into a known type, so
         // it is asked again, while a type or an unreachable result can only be the same later.
-        if found != Found::Unknown {
+        if found == Found::Unknown {
+            self.unknown.insert(key);
+        } else {
             if self.loop_depth == 0 {
                 self.cache.insert(key, found);
             } else {
@@ -747,6 +755,7 @@ impl<'ast> FlowShadow<'ast> {
         for _ in 0..8 {
             self.assumptions.insert(key, current);
             self.scratch.clear();
+            self.unknown.clear();
             let mut back = Found::Bottom;
             for ante in node.antecedents.iter().filter(|a| a.edge == EdgeKind::Back) {
                 let before = self.type_at(ctx, scoping, body, ante.from, symbol, declared);
@@ -762,6 +771,7 @@ impl<'ast> FlowShadow<'ast> {
         self.assumptions.remove(&key);
         self.loop_depth -= 1;
         self.scratch.clear();
+        self.unknown.clear();
         current
     }
 
