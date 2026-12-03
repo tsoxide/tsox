@@ -310,7 +310,7 @@
 "compiler__typeGuardNarrowByMutableUntypedField.ts": {"v":"MATCH","lines":[]},
 "compiler__typeGuardNarrowByUntypedField.ts": {"v":"MATCH","lines":[]},
 "compiler__typeGuardNarrowsIndexedAccessOfKnownProperty1.ts": {"v":"FALSE POSITIVE","lines":[{"line":80,"result":"fp","tsox":["TS2322 Type 'string | undefined' is not assignable to type 'string'.\n  Type 'undefined' is not assignable to type 'string'."],"tsc":[]}]},
-"compiler__typeGuardNarrowsIndexedAccessOfKnownProperty10.ts": {"v":"GAP","lines":[{"line":8,"result":"gap","tsox":[],"tsc":["TS2532 Object is possibly 'undefined'.","TS2448 Block-scoped variable 'id' used before its declaration."]}]},
+"compiler__typeGuardNarrowsIndexedAccessOfKnownProperty10.ts": {"v":"CODE DIFFERS","lines":[{"line":8,"result":"code","tsox":["TS2448 Block-scoped variable 'id' used before its declaration."],"tsc":["TS2532 Object is possibly 'undefined'.","TS2448 Block-scoped variable 'id' used before its declaration."]}]},
 "compiler__typeGuardNarrowsIndexedAccessOfKnownProperty11.ts": {"v":"MATCH","lines":[]},
 "compiler__typeGuardNarrowsIndexedAccessOfKnownProperty12.ts": {"v":"MATCH","lines":[]},
 "compiler__typeGuardNarrowsIndexedAccessOfKnownProperty2.ts": {"v":"MATCH","lines":[]},
