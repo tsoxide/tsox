@@ -213,6 +213,7 @@ fn prim_of(ty: &Type) -> Option<Prim> {
         Type::Unknown => Prim::Unknown,
         Type::Never => Prim::Never,
         Type::Void => Prim::Void,
+        Type::NonPrimitive => Prim::NonPrimitive,
         Type::Error => Prim::Error,
         _ => return None,
     })
@@ -1041,6 +1042,7 @@ impl Importer {
                     Prim::Unknown => arena.unknown(),
                     Prim::Never => arena.never(),
                     Prim::Void => arena.void(),
+                    Prim::NonPrimitive => arena.alloc(Type::NonPrimitive),
                     Prim::Error => arena.error(),
                 },
                 PNode::StrLit(s) => arena.alloc(Type::StringLiteral(s.to_string())),
