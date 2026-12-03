@@ -988,6 +988,29 @@ pub mod messages {
         )
     }
 
+    pub fn block_scoped_used_before_declaration(name: &str) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::BlockScopedUsedBeforeDeclaration,
+            format!("Block-scoped variable '{name}' used before its declaration."),
+        )
+    }
+
+    pub fn variable_implicitly_any_circular(name: &str) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::VariableImplicitAnyCircular,
+            format!(
+                "'{name}' implicitly has type 'any' because it does not have a type annotation and is referenced directly or indirectly in its own initializer."
+            ),
+        )
+    }
+
+    pub fn enum_used_before_declaration(name: &str) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::EnumUsedBeforeDeclaration,
+            format!("Enum '{name}' used before its declaration."),
+        )
+    }
+
     pub fn class_used_before_declaration(name: &str) -> DiagnosticMessage {
         DiagnosticMessage::new(
             DiagnosticCode::ClassUsedBeforeDeclaration,

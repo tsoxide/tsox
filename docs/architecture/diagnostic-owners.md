@@ -66,6 +66,9 @@ the message function that builds it, and the code areas that call that function 
 | TSR1218 | `PropertyNeedsNewerLib` | TS2550 | `property_needs_newer_lib` | `tsox-checker/bridge/expressions` |
 | TSR1219 | `ClassUsedBeforeDeclaration` | TS2449 | `class_used_before_declaration` | `tsox-checker/bridge/use_before_declaration` |
 | TSR1220 | `NamespaceNoExportedMember` | TS2694 | `namespace_no_exported_member` | `tsox-checker/bridge/unresolved_names` |
+| TSR1234 | `BlockScopedUsedBeforeDeclaration` | TS2448 | `block_scoped_used_before_declaration` | `tsox-checker/bridge/use_before_declaration` |
+| TSR1235 | `EnumUsedBeforeDeclaration` | TS2450 | `enum_used_before_declaration` | `tsox-checker/bridge/use_before_declaration` |
+| TSR1236 | `VariableImplicitAnyCircular` | TS7022 | `variable_implicitly_any_circular` | `tsox-checker/bridge/use_before_declaration` |
 | TSR1301 | `ArrayDestructuringRequiresArray` | TS2488 | `array_destructuring_requires_array` | `tsox-checker/bridge/statements` |
 | TSR1401 | `ImplicitAnyParameter` | TS7006 | `parameter_implicitly_any` | `tsox-checker/bridge/implicit_any`, `tsox-checker/bridge/mod`, `tsox-checker/bridge/statements` |
 | TSR1402 | `ImplicitAnyElement` | TS7053 | `element_implicitly_any` | `tsox-checker/bridge/expressions` |

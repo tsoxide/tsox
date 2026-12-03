@@ -85,6 +85,9 @@ pub enum DiagnosticCode {
     TypeUsedAsValue,
     ImportTypeOnlyValue,
     ClassUsedBeforeDeclaration,
+    BlockScopedUsedBeforeDeclaration,
+    VariableImplicitAnyCircular,
+    EnumUsedBeforeDeclaration,
     NamespaceNoExportedMember,
 
     // 1300s: destructuring
@@ -347,6 +350,9 @@ impl DiagnosticCode {
             TypeUsedAsValue => "TSR1206",
             ImportTypeOnlyValue => "TSR1217",
             ClassUsedBeforeDeclaration => "TSR1219",
+            BlockScopedUsedBeforeDeclaration => "TSR1234",
+            VariableImplicitAnyCircular => "TSR1236",
+            EnumUsedBeforeDeclaration => "TSR1235",
             NamespaceNoExportedMember => "TSR1220",
 
             ArrayDestructuringRequiresArray => "TSR1301",
@@ -591,6 +597,9 @@ impl DiagnosticCode {
             TypeUsedAsValue => 2693,
             ImportTypeOnlyValue => 1361,
             ClassUsedBeforeDeclaration => 2449,
+            BlockScopedUsedBeforeDeclaration => 2448,
+            VariableImplicitAnyCircular => 7022,
+            EnumUsedBeforeDeclaration => 2450,
             NamespaceNoExportedMember => 2694,
 
             ArrayDestructuringRequiresArray => 2488,
