@@ -156,9 +156,8 @@ So where the two differ, the walk is right about ten times as often. Known cause
 - The overlay does not narrow a clause entered by falling through from the one above it
   (`case "string": ... case "number":` leaves `string` out), nor does it reason through a loop head.
   The walk gets both from the graph. These are the bulk of the second row.
-- The graph enters a `catch` from the end of its `try` only, where tsc enters it from the start and
-  from after every assignment. With `try` in the mix the walk-wrong share rises to about 1.5%. The
-  fix is in F1's exception edges, not in the walk.
+- The graph enters a `catch` from the start of its `try`, from just after every assignment in it
+  and from its end, as tsc does (done; `tests/catch_entry.rs`).
 - Narrowing rules both sides share and tsc does not (the third row) are in `narrow_condition`, and
   moving to the walk does not change them.
 
@@ -191,8 +190,7 @@ renumbers symbols, so the query layer should key on the name when it needs stabi
 Optional chains do not split the graph. Class property initializers and static blocks have no
 body of their own. A call is not an event, so assertion functions and never-returning calls are
 missing. A declaration without an initializer is not an event, so definite assignment is
-missing. A `catch` block is entered from the end of the `try` block only, not from every point
-in it. These are the F3 items of the plan.
+missing. These are the F3 items of the plan.
 
 ## Phases
 
@@ -200,8 +198,8 @@ in it. These are the F3 items of the plan.
 2. **F2:** a backward, lazy resolver over the table runs beside the forward overlay in
    `bridge::narrow`; any disagreement is reported, and nothing is cut over until the
    difference is empty on the fixtures and the corpus.
-3. **F3:** definite assignment, implicit return, exhaustiveness, assertion functions, catch
-   entry from every point of the `try`.
+3. **F3:** definite assignment, implicit return, exhaustiveness, assertion functions (catch
+   entry from every point of the `try` is done).
 
 ## Checking it
 

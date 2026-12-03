@@ -604,16 +604,6 @@ impl<'ast> FlowShadow<'ast> {
     ) -> Found {
         let node = self.graph.bodies[body].nodes[flow as usize].clone();
         let root = self.roots[body];
-        // A node entered through an exception edge: the graph's catch entry is incomplete (see the
-        // header), so the overlay answers for everything the edge reaches.
-        if self.mode == Mode::Active
-            && node
-                .antecedents
-                .iter()
-                .any(|a| a.edge == EdgeKind::Exception)
-        {
-            return Found::Unknown;
-        }
         match &node.kind {
             FlowKind::Start => {
                 // The top of a function. A variable of an outer function is the overlay's to
