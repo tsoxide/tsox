@@ -15,6 +15,7 @@ pub mod flow;
 pub mod flow_shadow;
 mod implicit_any;
 mod imports;
+pub(crate) mod lazy;
 mod model;
 mod narrow;
 mod octal_escapes;
@@ -342,6 +343,7 @@ fn bodies_phase<'ast>(
     };
     narrow::collect_method_guards(program, ctx);
     narrow::collect_inferred_guards(program, scoping, ctx);
+    ctx.lazy.collect(program);
     statements::check_top_level(program, scoping, ctx);
     if let Some(shadow) = ctx.shadow.take() {
         shadow.report(ctx, scoping);
