@@ -25,6 +25,7 @@ use control_flow::{
     check_if_statement, check_labeled_statement, check_switch_statement, check_try_statement,
     check_while_statement, record_break, record_continue,
 };
+pub(crate) use functions::check_function_ahead;
 use functions::{check_function_declaration, hoist_function_declarations};
 use variables::check_variable_declaration;
 

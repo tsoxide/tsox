@@ -56,3 +56,16 @@ fn a_forward_read_that_is_not_a_cycle_reports_nothing() {
     let source = "const a = () => b;\nconst b = 1;\nexport const r: number = a();\n";
     assert_eq!(found(source), vec![]);
 }
+
+#[test]
+fn a_function_chain_that_reaches_a_later_variable_has_its_type() {
+    let source = "function h() { return h2(); }\nfunction h2() { return k; }\nlet k = [1];\nexport const r: string = h();\n";
+    assert_eq!(found(source), vec![(4, 2322)]);
+}
+
+#[test]
+fn two_functions_that_call_each_other_are_both_reported_once() {
+    let source =
+        "function m() { return n(); }\nfunction n() { return m(); }\nexport const r = m();\n";
+    assert_eq!(found(source), vec![(1, 7023), (2, 7023)]);
+}

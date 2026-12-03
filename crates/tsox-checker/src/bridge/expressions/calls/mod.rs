@@ -258,6 +258,7 @@ fn infer_call_expression_type_inner(
                 .filter(|symbol_id| scoping.symbol_flags(*symbol_id).is_function());
             callee_is_declaration = callee_symbol.is_some();
             if let Some(symbol_id) = callee_symbol {
+                super::super::lazy::walk_function_ahead(symbol_id, scoping, ctx);
                 ctx.return_reads.note_call(symbol_id);
             } else if let Some(symbol_id) = resolve_symbol_id(ident, scoping)
                 && let Some(keys) = ctx.imported_function_symbols.get(&symbol_id).cloned()

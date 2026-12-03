@@ -16,7 +16,7 @@
 // top-level unannotated declarators with a plain name are resolved; a nested one, a destructured
 // one or an annotated one keeps its old path (an annotated one is already in the declare pass).
 
-use oxc_ast::ast::{BindingPattern, Expression, Program, Statement, VariableDeclarator};
+use oxc_ast::ast::{BindingPattern, Expression, Function, Program, Statement, VariableDeclarator};
 use oxc_semantic::{Scoping, SymbolId};
 use oxc_span::{GetSpan, Span};
 
@@ -27,6 +27,12 @@ use crate::fxhash::{FxHashMap, FxHashSet};
 #[derive(Default)]
 pub struct LazyResolver<'ast> {
     declarators: FxHashMap<SymbolId, &'ast VariableDeclarator<'ast>>,
+    // Top-level function declarations with an inferred return type, and the ones whose body the
+    // walk (or an earlier look-ahead) has already been through.
+    functions: FxHashMap<SymbolId, &'ast Function<'ast>>,
+    functions_done: FxHashSet<SymbolId>,
+    // Above zero while a body is being walked ahead of its turn.
+    pub silent: u32,
     memo: FxHashMap<SymbolId, TypeId>,
     stack: Vec<SymbolId>,
     circular: FxHashSet<SymbolId>,
@@ -39,6 +45,17 @@ pub struct LazyResolver<'ast> {
 impl<'ast> LazyResolver<'ast> {
     pub fn collect(&mut self, program: &'ast Program<'ast>) {
         for statement in &program.body {
+            if let Statement::FunctionDeclaration(func) = statement
+                && func.body.is_some()
+                && !func.declare
+                && func.return_type.is_none()
+                && func.type_parameters.is_none()
+                && let Some(id) = &func.id
+                && let Some(symbol) = id.symbol_id.get()
+            {
+                self.functions.insert(symbol, func);
+                continue;
+            }
             let Statement::VariableDeclaration(declaration) = statement else {
                 continue;
             };
@@ -169,4 +186,45 @@ pub(super) fn end_walk(symbol: SymbolId, scoping: &Scoping, ctx: &mut CheckConte
     ctx.lazy.stack.pop();
     conclude(symbol, scoping, ctx);
     flush_when_idle(ctx);
+}
+
+// The body walk of a function has finished (in its turn or ahead of it).
+pub(crate) fn note_function_done(symbol: SymbolId, ctx: &mut CheckContext<'_, '_>) {
+    ctx.lazy.functions_done.insert(symbol);
+}
+
+// A call to a function declared further down would see the `any` placeholder for its return.
+// tsc types the return on demand, so the body is walked now, with its diagnostics dropped
+// (the walk reaches it later and reports them once). A function already being walked ahead is
+// a cycle and keeps the placeholder; the call graph in `return_reads` reports it.
+pub(super) fn walk_function_ahead<'ast>(
+    symbol: SymbolId,
+    scoping: &Scoping,
+    ctx: &mut CheckContext<'ast, '_>,
+) {
+    if ctx.lazy.functions_done.contains(&symbol)
+        || ctx.lazy.stack.contains(&symbol)
+        || ctx.overload_signatures.contains_key(&symbol)
+    {
+        return;
+    }
+    let Some(func) = ctx.lazy.functions.get(&symbol).copied() else {
+        return;
+    };
+    ctx.lazy.stack.push(symbol);
+    ctx.lazy.silent += 1;
+    let before = ctx.diagnostics.len();
+    let outer_shadow = ctx.shadow.take();
+    let outer_contextual = ctx.contextual.take();
+    let outer_owner = ctx.return_reads.owner.take();
+    let outer_in_return = std::mem::replace(&mut ctx.return_reads.in_return_expression, false);
+    crate::bridge::statements::check_function_ahead(func, scoping, ctx);
+    ctx.return_reads.owner = outer_owner;
+    ctx.return_reads.in_return_expression = outer_in_return;
+    ctx.contextual = outer_contextual;
+    ctx.shadow = outer_shadow;
+    ctx.diagnostics.truncate(before);
+    ctx.lazy.silent -= 1;
+    ctx.lazy.stack.pop();
+    ctx.lazy.functions_done.insert(symbol);
 }
