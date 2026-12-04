@@ -82,6 +82,15 @@ pub fn infer_member_access_type(
             found
         }
         None => {
+            // If the object type is or contains tsox's internal `error` sentinel
+            // (a resolution failure), the lookup is incomplete: tsc resolved the
+            // type and does not report here, so a "property does not exist" fired
+            // on a half-resolved `error | {}` (or `error | <partial>`) is a false
+            // positive. Suppress it and return the error sentinel, the same way
+            // `check_callable` suppresses `Any | Error`.
+            if type_is_or_contains_error(&ctx.arena, effective_type) {
+                return ctx.arena.error();
+            }
             // tsc looks for a newer `lib` before it offers a spelling: a member that a later
             // library declares is TS2550, not "did you mean".
             if let Some(lib) = global_type_name(&ctx.arena, effective_type).and_then(|name| {
@@ -117,6 +126,18 @@ pub fn infer_member_access_type(
             ctx.error(message, span);
             ctx.arena.error()
         }
+    }
+}
+
+/// True when `type_id` is tsox's internal `error` sentinel, or is a union that
+/// has `error` as a constituent. Such a type means resolution failed partway:
+/// tsc has the real type, so any property-access diagnostic fired on it is a
+/// false positive.
+fn type_is_or_contains_error(arena: &TypeArena, type_id: TypeId) -> bool {
+    match arena.get(type_id) {
+        Type::Error => true,
+        Type::Union(members) => members.iter().any(|&m| type_is_or_contains_error(arena, m)),
+        _ => false,
     }
 }
 
@@ -329,6 +350,7 @@ fn lookup_member(arena: &mut TypeArena, type_id: TypeId, property_name: &str) ->
         | Type::BigInt
         | Type::NumberLiteral(_)
         | Type::BooleanLiteral(_)
+        | Type::NonPrimitive
         | Type::Function(_) => universal_member(arena, effective, property_name),
         _ => None,
     }

@@ -140,6 +140,9 @@ pub struct CheckContext<'ast, 'src> {
     // reported and still reads as `any`.
     pub return_reads: ReturnReads,
 
+    // Variables read before the walk reaches them, resolved on demand (see lazy.rs).
+    pub lazy: super::lazy::LazyResolver<'ast>,
+
     // Inferred signatures for anonymous default function declarations, keyed by their
     // source start offset. They have no SymbolId, but their bodies still need checking
     // before the portable export table is written.
@@ -615,6 +618,7 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
             current_return_async: false,
             inferred_returns: None,
             return_reads: ReturnReads::default(),
+            lazy: super::lazy::LazyResolver::default(),
             exported_function_types: FxHashMap::default(),
             current_class_instance: None,
             current_class_ids: Vec::new(),

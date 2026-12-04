@@ -265,11 +265,22 @@ struct Builder<'s, 'a> {
     dead_edges: HashSet<(Block, Block)>,
     switches: Vec<Switch>,
     branchers: Vec<Brancher>,
+    // Each `try` that has a `catch`: its block's span, the block control enters it in, and the
+    // block the `catch` starts in.
+    trys: Vec<TryInfo>,
+}
+
+struct TryInfo {
+    span: Span,
+    start: Block,
+    // The blocks the `catch` clause itself and its body begin in: control enters the first.
+    handler: [Block; 2],
 }
 
 impl<'s, 'a> Builder<'s, 'a> {
     fn new(sem: &'s Semantic<'a>, cfg: &'s ControlFlowGraph) -> Self {
         let mut branchers = Vec::new();
+        let mut trys = Vec::new();
         for node in sem.nodes().iter() {
             match node.kind() {
                 AstKind::LogicalExpression(_) | AstKind::ConditionalExpression(_) => {
@@ -277,6 +288,18 @@ impl<'s, 'a> Builder<'s, 'a> {
                         span: node.kind().span(),
                         node: node.id(),
                     });
+                }
+                AstKind::TryStatement(statement) => {
+                    if let Some(handler) = &statement.handler {
+                        trys.push(TryInfo {
+                            span: statement.block.span,
+                            start: sem.nodes().cfg_id(statement.block.node_id.get()),
+                            handler: [
+                                sem.nodes().cfg_id(handler.node_id.get()),
+                                sem.nodes().cfg_id(handler.body.node_id.get()),
+                            ],
+                        });
+                    }
                 }
                 _ => {}
             }
@@ -288,6 +311,7 @@ impl<'s, 'a> Builder<'s, 'a> {
             dead_edges: HashSet::new(),
             switches: Vec::new(),
             branchers,
+            trys,
         }
     }
 
@@ -776,6 +800,26 @@ impl<'s, 'a> Builder<'s, 'a> {
                     }
                 }
                 incoming.push((from, kind));
+            }
+            // tsc enters a `catch` from the start of its `try` and from just after every
+            // assignment in it, as well as from the end: the throw can come from anywhere.
+            if incoming.iter().any(|(_, k)| *k == EdgeKind::Exception) {
+                for info in self.trys.iter().filter(|t| {
+                    self.succs(*block)
+                        .iter()
+                        .any(|(next, _)| t.handler.contains(next))
+                }) {
+                    if within.contains(&info.start) {
+                        incoming.push((entry_of[&info.start], EdgeKind::Exception));
+                    }
+                    for flows in event_nodes.values() {
+                        for (pos, flow) in flows {
+                            if *pos >= info.span.start && *pos <= info.span.end {
+                                incoming.push((*flow, EdgeKind::Exception));
+                            }
+                        }
+                    }
+                }
             }
             let entry = entry_of[block] as usize;
             nodes[entry].antecedents = incoming

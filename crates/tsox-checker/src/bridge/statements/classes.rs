@@ -371,7 +371,20 @@ pub(super) fn check_class_declaration(
                 let Some(initializer) = &prop.value else {
                     continue;
                 };
+                // `this` in a static field initializer is the class's
+                // constructor (static) side, not the instance -- the same
+                // convention the static method bodies above apply. Without this
+                // swap `this` kept the instance type set at class entry, so
+                // `this.x` either missed the static `x` (TS2339) or found an
+                // unrelated instance member and flagged a spurious "not
+                // callable" (TS2349). `static_this` falls back to None when the
+                // class has no recorded value type, matching the static-method
+                // path (this becomes the Error sentinel, no diagnostic).
+                let static_this = name.symbol_id.get().and_then(|id| ctx.symbols.get(id));
+                let outer_class_instance_for_this = ctx.current_class_instance.take();
+                ctx.current_class_instance = static_this;
                 let actual = infer_expression_type(initializer, scoping, ctx);
+                ctx.current_class_instance = outer_class_instance_for_this;
                 if let Some(annotation) = &prop.type_annotation {
                     if let Some(declared) =
                         resolve_type_annotation(annotation, &mut ctx.namespace, &mut ctx.arena)

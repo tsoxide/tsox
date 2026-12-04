@@ -130,7 +130,11 @@ pub fn resolve_identifier_type(
 
     let result = match ctx.narrow.get(symbol_id) {
         Some(narrowed) => Some(narrowed),
-        None => ctx.symbols.get(symbol_id),
+        None => ctx
+            .symbols
+            .get(symbol_id)
+            // A top-level variable the walk has not reached yet is typed on demand.
+            .or_else(|| super::super::lazy::resolve(symbol_id, scoping, ctx)),
     };
     let result = result.map(|r| super::super::expando::apply(symbol_id, r, ctx));
     if let Some(result) = result {

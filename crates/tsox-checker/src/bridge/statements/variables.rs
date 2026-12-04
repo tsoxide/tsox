@@ -129,6 +129,10 @@ fn check_identifier_declarator(
         }
     }
 
+    let walking = id
+        .symbol_id
+        .get()
+        .filter(|symbol| crate::bridge::lazy::begin_walk(*symbol, ctx));
     let inferred_type = declarator.init.as_ref().map(|init| {
         // The annotation is the contextual type of the initializer.
         if let AnnotationOutcome::Resolved(declared) = &annotation_outcome {
@@ -136,6 +140,9 @@ fn check_identifier_declarator(
         }
         infer_expression_type(init, scoping, ctx)
     });
+    if let Some(symbol) = walking {
+        crate::bridge::lazy::end_walk(symbol, scoping, ctx);
+    }
 
     match (annotation_outcome, inferred_type) {
         (AnnotationOutcome::Unresolvable, _) => {

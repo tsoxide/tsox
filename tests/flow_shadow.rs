@@ -85,18 +85,16 @@ export {};
     assert!(agreed > 20, "the walk answered only {agreed} reads");
 }
 
-// Known: the flow graph enters a `catch` from the end of its `try` only, where tsc (and the
-// overlay) enter it from the start and from after every assignment, so after `u = 1` the walk
-// says `number` in the `catch` and the overlay says the declared type. When F1 builds the
-// exception edges from every point this test will fail, which is the cue to turn it into an
-// agreement case.
+// The flow graph enters a `catch` from the start of its `try` and from after every assignment in
+// it, as tsc does, so the walk and the overlay agree on a read in the `catch`.
 #[test]
-fn it_finds_the_known_catch_entry_difference() {
-    let (_, disagreed) = run(
+fn the_walk_and_the_overlay_agree_on_a_catch_entry() {
+    let (agreed, disagreed) = run(
         "function f(u: string | number | undefined) { try { u = 1; } catch { u; } }",
         true,
     );
-    assert!(disagreed > 0);
+    assert_eq!(disagreed, 0);
+    assert!(agreed > 0);
 }
 
 // Known: the overlay does not narrow a clause entered by falling through from the one above it

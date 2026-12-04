@@ -8,6 +8,14 @@ use super::implicit_this_body::report_implicit_this_in_unchecked_body;
 use super::support::report_implicit_any_params;
 use super::{bind_params, check_statement};
 
+pub(crate) fn check_function_ahead(
+    func: &Function,
+    scoping: &Scoping,
+    ctx: &mut CheckContext<'_, '_>,
+) {
+    check_function_declaration(func, scoping, ctx);
+}
+
 pub(super) fn check_function_declaration(
     func: &Function,
     scoping: &Scoping,
@@ -138,9 +146,16 @@ fn check_function_declaration_inner(
     );
 
     if infers_return {
+        crate::bridge::lazy::note_function_done(symbol_id, ctx);
         // A return type that is read, directly or through other functions, by one of its
         // own return expressions has no answer. It stays `any`, and now says so.
-        for (function, span) in ctx.return_reads.take_cycle(symbol_id) {
+        // A body walked ahead of its turn leaves that to the walk that comes after it.
+        let cycle = if ctx.lazy.silent == 0 {
+            ctx.return_reads.take_cycle(symbol_id)
+        } else {
+            Vec::new()
+        };
+        for (function, span) in cycle {
             ctx.error(
                 crate::diagnostic_messages::messages::return_implicitly_any(&function),
                 span,
