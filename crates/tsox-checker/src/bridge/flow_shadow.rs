@@ -47,7 +47,9 @@ use super::narrow::{
     narrow_switch_default, switch_discriminant, without_repeated_tags,
 };
 use crate::arena::TypeId;
-use crate::flow::{Assume, EdgeKind, FileFlow, FlowId, FlowKind, build_with_roots};
+use crate::flow::{
+    Assignment, Assume, EdgeKind, FileFlow, FlowId, FlowKind, FlowNode, build_with_roots,
+};
 use crate::types::Type;
 
 thread_local! {
@@ -177,6 +179,10 @@ pub struct FallbackCounts {
     pub dead_code: u32,
     pub not_narrowable: u32,
     pub walk_inconclusive: u32,
+    // Within an inconclusive walk, the node that gave no answer.
+    pub why_outer_variable: u32,
+    pub why_unrecorded_write: u32,
+    pub why_other: u32,
 }
 
 type Key = (usize, FlowId, u32);
@@ -194,6 +200,11 @@ pub struct FlowShadow<'ast> {
     // kinds of structure each body has, so each kind can be switched on separately.
     read_statement: HashMap<u32, u32>,
     body_uses: Vec<u8>,
+    // The name written by a `??=`, by the index of its node: the left side of the condition.
+    nullish_targets: HashMap<u32, SymbolId>,
+    // For a body that is an arrow function or function expression: the body it is made in, the
+    // flow node there, and where the closure starts. Indexed by body.
+    made_in: Vec<Option<(usize, FlowId, u32)>>,
     features: u8,
     // Where the expressions the flow nodes name are, by node index, and the expressions
     // themselves where they can be taken from the node that holds them: a test from its `if`, a
@@ -271,6 +282,11 @@ impl<'ast> FlowShadow<'ast> {
                         needed.extend(matched.iter().map(|e| root + e.0));
                         needed.extend(all_tests.iter().map(|e| root + e.0));
                     }
+                    FlowKind::Assign(assignment)
+                        if assignment.target == crate::flow::AssignTarget::Call =>
+                    {
+                        needed.insert(root + assignment.at.0);
+                    }
                     _ => {}
                 }
             }
@@ -286,6 +302,32 @@ impl<'ast> FlowShadow<'ast> {
                 })
             })
             .collect();
+        let mut made_in: Vec<Option<(usize, FlowId, u32)>> = vec![None; graph.bodies.len()];
+        {
+            let by_node: HashMap<u32, usize> = roots
+                .iter()
+                .enumerate()
+                .map(|(index, root)| (*root, index))
+                .collect();
+            for (parent, body) in graph.bodies.iter().enumerate() {
+                for closure in &body.closures {
+                    if let Some(&child) = by_node.get(&closure.node) {
+                        made_in[child] = Some((parent, closure.flow, closure.start));
+                    }
+                }
+            }
+        }
+        let mut nullish_targets = HashMap::new();
+        for node in semantic.nodes().iter() {
+            if let AstKind::AssignmentExpression(a) = node.kind()
+                && a.operator == oxc_ast::ast::AssignmentOperator::LogicalNullish
+                && let oxc_ast::ast::AssignmentTarget::AssignmentTargetIdentifier(id) = &a.left
+                && let Some(reference) = id.reference_id.get()
+                && let Some(symbol) = semantic.scoping().get_reference(reference).symbol_id()
+            {
+                nullish_targets.insert(id.node_id.get().index() as u32, symbol);
+            }
+        }
         let mut read_statement = HashMap::new();
         let mut declarators = HashSet::new();
         let mut spans = HashMap::new();
@@ -329,6 +371,8 @@ impl<'ast> FlowShadow<'ast> {
             declarators,
             read_statement,
             body_uses,
+            nullish_targets,
+            made_in,
             features: enabled_features(),
             spans,
             expressions,
@@ -385,33 +429,11 @@ impl<'ast> FlowShadow<'ast> {
         if read_symbol as usize != symbol.index() {
             return None;
         }
-        // Two ways the overlay narrows that the graph has no node for. A test on one binding of a
-        // destructuring narrows the others (`const { kind, value } = x`), which a walk that holds
-        // one variable at a time cannot see; and a call to a function that `asserts` narrows its
-        // argument from the statement on, and a call is not a node of the graph. So a variable in a
-        // destructuring group, and every variable in a file that declares an assertion function,
-        // stays with the overlay.
-        //
-        // A call to a function declared `: never` ends the flow (`if (x === undefined) fail();
-        // x.length`), and a call is not a node of the graph either: the walk would join the
-        // consequent's narrowing into the read after the `if`, where tsc (and the forward overlay,
-        // via `statement_leaves_flow_with`) drop it. So a file that declares a never-returning
-        // function stays with the overlay too.
-        if ctx.destructured_index.contains_key(&symbol)
-            || ctx
-                .type_predicates
-                .values()
-                .any(|predicate| predicate.asserts)
-            || ctx.method_guards.values().any(|guard| guard.asserts)
-            || !ctx.never_functions.is_empty()
-        {
-            if ctx.destructured_index.contains_key(&symbol) {
-                self.stats.fallback.destructured += 1;
-            } else if !ctx.never_functions.is_empty() {
-                self.stats.fallback.assertion_function += 1;
-            } else {
-                self.stats.fallback.assertion_function += 1;
-            }
+        // A test on one binding of a destructuring narrows the others (`const { kind, value } = x`),
+        // which a walk that holds one variable at a time cannot see, so a variable in a
+        // destructuring group stays with the overlay.
+        if ctx.destructured_index.contains_key(&symbol) {
+            self.stats.fallback.destructured += 1;
             return None;
         }
         // A body with a kind of structure the walk is not switched on for stays with the overlay.
@@ -612,10 +634,25 @@ impl<'ast> FlowShadow<'ast> {
                 let declaring = scoping
                     .symbol_declaration(SymbolId::new(symbol as usize))
                     .index() as u32;
-                if self.mode == Mode::Active && declaring <= root {
-                    Found::Unknown
-                } else {
-                    Found::Ty(declared)
+                if declaring > root {
+                    return Found::Ty(declared);
+                }
+                // A variable of an enclosing function. A function expression or arrow function
+                // keeps what is known of a `const` where it is made, and of any other variable
+                // that is not written again from there on; anything else starts from the
+                // declared type, as a function declaration does.
+                match self.made_in[body] {
+                    Some((parent, flow, start))
+                        if scoping
+                            .symbol_flags(SymbolId::new(symbol as usize))
+                            .is_const_variable()
+                            || !ctx
+                                .writes
+                                .assigned_at_or_after(SymbolId::new(symbol as usize), start) =>
+                    {
+                        self.type_at(ctx, scoping, parent, flow, symbol, declared)
+                    }
+                    _ => Found::Ty(declared),
                 }
             }
             FlowKind::LoopHead => self.loop_head(ctx, scoping, body, flow, symbol, declared),
@@ -628,6 +665,10 @@ impl<'ast> FlowShadow<'ast> {
                 found
             }
             FlowKind::Assign(assignment) => {
+                if assignment.target == crate::flow::AssignTarget::Call {
+                    return self
+                        .after_call(ctx, scoping, body, &node, assignment, symbol, declared);
+                }
                 let targets_this = matches!(
                     &assignment.target,
                     crate::flow::AssignTarget::Symbol { symbol: s, .. } if *s == symbol
@@ -643,7 +684,10 @@ impl<'ast> FlowShadow<'ast> {
                     // A declarator the forward pass did not narrow leaves the declared type; any
                     // other write it did not record (`x += 1`, a destructuring) is not modelled.
                     None if self.declarators.contains(&at) => Found::Ty(declared),
-                    None => Found::Unknown,
+                    None => {
+                        self.stats.fallback.why_unrecorded_write += 1;
+                        Found::Unknown
+                    }
                 }
             }
             FlowKind::Condition { test, assume } => {
@@ -670,9 +714,17 @@ impl<'ast> FlowShadow<'ast> {
                 let on_true = match assume {
                     Assume::True => true,
                     Assume::False => false,
-                    // The branch of `a ?? b` taken on `a`'s being nullish or not: the overlay
-                    // narrows a bare name only by truthiness, so there is nothing to compare.
-                    Assume::Nullish | Assume::NotNullish => return Found::Unknown,
+                    // The branch of `a ?? b` taken on `a`'s being nullish or not.
+                    Assume::Nullish | Assume::NotNullish => {
+                        return self.narrow_by_nullish(
+                            ctx,
+                            scoping,
+                            symbol,
+                            base,
+                            root + test.0,
+                            matches!(assume, Assume::Nullish),
+                        );
+                    }
                 };
                 self.narrow_by_test(ctx, scoping, symbol, base, root + test.0, on_true)
             }
@@ -767,6 +819,84 @@ impl<'ast> FlowShadow<'ast> {
 
     // Narrows `base`, the type of `symbol` before a test, by the test being true or false, with
     // the overlay's own rules: a scratch overlay holds just that variable at that type.
+    // A call used as a statement. A callee declared `: never` ends the flow; an `asserts`
+    // callee narrows what it is given from here on. Nothing else about a call matters.
+    #[allow(clippy::too_many_arguments)]
+    fn after_call(
+        &mut self,
+        ctx: &mut CheckContext<'ast, '_>,
+        scoping: &Scoping,
+        body: usize,
+        node: &FlowNode,
+        assignment: &Assignment,
+        symbol: u32,
+        declared: TypeId,
+    ) -> Found {
+        let before = self.before(ctx, scoping, body, node, symbol, declared);
+        let Found::Ty(base) = before else {
+            return before;
+        };
+        let at = self.roots[body] + assignment.at.0;
+        let Some(&expression) = self.expressions.get(&at) else {
+            return Found::Ty(base);
+        };
+        let mut unwrapped = expression;
+        while let Expression::ParenthesizedExpression(inner) = unwrapped {
+            unwrapped = &inner.expression;
+        }
+        let Expression::CallExpression(call) = unwrapped else {
+            return Found::Ty(base);
+        };
+        if let Expression::Identifier(callee) = &call.callee
+            && let Some(callee) = super::narrow::resolve_symbol_id(callee, scoping)
+            && ctx.never_functions.contains(&callee)
+        {
+            return Found::Bottom;
+        }
+        let symbol_id = SymbolId::new(symbol as usize);
+        let saved = std::mem::replace(&mut ctx.narrow, NarrowState::single(symbol_id, base));
+        super::narrow::apply_call_effects(expression, scoping, ctx);
+        let narrowed = ctx.narrow.get(symbol_id);
+        ctx.narrow = saved;
+        Found::Ty(narrowed.unwrap_or(base))
+    }
+
+    // `a ?? b`: `b` is reached when `a` is null or undefined, and the value of the whole is `a`
+    // when it is not. Only the left operand being the variable itself narrows it; `a.b ?? c`
+    // narrows the reference `a.b`, which this walk does not track.
+    fn narrow_by_nullish(
+        &mut self,
+        ctx: &mut CheckContext<'ast, '_>,
+        scoping: &Scoping,
+        symbol: u32,
+        base: TypeId,
+        test_index: u32,
+        nullish: bool,
+    ) -> Found {
+        let symbol_id = SymbolId::new(symbol as usize);
+        if let Some(target) = self.nullish_targets.get(&test_index) {
+            return Found::Ty(if *target == symbol_id {
+                narrow_nullish(ctx, base, nullish)
+            } else {
+                base
+            });
+        }
+        let Some(&test) = self.expressions.get(&test_index) else {
+            return Found::Unknown;
+        };
+        let mut operand = test;
+        while let Expression::ParenthesizedExpression(inner) = operand {
+            operand = &inner.expression;
+        }
+        let Expression::Identifier(ident) = operand else {
+            return Found::Ty(base);
+        };
+        if super::narrow::resolve_symbol_id(ident, scoping) != Some(symbol_id) {
+            return Found::Ty(base);
+        }
+        Found::Ty(narrow_nullish(ctx, base, nullish))
+    }
+
     fn narrow_by_test(
         &mut self,
         ctx: &mut CheckContext<'ast, '_>,
@@ -897,5 +1027,34 @@ fn expression_child<'a>(parent: AstKind<'a>, span: Span) -> Option<&'a Expressio
         AstKind::SwitchStatement(it) => pick(&it.discriminant),
         AstKind::SwitchCase(it) => it.test.as_ref().and_then(pick),
         _ => None,
+    }
+}
+
+// The members of `ty` that remain when it is known to be nullish (null or undefined), or known not
+// to be.
+fn narrow_nullish(ctx: &mut CheckContext<'_, '_>, ty: TypeId, nullish: bool) -> TypeId {
+    let Type::Union(members) = ctx.arena.get(ty).clone() else {
+        // A single type: only a definitely-nullish one changes, and only when it is ruled out.
+        return match (ctx.arena.get(ty), nullish) {
+            (Type::Null | Type::Undefined, false) => ctx.arena.never(),
+            _ => ty,
+        };
+    };
+    let keep: Vec<TypeId> = members
+        .iter()
+        .copied()
+        .filter(|m| {
+            let is_nullish = matches!(ctx.arena.get(*m), Type::Null | Type::Undefined);
+            if nullish {
+                is_nullish || matches!(ctx.arena.get(*m), Type::Any | Type::Unknown)
+            } else {
+                !is_nullish
+            }
+        })
+        .collect();
+    match keep.len() {
+        0 => ctx.arena.never(),
+        1 => keep[0],
+        _ => ctx.arena.alloc_union(keep),
     }
 }
