@@ -422,7 +422,7 @@
 "conformance__expressions__nullishCoalescingOperator__nullishCoalescingAssignmentVsPrivateFieldsJsEmit1.ts": {"v":"MATCH","lines":[]},
 "conformance__expressions__nullishCoalescingOperator__nullishCoalescingOperator1.ts": {"v":"GAP","lines":[{"line":63,"result":"gap","tsox":[],"tsc":["TS2869 Right operand of ?? is unreachable because the left operand is never nullish."]}]},
 "conformance__expressions__nullishCoalescingOperator__nullishCoalescingOperator10.ts": {"v":"MATCH","lines":[]},
-"conformance__expressions__nullishCoalescingOperator__nullishCoalescingOperator11.ts": {"v":"CODE DIFFERS","lines":[{"line":6,"result":"code","tsox":["TS18049 'f11' is possibly 'null' or 'undefined'.","TS2339 Property 'toFixed' does not exist on type '1 | 0 | \"\"'."],"tsc":["TS18049 'f11' is possibly 'null' or 'undefined'."]}]},
+"conformance__expressions__nullishCoalescingOperator__nullishCoalescingOperator11.ts": {"v":"MATCH","lines":[{"line":6,"result":"exact","tsox":["TS18049 'f11' is possibly 'null' or 'undefined'."],"tsc":["TS18049 'f11' is possibly 'null' or 'undefined'."]}]},
 "conformance__expressions__nullishCoalescingOperator__nullishCoalescingOperator12.ts": {"v":"MATCH","lines":[]},
 "conformance__expressions__nullishCoalescingOperator__nullishCoalescingOperator2.ts": {"v":"MATCH","lines":[]},
 "conformance__expressions__nullishCoalescingOperator__nullishCoalescingOperator3.ts": {"v":"MATCH","lines":[]},
