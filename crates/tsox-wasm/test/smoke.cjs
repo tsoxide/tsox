@@ -1,0 +1,93 @@
+// Runs the built wasm module under Node: options, the project API and its demand behavior.
+//   TSOX_WASM=/path/to/tsox.js node crates/tsox-wasm/test/smoke.cjs
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const { TsoxChecker, TsoxProject } = require(
+  process.env.TSOX_WASM || path.resolve(__dirname, "../../../npm/tsox/node/tsox.js"),
+);
+
+function test(name, body) {
+  try {
+    body();
+    console.log("ok   ", name);
+  } catch (error) {
+    console.log("FAIL ", name, "\n     ", error.message);
+    process.exitCode = 1;
+  }
+}
+
+const messages = (list) => list.map((d) => d.message);
+
+test("the default checker keeps its historical options", () => {
+  const list = new TsoxChecker().checkSource("const a: number[] = [1];\nconst x: number = a[0];\n", "a.ts");
+  assert.ok(messages(list).some((m) => m.includes("undefined")), "index access is unchecked-by-default");
+});
+
+test("options reach the checker", () => {
+  const source = "const a: number[] = [1];\nconst x: number = a[0];\n";
+  const strict = new TsoxChecker({ strict: true }).checkSource(source, "a.ts");
+  assert.equal(strict.length, 0);
+  const unchecked = new TsoxChecker({ strict: true, noUncheckedIndexedAccess: true }).checkSource(source, "a.ts");
+  assert.ok(messages(unchecked).some((m) => m.includes("undefined")));
+});
+
+test("a mistyped option is refused", () => {
+  assert.throws(() => new TsoxChecker({ strcit: true }), /unknown compiler option `strcit`/);
+  assert.throws(() => new TsoxChecker({ strict: "yes" }), /invalid compiler options/);
+});
+
+test("diagnostics carry the tsox and tsc codes and the command-line text", () => {
+  const [d] = new TsoxChecker({ strict: true }).checkSource("let y: string = 1;\n", "b.ts");
+  assert.match(d.code, /^TSR\d+$/);
+  assert.equal(d.tsc_code, "TS2322");
+  assert.match(d.text, /^b\.ts:1:\d+: error: TS2322 /);
+});
+
+const files = () => ({
+  "/project/src/a.ts":
+    "import { b } from './b';\nconst n: number = b;\nconst m = [1, 2].map((x) => x * 2).length;\nconst p: Promise<number> = Promise.resolve(1);\nexport const a = n + m;\n",
+  "/project/src/b.ts": "export const b: string = 'x';\n",
+  "/project/src/unused.ts": "export const u: number = 'never read';\n",
+});
+
+test("a project file is checked with what it imports, and the libraries are embedded", () => {
+  const project = new TsoxProject(files(), { compilerOptions: { strict: true } });
+  const list = project.diagnostics("/project/src/a.ts");
+  assert.deepEqual(list.map((d) => d.tsc_code), ["TS2322"], messages(list).join("; "));
+  assert.equal(list[0].start_line, 2);
+});
+
+test("a file nothing imports is never read", () => {
+  const project = new TsoxProject(files(), { compilerOptions: { strict: true } });
+  project.diagnostics("/project/src/a.ts");
+  const withUnused = project.stats();
+  const small = files();
+  delete small["/project/src/unused.ts"];
+  const other = new TsoxProject(small, { compilerOptions: { strict: true } });
+  other.diagnostics("/project/src/a.ts");
+  assert.equal(withUnused.reads, other.stats().reads);
+  assert.equal(withUnused.files_in_graph, other.stats().files_in_graph);
+});
+
+test("a change is recorded and applied on the next request", () => {
+  const project = new TsoxProject(files(), { compilerOptions: { strict: true } });
+  project.diagnostics("/project/src/a.ts");
+  const before = project.stats();
+  project.setFile("/project/src/b.ts", "export const b: number = 1;\n");
+  assert.deepEqual(
+    { ...project.stats(), pending: 0 },
+    { ...before, pending: 0 },
+    "recording does no work",
+  );
+  assert.equal(project.stats().pending, 1);
+  assert.equal(project.diagnostics("/project/src/a.ts").length, 0);
+  const after = project.stats();
+  assert.deepEqual([after.pending, after.applied, after.builds], [0, 1, before.builds + 1]);
+});
+
+test("bad project input is an error, not a crash", () => {
+  const project = new TsoxProject(files());
+  assert.throws(() => project.diagnostics("/project/src/none.ts"), /no such file/);
+  assert.throws(() => new TsoxProject({}, { root: "relative" }), /absolute/);
+  assert.throws(() => new TsoxProject({}, { rot: "/x" }), /unknown project option `rot`/);
+});

@@ -46,6 +46,10 @@ pub enum Command {
     /// Files changed on disk (a watcher fired, or a file was saved): look for added or
     /// removed files and for changed configuration.
     FilesChanged,
+    /// A `tsconfig.json` or `jsconfig.json` changed on disk: the project is opened again, so
+    /// the configuration is found afresh (a nearer one may have appeared, or the one in use
+    /// gone), not only re-read.
+    ConfigChanged,
     /// Stop the thread.
     Shutdown,
 }
@@ -280,6 +284,9 @@ struct Engine {
     events: UnboundedSender<Event>,
 }
 
+/// Overtaken checks after which a waiting question gets its answer first.
+const MAX_OVERTAKEN: u32 = 2;
+
 fn run(shared: &Shared, root: Option<PathBuf>, events: UnboundedSender<Event>) {
     let mut engine = Engine {
         root,
@@ -289,8 +296,15 @@ fn run(shared: &Shared, root: Option<PathBuf>, events: UnboundedSender<Event>) {
         rescan: false,
         events,
     };
+    // How many checks in a row were overtaken while a question waited for them. Typing faster
+    // than a check runs would otherwise leave the question unanswered for as long as it goes
+    // on; past `MAX_OVERTAKEN` the check is let finish, and the newer commands wait for it.
+    let mut overtaken = 0u32;
     loop {
-        let (batch, queries, token) = shared.take_batch();
+        let (batch, queries, mut token) = shared.take_batch();
+        if overtaken >= MAX_OVERTAKEN && !queries.is_empty() {
+            token = CancelToken::new();
+        }
         let changed = !batch.is_empty();
         for command in batch {
             match command {
@@ -306,10 +320,14 @@ fn run(shared: &Shared, root: Option<PathBuf>, events: UnboundedSender<Event>) {
             if token.is_cancelled() {
                 // Overtaken: the project is not at rest. The questions wait for the check
                 // of what overtook it.
+                if !queries.is_empty() {
+                    overtaken += 1;
+                }
                 shared.requeue(queries);
                 continue;
             }
         }
+        overtaken = 0;
         for query in queries {
             engine.answer(query);
         }
@@ -349,6 +367,7 @@ impl Engine {
                 self.sent.remove(&canonical_or_same(&path));
             }
             Command::FilesChanged => self.rescan = true,
+            Command::ConfigChanged => self.project = None,
             Command::Shutdown => {}
         }
     }
