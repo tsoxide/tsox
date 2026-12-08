@@ -84,7 +84,7 @@
 "compiler__declarationsForFileShadowingGlobalNoError/custom.ts": {"v":"MATCH","lines":[]},
 "compiler__declarationsForFileShadowingGlobalNoError/dom.ts": {"v":"MATCH","lines":[]},
 "compiler__declarationsForFileShadowingGlobalNoError/index.ts": {"v":"MATCH","lines":[]},
-"compiler__declarationsForIndirectTypeAliasReference/a.ts": {"v":"FALSE POSITIVE","lines":[{"line":8,"result":"fp","tsox":["TS2353 Object literal may only specify known properties, and 'a' does not exist in type 'StringHash'."],"tsc":[]},{"line":12,"result":"fp","tsox":["TS2353 Object literal may only specify known properties, and 'a' does not exist in type 'StringHash2'."],"tsc":[]}]},
+"compiler__declarationsForIndirectTypeAliasReference/a.ts": {"v":"MATCH","lines":[]},
 "compiler__declarationsForIndirectTypeAliasReference/b.ts": {"v":"MATCH","lines":[]},
 "compiler__declarationsForInferredTypeFromOtherFile/file1.ts": {"v":"MATCH","lines":[]},
 "compiler__declarationsForInferredTypeFromOtherFile/file2.ts": {"v":"MATCH","lines":[]},
