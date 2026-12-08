@@ -713,7 +713,7 @@ impl ProjectConfig {
         for path in libraries
             .paths()
             .into_iter()
-            .chain(self.entry_files())
+            .chain(self.entry_files_with_host(resolver.host()))
             .chain(self.type_entry_files(resolver))
         {
             if !entries.contains(&path) {
@@ -735,7 +735,7 @@ impl ProjectConfig {
         &self,
         resolver: &ModuleResolver,
     ) -> Vec<PathBuf> {
-        let mut entries = self.entry_files();
+        let mut entries = self.entry_files_with_host(resolver.host());
         for path in self.type_entry_files(resolver) {
             if !entries.contains(&path) {
                 entries.push(path);
@@ -830,7 +830,10 @@ fn read_layers(
 fn find_extends(host: &dyn tsox_base::host::Host, from: &Path, specifier: &str) -> Option<PathBuf> {
     let directory = from.parent()?;
     let spec_path = Path::new(specifier);
-    if specifier.starts_with("./") || specifier.starts_with("../") || spec_path.is_absolute() {
+    if specifier.starts_with("./")
+        || specifier.starts_with("../")
+        || tsox_base::host::is_absolute_path(spec_path)
+    {
         return json_file(host, &normalize(&directory.join(specifier)));
     }
     for ancestor in directory.ancestors() {

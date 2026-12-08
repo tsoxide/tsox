@@ -37,6 +37,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use salsa::Setter;
+use tsox_base::host::Host;
+use tsox_project::host::FsHost;
 
 use super::{Database, IncrementalDb, SourceFile, SourceKind};
 use crate::keys::DeclKey;
@@ -1281,6 +1283,9 @@ pub enum SecondPass {
 /// A project checked incrementally. Files are read from disk; `refresh` (called by `check`)
 /// finds what changed since the last check.
 pub struct IncrementalProject {
+    // Where every file, directory time and path comes from: the real file system for `open`,
+    // anything else for `open_with_host`.
+    host: Arc<dyn Host>,
     db: Database,
     config: Option<ProjectConfig>,
     entries: Vec<PathBuf>,
@@ -1327,10 +1332,44 @@ pub struct IncrementalProject {
 // is repeated when one of them moved, and in any case every `BACKSTOP`.
 // Cost: a directory that changes without moving its time, or a file selected from outside the
 // project's directory, is seen after the backstop instead of at once.
+// Elapsed time, for the walk's backstop and what a walk cost. `Instant::now` panics on
+// wasm32-unknown-unknown, which has no clock, so there it reads zero: the backstop never fires
+// and a directory whose time the host cannot give is walked again on every question, which is
+// cheap for the file map such a host serves.
+#[cfg(not(target_family = "wasm"))]
+#[derive(Clone, Copy)]
+struct Stopwatch(std::time::Instant);
+
+#[cfg(not(target_family = "wasm"))]
+impl Stopwatch {
+    fn start() -> Self {
+        Self(std::time::Instant::now())
+    }
+
+    fn elapsed(&self) -> std::time::Duration {
+        self.0.elapsed()
+    }
+}
+
+#[cfg(target_family = "wasm")]
+#[derive(Clone, Copy)]
+struct Stopwatch;
+
+#[cfg(target_family = "wasm")]
+impl Stopwatch {
+    fn start() -> Self {
+        Self
+    }
+
+    fn elapsed(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
+}
+
 struct WalkWatch {
     root: Option<PathBuf>,
     dirs: Vec<(PathBuf, Option<std::time::SystemTime>)>,
-    walked: std::time::Instant,
+    walked: Stopwatch,
     // A directory changed so shortly before the scan that a change made right after it could
     // leave the same time. The walk is then due until a scan finds the directories older.
     racy: bool,
@@ -1343,51 +1382,63 @@ impl WalkWatch {
     const BACKSTOP: std::time::Duration = std::time::Duration::from_secs(30);
     const RACY: std::time::Duration = std::time::Duration::from_secs(2);
 
-    fn new(config: Option<&ProjectConfig>) -> Self {
+    fn new(host: &dyn Host, config: Option<&ProjectConfig>) -> Self {
         let root = config.and_then(|config| config.config_file().parent().map(Path::to_path_buf));
-        Self::at(root, std::time::Duration::ZERO)
+        Self::at(host, root, std::time::Duration::ZERO)
     }
 
-    fn at(root: Option<PathBuf>, cost: std::time::Duration) -> Self {
-        let dirs = root.as_deref().map(scan_directories).unwrap_or_default();
-        let now = std::time::SystemTime::now();
-        let racy = dirs.iter().any(|(_, stamp)| {
-            stamp.is_none_or(|stamp| now.duration_since(stamp).is_ok_and(|age| age < Self::RACY))
+    fn at(host: &dyn Host, root: Option<PathBuf>, cost: std::time::Duration) -> Self {
+        let dirs = root
+            .as_deref()
+            .map(|root| scan_directories(host, root))
+            .unwrap_or_default();
+        // With no clock a directory whose time is unknown is racy, so the walk is due.
+        let now = host.now();
+        let racy = dirs.iter().any(|(_, stamp)| match (stamp, now) {
+            (Some(stamp), Some(now)) => {
+                now.duration_since(*stamp).is_ok_and(|age| age < Self::RACY)
+            }
+            _ => true,
         });
         WalkWatch {
             root,
             dirs,
-            walked: std::time::Instant::now(),
+            walked: Stopwatch::start(),
             racy,
             cost,
         }
     }
 
-    fn due(&self) -> bool {
+    fn due(&self, host: &dyn Host) -> bool {
         self.walked.elapsed() >= Self::BACKSTOP.max(self.cost * 20)
             || self.racy
-            || self.dirs.iter().any(|(dir, stamp)| {
-                std::fs::metadata(dir).and_then(|m| m.modified()).ok() != *stamp
-            })
+            || self
+                .dirs
+                .iter()
+                .any(|(dir, stamp)| directory_stamp(host, dir) != *stamp)
     }
 }
 
-fn scan_directories(root: &Path) -> Vec<(PathBuf, Option<std::time::SystemTime>)> {
+// When a directory last changed, or `None` when the host cannot say.
+fn directory_stamp(host: &dyn Host, dir: &Path) -> Option<std::time::SystemTime> {
+    host.stat(dir).ok().and_then(|stat| stat.modified)
+}
+
+fn scan_directories(host: &dyn Host, root: &Path) -> Vec<(PathBuf, Option<std::time::SystemTime>)> {
     let mut found = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {
-        let stamp = std::fs::metadata(&dir).and_then(|m| m.modified()).ok();
-        found.push((dir.clone(), stamp));
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+        found.push((dir.clone(), directory_stamp(host, &dir)));
+        let Ok(entries) = host.list_dir(&dir) else {
             continue;
         };
-        for entry in entries.flatten() {
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            if kind.is_dir() && !matches!(entry.file_name().to_str(), Some("node_modules" | ".git"))
-            {
-                pending.push(entry.path());
+        for (path, is_dir) in entries {
+            let skipped = matches!(
+                path.file_name().and_then(|name| name.to_str()),
+                Some("node_modules" | ".git")
+            );
+            if is_dir && !skipped {
+                pending.push(path);
             }
         }
     }
@@ -1410,28 +1461,54 @@ impl IncrementalProject {
     pub fn open(tsconfig: &Path) -> Result<Self, String> {
         let absolute = std::fs::canonicalize(tsconfig)
             .map_err(|error| format!("could not resolve {}: {error}", tsconfig.display()))?;
-        let config = ProjectConfig::load(&absolute).map_err(|error| error.to_string())?;
-        Self::build(Some(config), Vec::new())
+        Self::open_with_host(Arc::new(FsHost), &absolute)
+    }
+
+    /// `open`, with every file read through `host`. `tsconfig` is a path in that host's file
+    /// system, and is not made absolute or canonical here.
+    pub fn open_with_host(host: Arc<dyn Host>, tsconfig: &Path) -> Result<Self, String> {
+        if !host.is_file(tsconfig) {
+            return Err(format!(
+                "could not resolve {}: no such file",
+                tsconfig.display()
+            ));
+        }
+        let config =
+            ProjectConfig::load_with_host(&*host, tsconfig).map_err(|error| error.to_string())?;
+        Self::build(host, Some(config), Vec::new())
     }
 
     /// Opens a project from entry files alone: no tsconfig, no root.
     pub fn open_entries(entries: Vec<PathBuf>) -> Result<Self, String> {
-        Self::build(None, entries)
+        Self::build(Arc::new(FsHost), None, entries)
     }
 
-    fn build(config: Option<ProjectConfig>, entries: Vec<PathBuf>) -> Result<Self, String> {
+    /// `open_entries`, with every file read through `host`.
+    pub fn open_entries_with_host(
+        host: Arc<dyn Host>,
+        entries: Vec<PathBuf>,
+    ) -> Result<Self, String> {
+        Self::build(host, None, entries)
+    }
+
+    fn build(
+        host: Arc<dyn Host>,
+        config: Option<ProjectConfig>,
+        entries: Vec<PathBuf>,
+    ) -> Result<Self, String> {
         let mut db = Database::new();
         let no_buffers = BTreeMap::new();
-        let walk = WalkWatch::new(config.as_ref());
-        let (graph, entries) = Self::graph_for(config.as_ref(), &entries, &no_buffers)?;
+        let walk = WalkWatch::new(&*host, config.as_ref());
+        let (graph, entries) = Self::graph_for(&host, config.as_ref(), &entries, &no_buffers)?;
         let (bundle, states, headers, unreadable, missing) =
-            Self::bundle_for(&mut db, graph, &no_buffers)?;
+            Self::bundle_for(&host, &mut db, graph, &no_buffers)?;
         let cache_capacity = unit_cache_capacity_for(bundle.sccs.len());
         check_scc::set_lru_capacity(&mut db, cache_capacity);
         let bundle = Arc::new(bundle);
         db.set_current_project(Arc::clone(&bundle) as Arc<dyn std::any::Any + Send + Sync>);
         let project = ProjectInput::new(&db, bundle, 0);
         Ok(Self {
+            host,
             db,
             config,
             entries,
@@ -1459,6 +1536,7 @@ impl IncrementalProject {
     }
 
     fn graph_for(
+        host: &Arc<dyn Host>,
         config: Option<&ProjectConfig>,
         fixed: &[PathBuf],
         buffers: &BTreeMap<PathBuf, Arc<str>>,
@@ -1467,10 +1545,11 @@ impl IncrementalProject {
             Some(config) => (
                 ModuleResolver::with_tsconfig(config.config_file())
                     .with_node_next(config.uses_node_next())
-                    .with_no_lib(config.effective_compiler_options().no_lib),
+                    .with_no_lib(config.effective_compiler_options().no_lib)
+                    .with_host(Arc::clone(host)),
                 Some(config.root().to_path_buf()),
             ),
-            None => (ModuleResolver::new(), None),
+            None => (ModuleResolver::new().with_host(Arc::clone(host)), None),
         };
         let mut entries: Vec<PathBuf> = match config {
             Some(config) => config
@@ -1480,11 +1559,12 @@ impl IncrementalProject {
         };
         entries = entries
             .into_iter()
-            .map(|path| std::fs::canonicalize(&path).unwrap_or(path))
+            .map(|path| host.real_path(&path))
             .collect();
         let overlay = |path: &Path| buffers.get(path).cloned();
         let mut graph = ModuleGraph::build_with_overlay(&entries, &resolver, &overlay)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())?
+            .with_host(Arc::clone(host));
         if let (Some(config), Some(root)) = (config, root) {
             graph = graph
                 .with_root(root)
@@ -1496,6 +1576,7 @@ impl IncrementalProject {
 
     #[allow(clippy::type_complexity)]
     fn bundle_for(
+        host: &Arc<dyn Host>,
         db: &mut Database,
         graph: ModuleGraph,
         buffers: &BTreeMap<PathBuf, Arc<str>>,
@@ -1534,7 +1615,7 @@ impl IncrementalProject {
             };
             let (text, valid, state) = match reusable {
                 Some((text, state, hash)) => (text, true, Some((state, hash))),
-                None => read_source(&path, buffers),
+                None => read_source(&**host, &path, buffers),
             };
             let kind = if graph.is_dependency_declaration(id) {
                 SourceKind::Dependency
@@ -1584,11 +1665,11 @@ impl IncrementalProject {
                 || self
                     .states
                     .get(path)
-                    .is_some_and(|state| state.is_unchanged(path));
+                    .is_some_and(|state| state.is_unchanged_in(&*self.host, path));
             if unchanged && !self.dirty.contains(path) {
                 continue;
             }
-            let (text, valid, state) = read_source(path, &self.buffers);
+            let (text, valid, state) = read_source(&*self.host, path, &self.buffers);
             let Some((new_state, hash)) = state else {
                 // Gone or unreadable. That is a change the first time; a file the graph was
                 // built with already unreadable is still the same input.
@@ -1641,17 +1722,23 @@ impl IncrementalProject {
         let Some(config) = &self.config else {
             return false;
         };
-        if !self.walk.lock().unwrap_or_else(|e| e.into_inner()).due() {
+        if !self
+            .walk
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .due(&*self.host)
+        {
             return false;
         }
-        let started = std::time::Instant::now();
+        let started = Stopwatch::start();
         let resolver = ModuleResolver::with_tsconfig(config.config_file())
             .with_node_next(config.uses_node_next())
-            .with_no_lib(config.effective_compiler_options().no_lib);
+            .with_no_lib(config.effective_compiler_options().no_lib)
+            .with_host(Arc::clone(&self.host));
         let mut now: Vec<PathBuf> = config
             .project_entries(&resolver)
             .into_iter()
-            .map(|path| std::fs::canonicalize(&path).unwrap_or(path))
+            .map(|path| self.host.real_path(&path))
             .collect();
         now.sort();
         let mut before = self.entries.clone();
@@ -1659,7 +1746,7 @@ impl IncrementalProject {
         let changed = now != before;
         if !changed {
             let mut walk = self.walk.lock().unwrap_or_else(|e| e.into_inner());
-            *walk = WalkWatch::at(walk.root.clone(), started.elapsed());
+            *walk = WalkWatch::at(&*self.host, walk.root.clone(), started.elapsed());
         }
         changed
     }
@@ -1680,12 +1767,12 @@ impl IncrementalProject {
                 return false;
             }
             if self.missing.contains(path) {
-                return path.exists();
+                return self.host.is_file(path) || self.host.is_dir(path);
             }
             !self
                 .states
                 .get(path)
-                .is_some_and(|state| state.is_unchanged(path))
+                .is_some_and(|state| state.is_unchanged_in(&*self.host, path))
         })
     }
 
@@ -1693,14 +1780,20 @@ impl IncrementalProject {
     /// appear or disappear, or a config change `refresh` cannot see.
     pub fn rebuild(&mut self) -> Result<(), String> {
         if let Some(config) = &self.config {
-            let reloaded = ProjectConfig::load(config.config_file()).map_err(|e| e.to_string())?;
+            let reloaded = ProjectConfig::load_with_host(&*self.host, config.config_file())
+                .map_err(|e| e.to_string())?;
             self.config = Some(reloaded);
         }
-        let (graph, entries) = Self::graph_for(self.config.as_ref(), &self.entries, &self.buffers)?;
+        let (graph, entries) = Self::graph_for(
+            &self.host,
+            self.config.as_ref(),
+            &self.entries,
+            &self.buffers,
+        )?;
         self.entries = entries;
-        self.walk = Mutex::new(WalkWatch::new(self.config.as_ref()));
+        self.walk = Mutex::new(WalkWatch::new(&*self.host, self.config.as_ref()));
         let (bundle, states, headers, unreadable, missing) =
-            Self::bundle_for(&mut self.db, graph, &self.buffers)?;
+            Self::bundle_for(&self.host, &mut self.db, graph, &self.buffers)?;
         self.dirty.clear();
         self.states = states;
         self.headers = headers;
@@ -1855,14 +1948,14 @@ impl IncrementalProject {
     /// reads the buffer too. A file that exists only as a buffer is not found by an import,
     /// because resolution looks at the disk.
     pub fn set_buffer(&mut self, path: &Path, text: &str) {
-        let path = canonical(path);
+        let path = canonical(&*self.host, path);
         self.buffers.insert(path.clone(), Arc::from(text));
         self.dirty.insert(path);
     }
 
     /// Drops the buffer for `path`; the file on disk is the source again.
     pub fn close_buffer(&mut self, path: &Path) {
-        let path = canonical(path);
+        let path = canonical(&*self.host, path);
         if self.buffers.remove(&path).is_some() {
             self.dirty.insert(path);
         }
@@ -1915,7 +2008,9 @@ impl IncrementalProject {
             .db
             .current_project()
             .and_then(|data| data.downcast::<Bundle>().ok())?;
-        let index = *bundle.file_by_key.get(&path_key(Some(&canonical(path))))?;
+        let index = *bundle
+            .file_by_key
+            .get(&path_key(Some(&canonical(&*self.host, path))))?;
         let id = FileId::new(index);
         let unit = *bundle.file_scc.get(index as usize)?;
         let generation = bundle.generation.load(Ordering::SeqCst);
@@ -2000,47 +2095,51 @@ impl Bundle {
 const CANCELLED_CHECK: &str = "the check was cancelled";
 
 /// The path as the graph spells it: canonical when the file or its folder exists.
-fn canonical(path: &Path) -> PathBuf {
-    if let Ok(path) = std::fs::canonicalize(path) {
-        return path;
+fn canonical(host: &dyn Host, path: &Path) -> PathBuf {
+    // A path that exists, or that the host resolved to something else, is answered whole. One
+    // that does not exist yet (a new buffer) takes its parent's real path and keeps its name.
+    let whole = host.real_path(path);
+    if whole != path || host.is_file(path) || host.is_dir(path) {
+        return whole;
     }
-    match (path.parent().map(std::fs::canonicalize), path.file_name()) {
-        (Some(Ok(parent)), Some(name)) => parent.join(name),
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => host.real_path(parent).join(name),
         _ => path.to_path_buf(),
     }
 }
 
 /// A file's text from its buffer when it has one, else from disk.
 fn read_source(
+    host: &dyn Host,
     path: &Path,
     buffers: &BTreeMap<PathBuf, Arc<str>>,
 ) -> (Arc<str>, bool, Option<(FileState, u64)>) {
     match buffers.get(path) {
         Some(text) => {
             let hash = crate::content_hash(text.as_bytes());
-            let fingerprint = crate::FileFingerprint::of(path)
+            let fingerprint = crate::FileFingerprint::of_in(host, path)
                 .unwrap_or_else(|_| crate::FileFingerprint::absent());
             (
                 Arc::clone(text),
                 true,
-                Some((FileState::new(fingerprint, hash), hash)),
+                Some((FileState::new_in(host, fingerprint, hash), hash)),
             )
         }
-        None => read_file(path),
+        None => read_file(host, path),
     }
 }
 
-fn read_file(path: &Path) -> (Arc<str>, bool, Option<(FileState, u64)>) {
-    match std::fs::read(path) {
+fn read_file(host: &dyn Host, path: &Path) -> (Arc<str>, bool, Option<(FileState, u64)>) {
+    match host.read(path) {
         Ok(bytes) => {
             let hash = crate::content_hash(&bytes);
-            let fingerprint = crate::FileFingerprint::of(path).ok();
+            let fingerprint = crate::FileFingerprint::of_in(host, path).ok();
             let valid = std::str::from_utf8(&bytes).is_ok();
             let text: Arc<str> = Arc::from(String::from_utf8_lossy(&bytes).as_ref());
             (
                 text,
                 valid,
-                fingerprint.map(|fp| (FileState::new(fp, hash), hash)),
+                fingerprint.map(|fp| (FileState::new_in(host, fp, hash), hash)),
             )
         }
         Err(_) => (Arc::from(""), false, None),
@@ -2076,8 +2175,14 @@ mod source_reuse_tests {
         std::fs::remove_file(&path).unwrap();
 
         let mut db = Database::new();
-        let (bundle, states, _, unreadable, missing) =
-            IncrementalProject::bundle_for(&mut db, graph, &BTreeMap::new()).unwrap();
+        let (bundle, states, _, unreadable, missing) = IncrementalProject::bundle_for(
+            &(std::sync::Arc::new(tsox_project::host::FsHost)
+                as std::sync::Arc<dyn tsox_base::host::Host>),
+            &mut db,
+            graph,
+            &BTreeMap::new(),
+        )
+        .unwrap();
 
         assert_eq!(bundle.graph.source(FileId::new(0)), Some(source));
         assert!(states.contains_key(&path));

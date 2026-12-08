@@ -1,10 +1,99 @@
 use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use oxc_resolver::{
-    ResolveOptions, Resolver, TsconfigDiscovery, TsconfigOptions, TsconfigReferences,
+    FileMetadata, FileSystem, FileSystemOs, ResolveError as OxcResolveError, ResolveOptions,
+    ResolverGeneric, TsconfigDiscovery, TsconfigOptions, TsconfigReferences,
 };
+use tsox_base::host::Host;
+
+// The file system a resolver reads. `Os` is the native default, unchanged. `Host` routes every
+// read through `tsox_base::host::Host`, so a browser or a test resolves from memory. The two
+// differ in one place: `Os` reports symbolic links, `Host` has none (a host that has links
+// answers the native way through `Os`, which is what `FsHost` uses).
+pub enum ResolverFs {
+    Os(FileSystemOs),
+    Host(Arc<dyn Host>),
+}
+
+// What a host can tell about a path: a file, a directory, or nothing.
+fn host_metadata(host: &dyn Host, path: &Path) -> io::Result<FileMetadata> {
+    if host.is_file(path) {
+        Ok(FileMetadata::new(true, false, false))
+    } else if host.is_dir(path) {
+        Ok(FileMetadata::new(false, true, false))
+    } else {
+        Err(io::Error::from(io::ErrorKind::NotFound))
+    }
+}
+
+impl FileSystem for ResolverFs {
+    fn new() -> Self {
+        ResolverFs::Os(FileSystemOs::new())
+    }
+
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        match self {
+            ResolverFs::Os(fs) => fs.read(path),
+            ResolverFs::Host(host) => host.read_to_string(path).map(String::into_bytes),
+        }
+    }
+
+    fn read_to_string(&self, path: &Path) -> io::Result<String> {
+        match self {
+            ResolverFs::Os(fs) => fs.read_to_string(path),
+            ResolverFs::Host(host) => host.read_to_string(path),
+        }
+    }
+
+    fn metadata(&self, path: &Path) -> io::Result<FileMetadata> {
+        match self {
+            ResolverFs::Os(fs) => fs.metadata(path),
+            ResolverFs::Host(host) => host_metadata(&**host, path),
+        }
+    }
+
+    fn symlink_metadata(&self, path: &Path) -> io::Result<FileMetadata> {
+        match self {
+            ResolverFs::Os(fs) => fs.symlink_metadata(path),
+            ResolverFs::Host(host) => host_metadata(&**host, path),
+        }
+    }
+
+    fn read_link(&self, path: &Path) -> Result<PathBuf, OxcResolveError> {
+        match self {
+            ResolverFs::Os(fs) => fs.read_link(path),
+            ResolverFs::Host(_) => Err(OxcResolveError::from(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("{}: a host has no symbolic links", path.display()),
+            ))),
+        }
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        match self {
+            ResolverFs::Os(fs) => fs.canonicalize(path),
+            ResolverFs::Host(host) => Ok(host.real_path(path)),
+        }
+    }
+}
+
+type Resolver = ResolverGeneric<ResolverFs>;
+
+// One oxc resolver over `fs`, with the options for `mode` and, when a tsconfig is given, the
+// `paths`/`baseUrl`/`extends` it sets.
+fn build_resolver(mode: ResolveMode, tsconfig: Option<&Path>, fs: ResolverFs) -> Resolver {
+    let mut options = options(mode);
+    if let Some(config_file) = tsconfig {
+        options.tsconfig = Some(TsconfigDiscovery::Manual(TsconfigOptions {
+            config_file: config_file.to_path_buf(),
+            references: TsconfigReferences::Auto,
+        }));
+    }
+    Resolver::new_with_file_system(fs, options)
+}
 
 use super::error::ModuleError;
 
@@ -15,6 +104,9 @@ use super::error::ModuleError;
 // built per project and shared by reference, including across the threads that
 // check_project uses.
 pub struct ModuleResolver {
+    // The tsconfig the resolvers were built with, kept so `with_host` can rebuild them over a
+    // different file system with the same configuration.
+    tsconfig: Option<PathBuf>,
     resolver: Resolver,
     // The same options with the `require` condition where `resolver` has `import`, for a
     // request that is a `require` call. See `ResolveMode`.
@@ -45,8 +137,9 @@ pub enum ResolveMode {
 impl ModuleResolver {
     pub fn new() -> Self {
         Self {
-            resolver: Resolver::new(options(ResolveMode::Import)),
-            require_resolver: Resolver::new(options(ResolveMode::Require)),
+            tsconfig: None,
+            resolver: build_resolver(ResolveMode::Import, None, ResolverFs::new()),
+            require_resolver: build_resolver(ResolveMode::Require, None, ResolverFs::new()),
             reads_tsconfig: false,
             node_next: false,
             no_lib: false,
@@ -61,17 +154,14 @@ impl ModuleResolver {
     /// configuration does not map is resolved exactly as `new` would resolve it.
     pub fn with_tsconfig(config_file: impl Into<PathBuf>) -> Self {
         let config_file = config_file.into();
-        let with_config = |mode| {
-            let mut options = options(mode);
-            options.tsconfig = Some(TsconfigDiscovery::Manual(TsconfigOptions {
-                config_file: config_file.clone(),
-                references: TsconfigReferences::Auto,
-            }));
-            Resolver::new(options)
-        };
         Self {
-            resolver: with_config(ResolveMode::Import),
-            require_resolver: with_config(ResolveMode::Require),
+            tsconfig: Some(config_file.clone()),
+            resolver: build_resolver(ResolveMode::Import, Some(&config_file), ResolverFs::new()),
+            require_resolver: build_resolver(
+                ResolveMode::Require,
+                Some(&config_file),
+                ResolverFs::new(),
+            ),
             reads_tsconfig: true,
             node_next: false,
             no_lib: false,
@@ -92,8 +182,21 @@ impl ModuleResolver {
         &*self.host
     }
 
-    /// Reads `package.json` files through `host` instead of the disk.
+    /// Reads the project through `host` instead of the disk: the resolver's directory and file
+    /// lookups, and the `package.json` reads for module format. Rebuilds the resolvers, so
+    /// call it before resolving anything.
     pub fn with_host(mut self, host: Arc<dyn tsox_base::host::Host>) -> Self {
+        let tsconfig = self.tsconfig.clone();
+        self.resolver = build_resolver(
+            ResolveMode::Import,
+            tsconfig.as_deref(),
+            ResolverFs::Host(host.clone()),
+        );
+        self.require_resolver = build_resolver(
+            ResolveMode::Require,
+            tsconfig.as_deref(),
+            ResolverFs::Host(host.clone()),
+        );
         self.host = host;
         self
     }
@@ -309,5 +412,43 @@ mod host_tests {
         assert!(resolver.nearest_package_is_module(Path::new("/p/src/a.ts")));
         assert!(!resolver.nearest_package_is_module(Path::new("/q/a.ts")));
         assert!(!resolver.nearest_package_is_module(Path::new("/none/a.ts")));
+    }
+}
+
+#[cfg(test)]
+mod in_memory_resolution_tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use tsox_base::host::MemoryHost;
+
+    use super::ModuleResolver;
+
+    // A relative import and a package import, resolved with no disk at all: every file and
+    // directory lookup goes through the host.
+    #[test]
+    fn relative_and_package_imports_resolve_through_a_host() {
+        let host = Arc::new(MemoryHost::default());
+        host.set("/p/src/a.ts", "import './b';");
+        host.set("/p/src/b.ts", "export const b = 1;");
+        host.set(
+            "/p/node_modules/pkg/package.json",
+            r#"{ "name": "pkg", "main": "index.js" }"#,
+        );
+        host.set("/p/node_modules/pkg/index.js", "module.exports = {};");
+
+        let resolver = ModuleResolver::new().with_host(host);
+        assert_eq!(
+            resolver
+                .resolve_from_file(Path::new("/p/src/a.ts"), "./b")
+                .unwrap(),
+            PathBuf::from("/p/src/b.ts")
+        );
+        assert_eq!(
+            resolver
+                .resolve_from_file(Path::new("/p/src/a.ts"), "pkg")
+                .unwrap(),
+            PathBuf::from("/p/node_modules/pkg/index.js")
+        );
     }
 }

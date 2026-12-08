@@ -70,15 +70,18 @@ pub(super) fn key(
     file_name: &str,
     source: &str,
     module: Option<u128>,
-    options: &dyn std::fmt::Debug,
 ) -> u128 {
     let mut hasher = Xxh3::new();
     hasher.update(&cache.fingerprint().to_le_bytes());
     hasher.update(&SNAPSHOT_FORMAT.to_le_bytes());
     hasher.update(&[ENC_VERSION]);
+    // Revision of what an exported object carries: 1 = index signatures travel with it. The
+    // checking options are not in the key: each stored variant names the ones it read.
+    hasher.update(b"object-shape-rev-1;options-per-variant");
     hasher.update(TYPESCRIPT_LIB_VERSION.as_bytes());
     hasher.update(&module.unwrap_or(0).to_le_bytes());
-    hasher.update(format!("{options:?}").as_bytes());
+    // Settings that are not options but change the answer (the flow engine's mode).
+    hasher.update(&tsox_checker::bridge::flow_shadow::settings_fingerprint().to_le_bytes());
     hasher.update(&(file_name.len() as u64).to_le_bytes());
     hasher.update(file_name.as_bytes());
     hasher.update(&(source.len() as u64).to_le_bytes());
@@ -91,6 +94,19 @@ pub(super) fn key(
 pub struct DiskLibraryUnitCache {
     dir: PathBuf,
     fingerprint: u128,
+    /// A read-only directory of entries made by this same program (see `with_prebuilt`).
+    prebuilt: Option<PathBuf>,
+}
+
+/// The file in a prebuilt directory that says which program made it.
+const IDENTITY_FILE: &str = "identity";
+
+/// What names a program for a prebuilt cache: its size and a hash of every byte. A rebuilt
+/// program with the same bytes is the same program; any other is not, however its file looks.
+fn executable_content_identity() -> Option<(u64, u128)> {
+    let path = std::env::current_exe().ok()?;
+    let bytes = fs::read(path).ok()?;
+    Some((bytes.len() as u64, xxhash_rust::xxh3::xxh3_128(&bytes)))
 }
 
 impl DiskLibraryUnitCache {
@@ -102,7 +118,58 @@ impl DiskLibraryUnitCache {
         Ok(Self {
             dir,
             fingerprint: executable_fingerprint(),
+            prebuilt: None,
         })
+    }
+
+    /// Entries are keyed by the program's content, not its file's time and path, so that a
+    /// directory made by one build can be read by the same bytes installed elsewhere. Used to
+    /// make a prebuilt directory (`tsox cache-build`).
+    pub fn for_prebuilt_build(dir: impl Into<PathBuf>) -> std::io::Result<Self> {
+        let dir = dir.into();
+        fs::create_dir_all(&dir)?;
+        let (_, hash) = executable_content_identity()
+            .ok_or_else(|| std::io::Error::other("cannot read the running program"))?;
+        Ok(Self {
+            dir,
+            fingerprint: hash,
+            prebuilt: None,
+        })
+    }
+
+    /// Records in the directory which program made it, once its entries are written.
+    pub fn write_identity(&self) -> std::io::Result<()> {
+        let (len, hash) = executable_content_identity()
+            .ok_or_else(|| std::io::Error::other("cannot read the running program"))?;
+        fs::write(self.dir.join(IDENTITY_FILE), format!("{len} {hash:032x}\n"))
+    }
+
+    /// Also reads entries from `prebuilt`, which was made by `for_prebuilt_build` and is never
+    /// written to here. It is used only if its identity file names this very program (same size
+    /// and same content hash); otherwise nothing changes. When it is used, the fingerprint is
+    /// the content hash, which is what its entries were keyed with.
+    pub fn with_prebuilt(mut self, prebuilt: &Path) -> Self {
+        let Ok(text) = fs::read_to_string(prebuilt.join(IDENTITY_FILE)) else {
+            return self;
+        };
+        let mut parts = text.split_whitespace();
+        let (Some(len), Some(hash)) = (
+            parts.next().and_then(|p| p.parse::<u64>().ok()),
+            parts.next().and_then(|p| u128::from_str_radix(p, 16).ok()),
+        ) else {
+            return self;
+        };
+        // The size is checked first: a different program usually differs in size, and hashing
+        // the program costs a read of all of it.
+        let same_size = std::env::current_exe()
+            .ok()
+            .and_then(|p| fs::metadata(p).ok())
+            .is_some_and(|meta| meta.len() == len);
+        if same_size && executable_content_identity() == Some((len, hash)) {
+            self.fingerprint = hash;
+            self.prebuilt = Some(prebuilt.to_path_buf());
+        }
+        self
     }
 
     fn path(&self, key: u128) -> PathBuf {
@@ -112,7 +179,10 @@ impl DiskLibraryUnitCache {
 
 impl LibraryUnitCache for DiskLibraryUnitCache {
     fn load(&self, key: u128) -> Option<Vec<u8>> {
-        fs::read(self.path(key)).ok()
+        fs::read(self.path(key)).ok().or_else(|| {
+            let prebuilt = self.prebuilt.as_ref()?;
+            fs::read(prebuilt.join(format!("{key:032x}.unit"))).ok()
+        })
     }
 
     fn store(&self, key: u128, bytes: &[u8]) {
@@ -264,6 +334,55 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_prebuilt_directory_is_used_only_if_it_names_this_program() {
+        let own = scratch("own");
+        let prebuilt = scratch("prebuilt");
+
+        // Made by this program: its entries are read, and the fingerprint is the content's.
+        let maker = DiskLibraryUnitCache::for_prebuilt_build(&prebuilt).unwrap();
+        maker.store(7, b"checked");
+        maker.write_identity().unwrap();
+        let used = DiskLibraryUnitCache::new(&own)
+            .unwrap()
+            .with_prebuilt(&prebuilt);
+        assert_eq!(used.fingerprint(), maker.fingerprint());
+        assert_eq!(used.load(7).as_deref(), Some(&b"checked"[..]));
+        // It is read only: a store lands in the user's directory, not the prebuilt one.
+        used.store(8, b"own");
+        assert!(
+            prebuilt
+                .join(format!("{:032x}.unit", 8u128))
+                .metadata()
+                .is_err()
+        );
+
+        // Made by another program: ignored, and the fingerprint is unchanged.
+        let (len, hash) = executable_content_identity().unwrap();
+        fs::write(
+            prebuilt.join(IDENTITY_FILE),
+            format!("{len} {:032x}", hash ^ 1),
+        )
+        .unwrap();
+        let plain = DiskLibraryUnitCache::new(&own).unwrap();
+        let before = plain.fingerprint();
+        let refused = DiskLibraryUnitCache::new(&own)
+            .unwrap()
+            .with_prebuilt(&prebuilt);
+        assert_eq!(refused.fingerprint(), before);
+        assert!(refused.load(7).is_none());
+
+        // A missing or damaged identity is the same as none.
+        fs::write(prebuilt.join(IDENTITY_FILE), "garbage").unwrap();
+        assert!(
+            DiskLibraryUnitCache::new(&own)
+                .unwrap()
+                .with_prebuilt(&prebuilt)
+                .load(7)
+                .is_none()
+        );
     }
 
     // A file of `size` bytes last written `age` before `now`.

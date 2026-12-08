@@ -558,6 +558,20 @@ impl Globals {
             }
             pending.extend(graph.dependencies(id).iter().copied());
         }
+        if std::env::var_os("TSOX_DUMP_GLOBALS").is_some() {
+            let mut names: Vec<&String> = globals
+                .global_names
+                .keys()
+                .chain(globals.unmodelled_globals.iter())
+                .collect();
+            names.sort();
+            names.dedup();
+            for name in names {
+                let parts = globals.global_names.get(name).map_or(0, |k| k.len());
+                let dropped = globals.unmodelled_globals.contains(name);
+                eprintln!("GLOBAL {name} parts={parts} dropped={dropped}");
+            }
+        }
         globals
     }
 }
@@ -2747,8 +2761,14 @@ fn dependency_cache_key(
         return None;
     }
     let module = project.graph.module_key(id).map(|module| module.as_u128());
-    let key =
-        super::library_cache::key(cache, name, source, module, &project.graph.check_options());
+    // A package file is named by its package key and its path inside `node_modules`, so two
+    // projects that hold the same package at different places share one entry.
+    let normalized = name.replace('\\', "/");
+    let stable_name = match (module, normalized.rsplit_once("node_modules/")) {
+        (Some(_), Some((_, inside))) => inside,
+        _ => normalized.as_str(),
+    };
+    let key = super::library_cache::key(cache, stable_name, source, module);
     Some((cache, key))
 }
 
@@ -2809,6 +2829,7 @@ fn check_file(project: &Project<'_>, worker: &mut Worker, id: FileId) -> Checked
                             prefixed: std::sync::Mutex::new(Vec::new()),
                         },
                         Some(&project.fingerprints),
+                        &graph.check_options(),
                     )
                 });
                 #[cfg(not(feature = "snapshot"))]
@@ -2873,6 +2894,8 @@ fn check_file(project: &Project<'_>, worker: &mut Worker, id: FileId) -> Checked
                         .take()
                         .unwrap_or_else(tsox_checker::unit_snapshot::CacheEntry::new);
                     entry.push(tsox_checker::unit_snapshot::Variant {
+                        options_read: output.options_read.bits(),
+                        option_values: output.options_read.values(&graph.check_options()),
                         probes: recorder.into_records(),
                         snapshot: tsox_checker::unit_snapshot::UnitSnapshot::capture(output),
                     });

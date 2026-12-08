@@ -1,4 +1,7 @@
+mod cache_build;
 mod cache_dir;
+#[cfg(feature = "insight")]
+mod insight;
 mod report;
 
 use std::env;
@@ -90,11 +93,34 @@ impl Tally {
 }
 
 fn main() -> ExitCode {
+    let code = main_inner();
+    // The library prints nothing; the comparison totals (`TSOX_FLOW_SHADOW`) are ours to show.
+    if let Some(summary) = tsox::take_flow_shadow_summary() {
+        eprintln!("{summary}");
+    }
+    code
+}
+
+fn main_inner() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
 
     if args.iter().any(|arg| arg == "--version" || arg == "-V") {
         println!("tsox {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
+    }
+
+    if args.first().is_some_and(|arg| arg == "cache-build") {
+        return cache_build::run(&args[1..]);
+    }
+
+    if args.first().is_some_and(|arg| arg == "insight") {
+        #[cfg(feature = "insight")]
+        return insight::run(&args[1..]);
+        #[cfg(not(feature = "insight"))]
+        {
+            eprintln!("error: this build has no `insight` command (build with --features insight)");
+            return ExitCode::from(2);
+        }
     }
 
     if args.is_empty() || args.iter().any(|arg| arg == "--help" || arg == "-h") {
@@ -617,8 +643,18 @@ fn report_project(
 
 #[cfg(feature = "snapshot")]
 fn install_lib_cache(dir: &std::path::Path) -> Result<(), String> {
-    let cache = tsox::DiskLibraryUnitCache::new(dir)
+    // Making a prebuilt directory: entries are keyed by the program's content.
+    if env::var_os(cache_build::CONTENT_KEYED).is_some() {
+        let cache = tsox::DiskLibraryUnitCache::for_prebuilt_build(dir)
+            .map_err(|error| format!("cannot use the library cache {}: {error}", dir.display()))?;
+        tsox::install_library_unit_cache(Box::new(cache));
+        return Ok(());
+    }
+    let mut cache = tsox::DiskLibraryUnitCache::new(dir)
         .map_err(|error| format!("cannot use the library cache {}: {error}", dir.display()))?;
+    if let Some(prebuilt) = cache_dir::prebuilt_dir(&|name| env::var_os(name)) {
+        cache = cache.with_prebuilt(&prebuilt);
+    }
     tsox::install_library_unit_cache(Box::new(cache));
     Ok(())
 }
