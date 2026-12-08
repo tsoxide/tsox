@@ -4,3 +4,10 @@ TSOX_LIB_CACHE_DIR = "off"
 
 [alias]
 xtask = "run --quiet -p tsox-xtask --bin xtask --"
+
+# The wasm module's shadow stack. wasm-ld's default is 1 MiB, which a deep file overflows as a
+# trap that leaves the instance unusable. `tsox_base::stack_guard::WASM_STACK_BYTES` is the same
+# number and is what the recursion guard is armed against; change them together. An
+# environment `RUSTFLAGS` replaces this entry, so a build that sets it must repeat the argument.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "link-arg=-zstack-size=1048576"]

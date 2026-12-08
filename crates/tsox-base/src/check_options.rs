@@ -88,6 +88,14 @@ impl CheckOptions {
     /// deliberately compare against `tsc` with the project's additional strict flags.
     pub const fn comparison_harness_defaults() -> Self {
         Self {
+            // The null and initialization checks this profile has always run. They were not
+            // options until they were read, so the profile did not say so; it does now.
+            no_implicit_any: true,
+            strict_null_checks: true,
+            strict_property_initialization: true,
+            strict_function_types: true,
+            strict_bind_call_apply: true,
+            strict_builtin_iterator_return: true,
             no_unchecked_indexed_access: true,
             no_property_access_from_index_signature: true,
             allow_unreachable_code: false,
@@ -236,6 +244,18 @@ impl OptionReads {
         OptionField::ALL
             .into_iter()
             .filter(move |f| self.contains(*f))
+    }
+    /// The set with these bits, for one read back from storage. Bits past the last field are
+    /// dropped.
+    pub const fn from_bits(bits: u32) -> Self {
+        OptionReads(bits & ((1 << OptionField::ALL.len()) - 1))
+    }
+    /// The values `options` has for the fields in this set, one bit each, in field order: what a
+    /// stored result that read these fields has to see again to be used.
+    pub fn values(self, options: &CheckOptions) -> u32 {
+        self.fields().fold(0, |bits, field| {
+            bits | (u32::from(options.get(field)) << field as u32)
+        })
     }
     /// True when `a` and `b` agree on every option this set contains.
     pub fn agree(self, a: &CheckOptions, b: &CheckOptions) -> bool {
