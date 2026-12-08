@@ -108,3 +108,15 @@ fn it_finds_the_overlay_missing_a_fallthrough() {
     );
     assert!(disagreed > 0);
 }
+
+// `a ?? b` reaches `b` only when `a` is nullish, and the whole is `a` when it is not; `a ??= b`
+// leaves `a` as it was when it is not nullish. The walk answers both itself.
+#[test]
+fn the_walk_and_the_overlay_agree_on_nullish_coalescing() {
+    let (agreed, disagreed) = run(
+        "function f(a: string | undefined | null, b: number | undefined) { const r = a ?? (b ?? 1); return [r, a]; }",
+        true,
+    );
+    assert_eq!(disagreed, 0);
+    assert!(agreed > 0);
+}

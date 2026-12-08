@@ -277,7 +277,19 @@ fn infer_expression_type_inner(
         }
 
         Expression::UpdateExpression(update) => {
-            assignment::infer_update_expression_type(update, scoping, ctx)
+            let reported = ctx.diagnostics.len();
+            let result = assignment::infer_update_expression_type(update, scoping, ctx);
+            // `x++` writes the number it computes, which the flow walk narrows `x` to.
+            // An update that is itself an error leaves what was known alone.
+            if ctx.diagnostics.len() == reported
+                && let oxc_ast::ast::SimpleAssignmentTarget::AssignmentTargetIdentifier(ident) =
+                    &update.argument
+                && let Some(symbol_id) = super::narrow::resolve_symbol_id(ident, scoping)
+                && let Some(declared) = ctx.symbols.get(symbol_id)
+            {
+                ctx.shadow_note_assignment(update.node_id.get().index() as u32, declared, result);
+            }
+            result
         }
 
         Expression::UnaryExpression(unary)

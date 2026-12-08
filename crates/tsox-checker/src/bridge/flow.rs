@@ -33,7 +33,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use oxc_ast::{
     AstKind,
-    ast::{AssignmentTarget, Expression, LogicalOperator, Program},
+    ast::{AssignmentTarget, ClassType, Expression, FunctionType, LogicalOperator, Program},
 };
 use oxc_cfg::{
     BlockNodeId, ControlFlowGraph, EdgeType, ErrorEdgeKind, InstructionKind,
@@ -82,6 +82,35 @@ pub struct BodyFlow {
     /// Every read of a name in this body, with the flow node it is read at. Reads inside
     /// a nested function belong to that function's body, not this one.
     pub references: Vec<ReferenceFlow>,
+    /// The arrow functions and function expressions made in this body (not the ones made inside
+    /// them), with where in this body each is made.
+    pub closures: Vec<Closure>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Closure {
+    /// The closure's own node, as an index into the file's AST.
+    pub node: u32,
+    /// The flow node of the enclosing body that is current where the closure is made.
+    pub flow: FlowId,
+    /// Where the closure starts in the source.
+    pub start: u32,
+}
+
+// `start` is a byte offset, so it is left out of the graph's identity: a comment added above
+// must not change the graph (see `a_comment_above_does_not_change_the_graph`). The walk reads it
+// from the graph it was handed and never compares it across builds.
+impl PartialEq for Closure {
+    fn eq(&self, other: &Self) -> bool {
+        self.node == other.node && self.flow == other.flow
+    }
+}
+impl Eq for Closure {}
+impl std::hash::Hash for Closure {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.node.hash(state);
+        self.flow.hash(state);
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -166,6 +195,9 @@ pub enum AssignTarget {
         name: String,
         path: Vec<String>,
     },
+    /// A call used as a statement (`assertFoo(x);`, `fail();`): it narrows what it is given, or
+    /// ends the flow, depending on what the callee is. `Assignment::at` is the call.
+    Call,
 }
 
 impl FileFlow {
@@ -545,6 +577,20 @@ impl<'s, 'a> Builder<'s, 'a> {
                     };
                     jobs.push((l.left.node_id(), l.right.node_id(), to_right, to_other));
                 }
+                // `a ??= b` reaches `b` only when `a` is nullish, and leaves `a` as it is otherwise.
+                AstKind::AssignmentExpression(a)
+                    if a.operator == oxc_ast::ast::AssignmentOperator::LogicalNullish =>
+                {
+                    if let oxc_ast::ast::AssignmentTarget::AssignmentTargetIdentifier(id) = &a.left
+                    {
+                        jobs.push((
+                            id.node_id.get(),
+                            a.right.node_id(),
+                            Assume::Nullish,
+                            Assume::NotNullish,
+                        ));
+                    }
+                }
                 _ => {}
             }
         }
@@ -814,7 +860,14 @@ impl<'s, 'a> Builder<'s, 'a> {
                     }
                     for flows in event_nodes.values() {
                         for (pos, flow) in flows {
-                            if *pos >= info.span.start && *pos <= info.span.end {
+                            let is_call = matches!(
+                                nodes[*flow as usize].kind,
+                                FlowKind::Assign(Assignment {
+                                    target: AssignTarget::Call,
+                                    ..
+                                })
+                            );
+                            if !is_call && *pos >= info.span.start && *pos <= info.span.end {
                                 incoming.push((*flow, EdgeKind::Exception));
                             }
                         }
@@ -841,12 +894,58 @@ impl<'s, 'a> Builder<'s, 'a> {
             .map(|b| exit_of[b]);
 
         let references = self.collect_references(root, &within, &entry_of, &event_nodes);
+        let mut closures = Vec::new();
+        for node in self.sem.nodes().iter() {
+            let is_closure = match node.kind() {
+                AstKind::ArrowFunctionExpression(_) => true,
+                AstKind::Function(f) => {
+                    f.body.is_some() && f.r#type == FunctionType::FunctionExpression
+                }
+                _ => false,
+            };
+            if !is_closure || node.id() == root {
+                continue;
+            }
+            let parent = self.sem.nodes().parent_id(node.id());
+            // tsc's closure rule covers function expressions, arrow functions, and the methods and
+            // accessors of an object literal or a class expression; not those of a class
+            // declaration.
+            let is_method = match self.sem.nodes().kind(parent) {
+                AstKind::MethodDefinition(_) => {
+                    let class = self
+                        .sem
+                        .nodes()
+                        .parent_id(self.sem.nodes().parent_id(parent));
+                    !matches!(
+                        self.sem.nodes().kind(class),
+                        AstKind::Class(c) if c.r#type == ClassType::ClassExpression
+                    )
+                }
+                _ => false,
+            };
+            let block = self.block_of(parent);
+            if is_method || !within.contains(&block) {
+                continue;
+            }
+            let start = node.kind().span().start;
+            let flow = event_nodes
+                .get(&block)
+                .and_then(|list| list.iter().rev().find(|(pos, _)| *pos <= start))
+                .map(|(_, flow)| *flow)
+                .unwrap_or(entry_of[&block]);
+            closures.push(Closure {
+                node: node.id().index() as u32,
+                flow,
+                start,
+            });
+        }
         BodyFlow {
             id,
             nodes,
             entry: entry_of[&entry_block],
             implicit_return,
             references,
+            closures,
         }
     }
 
@@ -924,6 +1023,28 @@ impl<'s, 'a> Builder<'s, 'a> {
                                     name: ident.name.to_string(),
                                 },
                                 at: self.rel(root, node.id()),
+                            },
+                        );
+                    }
+                }
+                AstKind::ExpressionStatement(statement) => {
+                    let mut expression = &statement.expression;
+                    while let Expression::ParenthesizedExpression(inner) = expression {
+                        expression = &inner.expression;
+                    }
+                    if let Expression::CallExpression(call) = expression
+                        && matches!(
+                            call.callee,
+                            Expression::Identifier(_) | Expression::StaticMemberExpression(_)
+                        )
+                    {
+                        let block = self.end_block(statement.span, start_block, within);
+                        push(
+                            block,
+                            statement.span.end,
+                            Assignment {
+                                target: AssignTarget::Call,
+                                at: self.rel(root, call.node_id.get()),
                             },
                         );
                     }
