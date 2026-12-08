@@ -466,6 +466,12 @@ fn report_uninitialized_properties(
     if class.declare || ctx.ambient_depth > 0 {
         return;
     }
+    // `strictPropertyInitialization` does nothing without `strictNullChecks`, as in tsc.
+    if !(ctx.option(crate::check_options::OptionField::StrictPropertyInitialization)
+        && ctx.option(crate::check_options::OptionField::StrictNullChecks))
+    {
+        return;
+    }
 
     let constructor_body = super::super::declare::find_constructor_body(class);
     let has_constructor_body = constructor_body.is_some();

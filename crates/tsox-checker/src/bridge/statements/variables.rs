@@ -276,6 +276,7 @@ fn check_identifier_declarator(
             // flow to infer a type from: TS7005.
             if decl_kind != VariableDeclarationKind::Const
                 && (decl.declare || ctx.in_export_declaration)
+                && ctx.option(crate::check_options::OptionField::NoImplicitAny)
             {
                 ctx.error(
                     crate::diagnostic_messages::messages::variable_implicitly_any(&id.name),

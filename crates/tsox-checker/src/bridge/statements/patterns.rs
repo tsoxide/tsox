@@ -154,7 +154,11 @@ fn bind_object_pattern(
         // supplies it, so a lookup that fails reports nothing and reads as `undefined`.
         let has_default = matches!(property.value, BindingPattern::AssignmentPattern(_));
         let diagnostics_before = ctx.diagnostics.len();
+        // A destructured name is not a dot access: `noPropertyAccessFromIndexSignature`
+        // asks for brackets only where the program writes `.name`.
+        let outer = std::mem::replace(&mut ctx.bracket_access, true);
         let mut property_type = infer_member_access_type(type_id, &key.name, property.span(), ctx);
+        ctx.bracket_access = outer;
         if has_default && ctx.diagnostics.len() > diagnostics_before {
             ctx.diagnostics.truncate(diagnostics_before);
             property_type = ctx.arena.undefined();

@@ -157,7 +157,9 @@ fn conclude(symbol: SymbolId, scoping: &Scoping, ctx: &mut CheckContext<'_, '_>)
         } else {
             crate::diagnostic_messages::messages::variable_implicitly_any_circular(&name)
         };
-        ctx.lazy.pending.push((message, declarator.id.span()));
+        if ctx.option(crate::check_options::OptionField::NoImplicitAny) {
+            ctx.lazy.pending.push((message, declarator.id.span()));
+        }
     }
     true
 }

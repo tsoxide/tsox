@@ -739,14 +739,16 @@ pub(super) fn strip_nullish_object(
     if chain_has_optional(object) {
         return (rest, true);
     }
-    ctx.error(
-        crate::diagnostic_messages::messages::possibly_nullish(
-            entity_name(object).as_deref(),
-            has_null,
-            has_undefined,
-        ),
-        object.span(),
-    );
+    if ctx.option(crate::check_options::OptionField::StrictNullChecks) {
+        ctx.error(
+            crate::diagnostic_messages::messages::possibly_nullish(
+                entity_name(object).as_deref(),
+                has_null,
+                has_undefined,
+            ),
+            object.span(),
+        );
+    }
     if rest == ctx.arena.never() {
         return (ctx.arena.error(), false);
     }
