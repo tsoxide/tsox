@@ -231,6 +231,14 @@ pub struct TypeArena {
     // it, since an id nobody has asked about has no stale answer.
     generation: u64,
 
+    // `strictNullChecks` off: `null` and `undefined` are in every type's domain, so they are
+    // subtypes of everything but `never`. Set once per file by the checker from its options.
+    nullish_everywhere: bool,
+
+    // `strictFunctionTypes` off: function parameters are compared in either direction, as
+    // method parameters always are.
+    bivariant_functions: bool,
+
     // The declaration behind every Ref, indexed by DeclSlot. A Ref holds only its slot, so a
     // declaration's state changes here while the id every member holds stays the same (LLD
     // 1.7); that is why a recursive declaration needs no placeholder patched afterwards.
@@ -297,6 +305,22 @@ pub struct TypeArena {
 }
 
 impl TypeArena {
+    pub fn set_nullish_everywhere(&mut self, on: bool) {
+        self.nullish_everywhere = on;
+    }
+
+    pub fn set_bivariant_functions(&mut self, on: bool) {
+        self.bivariant_functions = on;
+    }
+
+    pub fn bivariant_functions(&self) -> bool {
+        self.bivariant_functions
+    }
+
+    pub fn nullish_everywhere(&self) -> bool {
+        self.nullish_everywhere
+    }
+
     // The eleven primitives are allocated in this fixed order so their ids are known
     // constants below (number(), string(), and so on). Any part of the checker that
     // needs "the number type" calls arena.number() directly instead of having to
@@ -313,6 +337,8 @@ impl TypeArena {
             equality_cache: FxHashMap::default(),
             empty_intersections: RefCell::new(FxHashMap::default()),
             generation: 0,
+            nullish_everywhere: false,
+            bivariant_functions: false,
             decls: Vec::new(),
             app_templates: FxHashMap::default(),
             mapped_keys: FxHashMap::default(),
@@ -595,6 +621,29 @@ impl TypeArena {
     // nothing to what a union can hold. A one-member result collapses to that
     // member directly rather than a redundant single-member Type::Union, so
     // callers get a plain type back instead of having to unwrap a trivial union.
+    /// What two members of a union must share to be structurally equal, for the kinds whose
+    /// equality is a comparison of values: a primitive, or a literal. `None` for any other.
+    fn union_dedup_key(&self, id: TypeId) -> Option<(u8, u64)> {
+        use std::hash::{Hash, Hasher};
+        Some(match self.get(id) {
+            Type::Number => (0, 0),
+            Type::String => (1, 0),
+            Type::Boolean => (2, 0),
+            Type::BigInt => (3, 0),
+            Type::Null => (4, 0),
+            Type::Undefined => (5, 0),
+            Type::Void => (6, 0),
+            Type::StringLiteral(text) => {
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                text.hash(&mut hasher);
+                (7, hasher.finish())
+            }
+            Type::NumberLiteral(n) => (8, n.to_bits()),
+            Type::BooleanLiteral(b) => (9, u64::from(*b)),
+            _ => return None,
+        })
+    }
+
     pub fn alloc_union(&mut self, members: Vec<TypeId>) -> TypeId {
         let mut flat: Vec<TypeId> = Vec::with_capacity(members.len());
         // A stack, popped from the end: reversed first, so members come out in the order
@@ -603,6 +652,9 @@ impl TypeArena {
         let mut queue = members;
         queue.reverse();
         let mut saw_unknown = false;
+        let mut keyed: std::collections::HashMap<(u8, u64), Vec<TypeId>> =
+            std::collections::HashMap::new();
+        let mut keyless: Vec<TypeId> = Vec::new();
         while let Some(id) = queue.pop() {
             match self.get(id) {
                 // `unknown` absorbs everything but `any`: `unknown | { a: string }` is `unknown`.
@@ -626,11 +678,28 @@ impl TypeArena {
             // uncached form is the one known to keep the counts stable, so it stays
             // until the cause is found. structurally_equal_cached is kept and tested
             // for reconnecting.
-            let already_present = flat
-                .iter()
-                .any(|&existing| self.structurally_equal(existing, id));
+            // Members that are a primitive or a literal can only equal one with the same key,
+            // so such a member is compared with those and with the members that have no key
+            // (wrappers, objects, ...), not with every member: a union of a thousand
+            // literals costs a thousand lookups, not half a million comparisons.
+            let key = self.union_dedup_key(id);
+            let already_present = match key {
+                Some(key) => keyed
+                    .get(&key)
+                    .into_iter()
+                    .flatten()
+                    .chain(keyless.iter())
+                    .any(|&existing| self.structurally_equal(existing, id)),
+                None => flat
+                    .iter()
+                    .any(|&existing| self.structurally_equal(existing, id)),
+            };
             if !already_present {
                 flat.push(id);
+                match key {
+                    Some(key) => keyed.entry(key).or_default().push(id),
+                    None => keyless.push(id),
+                }
             }
         }
 
@@ -782,8 +851,9 @@ impl TypeArena {
         // By id, keeping the first, and never structurally: structural equality reads
         // bodies.
         let mut unique: Vec<TypeId> = Vec::with_capacity(flat.len());
+        let mut seen: std::collections::HashSet<TypeId> = std::collections::HashSet::new();
         for member in flat {
-            if !unique.contains(&member) {
+            if seen.insert(member) {
                 unique.push(member);
             }
         }
@@ -808,11 +878,16 @@ impl TypeArena {
     fn primitives_cancel(&self, flat: &mut Vec<TypeId>) -> bool {
         use crate::subtyping::{PrimitiveDomain, is_disjoint, primitive_domain};
 
-        for (index, &a) in flat.iter().enumerate() {
-            for &b in &flat[index + 1..] {
-                let both_primitive = primitive_domain(self.shallow(a)).is_some()
-                    && primitive_domain(self.shallow(b)).is_some();
-                if both_primitive && is_disjoint(self, a, b) {
+        // Only primitives can cancel each other, so the pairs are taken among those: an
+        // intersection of many functions or objects costs one pass, not one per pair.
+        let primitives: Vec<TypeId> = flat
+            .iter()
+            .copied()
+            .filter(|&member| primitive_domain(self.shallow(member)).is_some())
+            .collect();
+        for (index, &a) in primitives.iter().enumerate() {
+            for &b in &primitives[index + 1..] {
+                if is_disjoint(self, a, b) {
                     return true;
                 }
             }

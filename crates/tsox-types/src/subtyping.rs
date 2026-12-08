@@ -411,6 +411,13 @@ fn is_subtype_uncached(
 
         (Type::Never, _) => true,
 
+        // Without strictNullChecks `null` and `undefined` belong to every type (not to `never`).
+        (Type::Null | Type::Undefined, sup_type)
+            if arena.nullish_everywhere() && !matches!(sup_type, Type::Never) =>
+        {
+            true
+        }
+
         // undefined satisfies void (an implicit or bare `return;` is fine for a
         // void-returning function) but not the reverse, and nothing else is
         // interchangeable with void either; see Type::Void's own doc comment
@@ -734,7 +741,7 @@ fn function_is_subtype(
     seen: &mut PairStack,
     binders: &[(TypeParameterId, TypeParameterId)],
 ) -> bool {
-    function_is_subtype_with(arena, sub, sup, false, seen, binders)
+    function_is_subtype_with(arena, sub, sup, arena.bivariant_functions(), seen, binders)
 }
 
 // `bivariant_params` is tsc's rule for methods: a parameter position is compatible
