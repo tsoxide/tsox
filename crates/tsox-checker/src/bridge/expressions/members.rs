@@ -739,6 +739,27 @@ pub(super) fn strip_nullish_object(
     if chain_has_optional(object) {
         return (rest, true);
     }
+    // A literal `null` or `undefined` used as the object is not "possibly" anything: nothing is
+    // left once it is taken away, and tsc names the value itself (TS18050), not the cause.
+    let mut bare = object;
+    while let Expression::ParenthesizedExpression(inner) = bare {
+        bare = &inner.expression;
+    }
+    let literal = match bare {
+        Expression::NullLiteral(_) => Some("null"),
+        Expression::Identifier(ident) if ident.name.as_str() == "undefined" => Some("undefined"),
+        _ => None,
+    };
+    if let Some(value) = literal
+        && rest == ctx.arena.never()
+        && ctx.option(crate::check_options::OptionField::StrictNullChecks)
+    {
+        ctx.error(
+            crate::diagnostic_messages::messages::value_cannot_be_used_here(value),
+            object.span(),
+        );
+        return (ctx.arena.error(), false);
+    }
     if ctx.option(crate::check_options::OptionField::StrictNullChecks) {
         ctx.error(
             crate::diagnostic_messages::messages::possibly_nullish(
@@ -1013,6 +1034,13 @@ pub(super) fn infer_computed_member_access_type(
                 .number_index
                 .as_ref()
                 .or(object.string_index.as_ref())
+                .map(|i| i.value),
+            // A key typed `any` names whatever the object indexes by: its string index, else its
+            // number index, as tsc reads it.
+            Type::Any => object
+                .string_index
+                .as_ref()
+                .or(object.number_index.as_ref())
                 .map(|i| i.value),
             _ => None,
         };

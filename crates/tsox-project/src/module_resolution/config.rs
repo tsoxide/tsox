@@ -504,6 +504,7 @@ impl ProjectConfig {
             strict_builtin_iterator_return: strict_flag("strictBuiltinIteratorReturn"),
             no_unchecked_indexed_access: flag("noUncheckedIndexedAccess").unwrap_or(false),
             allow_unreachable_code: flag("allowUnreachableCode").unwrap_or(true),
+            allow_unreachable_code_set: flag("allowUnreachableCode").is_some(),
             use_unknown_in_catch_variables: flag("useUnknownInCatchVariables").unwrap_or(strict),
             exact_optional_property_types: flag("exactOptionalPropertyTypes").unwrap_or(false),
             no_property_access_from_index_signature: flag("noPropertyAccessFromIndexSignature")

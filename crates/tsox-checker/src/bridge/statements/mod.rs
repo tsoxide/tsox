@@ -269,9 +269,11 @@ pub fn check_statement(stmt: &Statement, scoping: &Scoping, ctx: &mut CheckConte
         // `export = value`: the value is an ordinary expression to check (an unknown name in
         // it is reported); the export table takes it from the export collector.
         Statement::TSExportAssignment(assign) => {
-            // TS1203: an ECMAScript module format has no `module.exports`.
+            // TS1203: an ECMAScript module format has no `module.exports`. An ambient block
+            // (`declare module "m" { export = x }`) is a declaration, so the rule does not reach it.
             if ctx.option(crate::check_options::OptionField::ModuleIsEs)
                 && !is_declaration_file(ctx.file_name)
+                && ctx.ambient_depth == 0
             {
                 ctx.error(
                     crate::diagnostic_messages::messages::export_assignment_in_es_modules(),

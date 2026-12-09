@@ -8,7 +8,7 @@
 //! changed when the names it forwards did.
 //!
 //!   cargo run --release -p tsox-xtask --features insight-project --bin insight-impact-soundness -- \
-//!       --project DIR [--edits N] [--seed S]
+//!       --project DIR [--edits N] [--seed S] [--edit signature|return]
 //!
 //! The project is copied to a scratch directory (node_modules is linked, not copied).
 //!
@@ -113,7 +113,14 @@ fn check(root: &Path) -> Option<Run> {
 }
 
 fn main() {
-    let (mut project, mut edits, mut seed) = (PathBuf::new(), 40usize, "1".to_string());
+    let (mut project, mut edits, mut seed, mut edit) = (
+        PathBuf::new(),
+        40usize,
+        "1".to_string(),
+        "signature".to_string(),
+    );
+    // `signature` (the default) changes an exported annotation; `return` changes the value an
+    // exported function returns, which moves its inferred return type when it has no annotation.
     let mut args = env::args().skip(1);
     while let Some(flag) = args.next() {
         let value = args.next().unwrap_or_default();
@@ -121,6 +128,7 @@ fn main() {
             "--project" => project = PathBuf::from(value),
             "--edits" => edits = value.parse().unwrap_or(edits),
             "--seed" => seed = value,
+            "--edit" => edit = value,
             other => {
                 eprintln!("unknown flag {other}");
                 process::exit(2);
@@ -179,10 +187,12 @@ fn main() {
         )
         .shuffle(&mut order);
         let Some((i, edited)) = order.iter().find_map(|&i| {
-            Some((
-                i,
-                mutate(&source, &old[i], Kind::Signature).or_else(|| widen(&source, &old[i]))?,
-            ))
+            let edited = if edit == "return" {
+                mutate(&source, &old[i], Kind::Return)?
+            } else {
+                mutate(&source, &old[i], Kind::Signature).or_else(|| widen(&source, &old[i]))?
+            };
+            Some((i, edited))
         }) else {
             continue;
         };

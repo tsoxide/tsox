@@ -30,6 +30,10 @@ pub struct CheckOptions {
     /// Suppress unreachable-code diagnostics. TypeScript's omitted-option behavior is to
     /// suppress these diagnostics; an explicit `allowUnreachableCode: false` turns them on.
     pub allow_unreachable_code: bool,
+    /// Whether `allowUnreachableCode` was written at all. tsc reads an omitted option as unset
+    /// (so a side-effect-free comma operand is reported), and only an explicit `true` suppresses
+    /// that report; `allow_unreachable_code` alone cannot tell the two apart.
+    pub allow_unreachable_code_set: bool,
     /// A catch variable is `unknown` rather than `any`; defaults to the value of `strict`.
     pub use_unknown_in_catch_variables: bool,
     /// `exactOptionalPropertyTypes`; independent of `strict`.
@@ -72,6 +76,7 @@ impl CheckOptions {
             strict_builtin_iterator_return: false,
             no_unchecked_indexed_access: false,
             allow_unreachable_code: true,
+            allow_unreachable_code_set: false,
             use_unknown_in_catch_variables: false,
             exact_optional_property_types: false,
             no_property_access_from_index_signature: false,
@@ -99,6 +104,7 @@ impl CheckOptions {
             no_unchecked_indexed_access: true,
             no_property_access_from_index_signature: true,
             allow_unreachable_code: false,
+            allow_unreachable_code_set: false,
             ..Self::typescript_defaults()
         }
     }
@@ -124,6 +130,7 @@ pub enum OptionField {
     StrictBuiltinIteratorReturn,
     NoUncheckedIndexedAccess,
     AllowUnreachableCode,
+    AllowUnreachableCodeSet,
     UseUnknownInCatchVariables,
     ExactOptionalPropertyTypes,
     NoPropertyAccessFromIndexSignature,
@@ -136,7 +143,7 @@ pub enum OptionField {
 }
 
 impl OptionField {
-    pub const ALL: [OptionField; 20] = [
+    pub const ALL: [OptionField; 21] = [
         OptionField::Strict,
         OptionField::NoImplicitAny,
         OptionField::NoImplicitThis,
@@ -148,6 +155,7 @@ impl OptionField {
         OptionField::StrictBuiltinIteratorReturn,
         OptionField::NoUncheckedIndexedAccess,
         OptionField::AllowUnreachableCode,
+        OptionField::AllowUnreachableCodeSet,
         OptionField::UseUnknownInCatchVariables,
         OptionField::ExactOptionalPropertyTypes,
         OptionField::NoPropertyAccessFromIndexSignature,
@@ -173,6 +181,7 @@ impl OptionField {
             OptionField::StrictBuiltinIteratorReturn => "strictBuiltinIteratorReturn",
             OptionField::NoUncheckedIndexedAccess => "noUncheckedIndexedAccess",
             OptionField::AllowUnreachableCode => "allowUnreachableCode",
+            OptionField::AllowUnreachableCodeSet => "allowUnreachableCode (written)",
             OptionField::UseUnknownInCatchVariables => "useUnknownInCatchVariables",
             OptionField::ExactOptionalPropertyTypes => "exactOptionalPropertyTypes",
             OptionField::NoPropertyAccessFromIndexSignature => "noPropertyAccessFromIndexSignature",
@@ -202,6 +211,7 @@ impl CheckOptions {
             OptionField::StrictBuiltinIteratorReturn => self.strict_builtin_iterator_return,
             OptionField::NoUncheckedIndexedAccess => self.no_unchecked_indexed_access,
             OptionField::AllowUnreachableCode => self.allow_unreachable_code,
+            OptionField::AllowUnreachableCodeSet => self.allow_unreachable_code_set,
             OptionField::UseUnknownInCatchVariables => self.use_unknown_in_catch_variables,
             OptionField::ExactOptionalPropertyTypes => self.exact_optional_property_types,
             OptionField::NoPropertyAccessFromIndexSignature => {
@@ -282,6 +292,7 @@ mod read_tests {
             strict_builtin_iterator_return: true,
             no_unchecked_indexed_access: true,
             allow_unreachable_code: true,
+            allow_unreachable_code_set: true,
             use_unknown_in_catch_variables: true,
             exact_optional_property_types: true,
             no_property_access_from_index_signature: true,

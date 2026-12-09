@@ -327,8 +327,14 @@ impl Tree {
         let Some(id) = &function.id else { return };
         let path = join(parent, id.name.as_str());
         // The signature is what a caller sees: type parameters, parameters, return type and the
-        // modifiers. A function without a return annotation does not include its body: the
-        // inferred return is a separate fact.
+        // modifiers. A function without a return annotation folds its body in: its return type
+        // is inferred from the body and nothing else records it, so a body edit has to reach
+        // the readers too. This over-approximates, since a body edit that leaves the inferred
+        // type alone reaches them as well.
+        let body = function
+            .body
+            .as_ref()
+            .map_or(0, |it| hash_of(|p| it.print(p, Context::empty())));
         let signature = combine(&[
             function.r#async as u64,
             function.generator as u64,
@@ -341,11 +347,12 @@ impl Tree {
                 .return_type
                 .as_ref()
                 .map_or(0, |it| hash_of(|p| it.print(p, Context::empty()))),
+            if function.return_type.is_none() {
+                body
+            } else {
+                0
+            },
         ]);
-        let body = function
-            .body
-            .as_ref()
-            .map_or(0, |it| hash_of(|p| it.print(p, Context::empty())));
         let signature_refs = names_of(|v| {
             if let Some(it) = &function.type_parameters {
                 v.visit_ts_type_parameter_declaration(it);
@@ -420,6 +427,12 @@ impl Tree {
                     };
                     let member = join(&path, &name);
                     let function = &method.value;
+                    // As for a function: without a return annotation the body is part of the
+                    // signature, because the inferred return is read from it.
+                    let body = function
+                        .body
+                        .as_ref()
+                        .map_or(0, |it| hash_of(|p| it.print(p, Context::empty())));
                     let signature = combine(&[
                         method.r#static as u64,
                         method.kind as u64,
@@ -433,11 +446,12 @@ impl Tree {
                             .return_type
                             .as_ref()
                             .map_or(0, |it| hash_of(|p| it.print(p, Context::empty()))),
+                        if function.return_type.is_none() {
+                            body
+                        } else {
+                            0
+                        },
                     ]);
-                    let body = function
-                        .body
-                        .as_ref()
-                        .map_or(0, |it| hash_of(|p| it.print(p, Context::empty())));
                     let signature_refs = names_of(|v| {
                         if let Some(it) = &function.type_parameters {
                             v.visit_ts_type_parameter_declaration(it);
@@ -829,11 +843,13 @@ mod tests {
 
     #[test]
     fn an_edit_reaches_the_readers_of_a_changed_export_in_other_files() {
+        // `g` is annotated: its body is not part of its signature, so a body edit to it reaches
+        // no importer. (Unannotated, its inferred return would make the body part of it.)
         let old = items(
-            "export function f(x: number): number { return x; }\nexport function g(x: number) { return x; }\n",
+            "export function f(x: number): number { return x; }\nexport function g(x: number): number { return x; }\n",
         );
         let new = items(
-            "export function f(x: string): number { return 1; }\nexport function g(x: number) { return x + 1; }\n",
+            "export function f(x: string): number { return 1; }\nexport function g(x: number): number { return x + 1; }\n",
         );
         let plan = plan(&old, &new);
         let changed = changed_exports(&old, &new, &plan);
@@ -937,6 +953,39 @@ mod tests {
         assert_eq!(reads, vec!["T", "k"]);
         assert_eq!(read_by, vec!["g"]);
         assert_eq!(dependents(&found, "T"), vec!["f", "g"]);
+    }
+
+    #[test]
+    fn a_body_edit_changes_the_signature_when_the_return_is_inferred() {
+        let before = items("function f(x: number) { return x; }");
+        let after = items("function f(x: number) { return 'a'; }");
+        assert_ne!(before[0].signature, after[0].signature);
+        let annotated_before = items("function f(x: number): number { return x; }");
+        let annotated_after = items("function f(x: number): number { return x + 1; }");
+        assert_eq!(annotated_before[0].signature, annotated_after[0].signature);
+    }
+
+    #[test]
+    fn a_method_body_edit_changes_the_signature_when_its_return_is_inferred() {
+        let before = items("class C { m(x: number) { return x; } }");
+        let after = items("class C { m(x: number) { return 'a'; } }");
+        let member = |found: &[Item]| {
+            found
+                .iter()
+                .find(|i| i.label() == "C.m")
+                .map(|i| i.signature)
+                .unwrap()
+        };
+        assert_ne!(member(&before), member(&after));
+    }
+
+    #[test]
+    fn a_body_edit_that_changes_an_inferred_return_reaches_its_readers() {
+        let old = items("function f(x: number) { return x; }\nfunction g() { return f(1); }");
+        let new = items("function f(x: number) { return 'a'; }\nfunction g() { return f(1); }");
+        let p = plan(&old, &new);
+        assert_eq!(p.signature_changed, vec!["f"]);
+        assert_eq!(p.recheck, vec!["f", "g"]);
     }
 
     #[test]

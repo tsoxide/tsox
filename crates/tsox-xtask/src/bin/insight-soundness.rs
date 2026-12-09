@@ -140,7 +140,7 @@ fn edit_file(path: &PathBuf, seed: &str) -> Vec<Edit> {
     };
     let mut rng = Rng::seeded(seed, &name);
     let mut results = Vec::new();
-    for kind in [Kind::Signature, Kind::Body] {
+    for kind in [Kind::Signature, Kind::Body, Kind::Return] {
         let mut order: Vec<usize> = (0..old.len()).collect();
         rng.shuffle(&mut order);
         for &i in order.iter().take(EDITS_PER_KIND) {
@@ -218,10 +218,10 @@ fn report(files: usize, done: &[Edit]) {
         done.iter().map(|e| e.items).sum::<usize>()
     );
     for e in bad.iter().take(15) {
-        let kind = if e.kind == Kind::Signature {
-            "sig"
-        } else {
-            "body"
+        let kind = match e.kind {
+            Kind::Signature => "sig",
+            Kind::Body => "body",
+            Kind::Return => "return",
         };
         println!(
             "MISS {} {kind} edited {} -> {:?}",

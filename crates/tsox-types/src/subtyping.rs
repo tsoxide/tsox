@@ -334,6 +334,9 @@ fn is_subtype_uncached(
         return true;
     }
     match (arena.get(sub), arena.get(sup)) {
+        (Type::Conditional(source), Type::Conditional(target)) => {
+            conditional_is_subtype(arena, source, target, seen, binders)
+        }
         (_, Type::Unknown) => true,
 
         // `object` holds every non-primitive value and nothing else.
@@ -631,6 +634,73 @@ fn is_subtype_uncached(
 // no library to look that body up in, so the wrapper is recognised by the name it is
 // declared under. A user interface that happens to be called `String` is read the same way,
 // as it would be when it merges into the global one.
+// Two deferred conditional types are related when they test the same thing and their branches
+// are related, which is tsc's rule for `T extends U ? X : Y` against `T' extends U' ? X' : Y'.
+// Their `infer` parameters are matched by position and the extends types must be identical
+// under that matching; the check types may be related in either direction; then the true and
+// false branches are compared, with the matching in force. A pair already being compared is
+// assumed to hold (the pair stack), which is what makes structurally identical recursive
+// conditionals (`Unpack1<T>` against `Unpack2<T>`) relate to themselves.
+fn conditional_is_subtype(
+    arena: &TypeArena,
+    source: &crate::types::ConditionalType,
+    target: &crate::types::ConditionalType,
+    seen: &mut PairStack,
+    binders: &[(TypeParameterId, TypeParameterId)],
+) -> bool {
+    if source.infer_params.len() != target.infer_params.len() {
+        return false;
+    }
+    let mut inner = binders.to_vec();
+    inner.extend(
+        source
+            .infer_params
+            .iter()
+            .zip(&target.infer_params)
+            .map(|(s, t)| (*s, *t)),
+    );
+    let identical_extends = is_subtype_inner(
+        arena,
+        source.extends_type,
+        target.extends_type,
+        seen,
+        &inner,
+    ) && is_subtype_inner(
+        arena,
+        target.extends_type,
+        source.extends_type,
+        seen,
+        &inner,
+    );
+    if !identical_extends {
+        return false;
+    }
+    // A distributive conditional keeps its branches in terms of the declared check parameter, so
+    // two instantiations with different check types (`Covariant<A>` against `Covariant<B>`) would
+    // compare equal branches. Those are related only when the check types are the same.
+    let distributive = source.distributive_param.is_some() && target.distributive_param.is_some();
+    let checks_related = if distributive {
+        is_subtype_inner(arena, source.check_type, target.check_type, seen, &inner)
+            && is_subtype_inner(arena, target.check_type, source.check_type, seen, &inner)
+    } else {
+        is_subtype_inner(arena, source.check_type, target.check_type, seen, &inner)
+            || is_subtype_inner(arena, target.check_type, source.check_type, seen, &inner)
+    };
+    if !checks_related {
+        return false;
+    }
+    // The branches name each alias's own declaration of its check parameter; tsc reads both
+    // through the target's, so the two parameters are matched for the branches too.
+    let mut branches = inner;
+    if let (Some(sub_check), Some(sup_check)) =
+        (source.distributive_param, target.distributive_param)
+    {
+        branches.push((sub_check, sup_check));
+    }
+    is_subtype_inner(arena, source.true_type, target.true_type, seen, &branches)
+        && is_subtype_inner(arena, source.false_type, target.false_type, seen, &branches)
+}
+
 fn is_wrapper_of(arena: &TypeArena, sub: TypeId, sup: TypeId) -> bool {
     let wrapper = match arena.get(sub) {
         Type::String | Type::StringLiteral(_) => "String",

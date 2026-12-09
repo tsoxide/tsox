@@ -48,8 +48,9 @@ structure by hand, which would drift whenever the parser gains a field.
 **3.4 Signature and body are different facts.** The signature is what other code can see: type
 parameters, parameters and return type of a function; the annotation of a variable, or its
 initializer when it has no annotation (the type comes from it); the whole of a type. The body is
-what only the item sees. A function without a return annotation does not put its body in its
-signature, because the inferred return is a separate fact.
+what only the item sees. A function (or method) without a return annotation puts its body in its
+signature too, because its inferred return is read from the body and nothing else records it. This
+over-approximates: a body edit that leaves the inferred type alone still reaches the readers.
 
 **3.5 Edges from the syntax, over-approximated.** An edge is a mention of another top-level
 item's name in the signature or the body. A local variable that shadows a top-level name adds an

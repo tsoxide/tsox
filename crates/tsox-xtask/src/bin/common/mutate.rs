@@ -8,6 +8,10 @@ use tsox::insight::Item;
 pub enum Kind {
     Signature,
     Body,
+    /// The value of the first `return <expr>;` in the item becomes a string. For a function with
+    /// no return annotation that changes its inferred return type, the case the signature hash
+    /// has to see through the body.
+    Return,
 }
 
 /// splitmix64: a seeded stream that needs no dependency.
@@ -67,6 +71,11 @@ pub fn mutate(source: &str, item: &Item, kind: Kind) -> Option<String> {
                 _ => "number",
             };
             (m.start(), m.end(), swap)
+        }
+        Kind::Return => {
+            let re = Regex::new(r"\breturn\s+([^;\n]+?)\s*;").unwrap();
+            let m = re.captures(text)?.get(1)?;
+            (m.start(), m.end(), "\"s\"")
         }
         Kind::Body => {
             let cut = text.find(['{', '='])?;

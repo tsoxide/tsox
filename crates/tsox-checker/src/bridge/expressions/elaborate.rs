@@ -59,6 +59,25 @@ pub fn elaborate_mismatch(
             reported
         }
         Expression::ObjectExpression(object) => {
+            // Against a union, tsc elaborates against the one member the literal most resembles
+            // (the most property names in common), so `f({ a, b })` for `Foo | Other` reads as an
+            // error on `Foo`'s `b`, not as an error on the whole argument.
+            let expected = match ctx.arena.get(expected).clone() {
+                Type::Union(members) => {
+                    // tsc reads each property against the union of that property's types over
+                    // the members; when every one fits, nothing is elaborated and the error stays
+                    // on the whole value (`{ prop: string | number }` for `{prop: string} |
+                    // {prop: number}`).
+                    if every_property_fits_the_union(object, actual, &members, ctx) {
+                        return false;
+                    }
+                    match most_overlapping_member(object, &members, ctx) {
+                        Some(member) => member,
+                        None => return false,
+                    }
+                }
+                _ => expected,
+            };
             let (Type::Object(actual_object), Type::Object(expected_object)) = (
                 ctx.arena.get(actual).clone(),
                 ctx.arena.get(expected).clone(),
@@ -254,4 +273,76 @@ pub fn report_mismatch(
         return;
     }
     ctx.error(whole, span);
+}
+
+// The union member an object literal most overlaps: the one sharing the most property names with
+// it, the first such member on a tie, and none when it shares no name with any object member.
+fn most_overlapping_member(
+    object: &oxc_ast::ast::ObjectExpression,
+    members: &[TypeId],
+    ctx: &CheckContext<'_, '_>,
+) -> Option<TypeId> {
+    let names: Vec<String> = object
+        .properties
+        .iter()
+        .filter_map(|property| match property {
+            ObjectPropertyKind::ObjectProperty(property) => property.key.static_name(),
+            _ => None,
+        })
+        .map(|name| name.to_string())
+        .collect();
+    let mut best: Option<(usize, TypeId)> = None;
+    for &member in members {
+        let Type::Object(candidate) = ctx.arena.get(member) else {
+            continue;
+        };
+        let shared = names
+            .iter()
+            .filter(|name| candidate.properties.iter().any(|p| *p.name == **name))
+            .count();
+        if shared > 0 && best.is_none_or(|(most, _)| shared > most) {
+            best = Some((shared, member));
+        }
+    }
+    best.map(|(_, member)| member)
+}
+
+// Whether each named property of the literal is assignable to the union of the types the union's
+// members give that name (a member without the name contributes nothing).
+fn every_property_fits_the_union(
+    object: &oxc_ast::ast::ObjectExpression,
+    actual: TypeId,
+    members: &[TypeId],
+    ctx: &mut CheckContext<'_, '_>,
+) -> bool {
+    let Type::Object(actual_object) = ctx.arena.get(actual).clone() else {
+        return false;
+    };
+    for property in &object.properties {
+        let ObjectPropertyKind::ObjectProperty(property) = property else {
+            continue;
+        };
+        let Some(name) = property.key.static_name() else {
+            continue;
+        };
+        let Some(have) = actual_object.properties.iter().find(|p| *p.name == *name) else {
+            continue;
+        };
+        let mut types = Vec::new();
+        for member in members {
+            if let Type::Object(candidate) = ctx.arena.get(*member)
+                && let Some(p) = candidate.properties.iter().find(|p| *p.name == *name)
+            {
+                types.push(p.type_id);
+            }
+        }
+        if types.is_empty() {
+            continue;
+        }
+        let wanted = ctx.arena.alloc_union(types);
+        if !ctx.is_assignable_instantiating(have.type_id, wanted) {
+            return false;
+        }
+    }
+    true
 }

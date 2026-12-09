@@ -23,6 +23,11 @@ pub fn check_excess_properties(expr: &Expression, target: TypeId, ctx: &mut Chec
     let Expression::ObjectExpression(object) = expr else {
         return;
     };
+    // Object targets keep the path below: it handles Record and recurses into nested literals.
+    if matches!(ctx.arena.get(target), Type::Union(_) | Type::Mapped(_)) {
+        check_known_excess(object, target, ctx);
+        return;
+    }
     // Record<K, V> and Promise<T> have an empty implementation body (see
     // type_annotation::resolve_builtin_generic). A Record literal must satisfy both
     // parts of its contract: every statically named key must belong to K, and its value
@@ -116,5 +121,102 @@ pub fn check_excess_properties(expr: &Expression, target: TypeId, ctx: &mut Chec
                 check_excess_properties(&property.value, target_property.type_id, ctx);
             }
         }
+    }
+}
+
+// An object literal for a union or a generic mapped target is checked against the names the
+// target certainly has. A name none of them has is an excess property (TS2353) on that name,
+// reported once for the literal, as tsc reports it. This is conservative on purpose: a union
+// must be all plain objects with no index signature, a mapped type must have a literal key set
+// and an `as` clause, and a discriminated union is not narrowed to the matching member first.
+// So it can miss an excess name tsc finds, but reports only names no member can take. Returns
+// whether it reported.
+pub fn check_known_excess(
+    object: &oxc_ast::ast::ObjectExpression,
+    target: TypeId,
+    ctx: &mut CheckContext<'_, '_>,
+) -> bool {
+    let Some(known) = known_names(target, ctx) else {
+        return false;
+    };
+    for property in &object.properties {
+        let ObjectPropertyKind::ObjectProperty(property) = property else {
+            continue;
+        };
+        let PropertyKey::StaticIdentifier(key) = &property.key else {
+            continue;
+        };
+        if !known.iter().any(|name| name == key.name.as_str()) {
+            ctx.error(
+                crate::diagnostic_messages::messages::excess_property(
+                    &ctx.arena, &key.name, target,
+                ),
+                key.span,
+            );
+            return true;
+        }
+    }
+    false
+}
+
+// The property names a target is known to have, or `None` when the check does not apply.
+fn known_names(target: TypeId, ctx: &mut CheckContext<'_, '_>) -> Option<Vec<String>> {
+    match ctx.arena.get(target).clone() {
+        Type::Union(members) => {
+            let mut known: Vec<String> = Vec::new();
+            for member in &members {
+                let Type::Object(candidate) = ctx.arena.get(*member) else {
+                    return None;
+                };
+                if candidate.string_index.is_some() || candidate.number_index.is_some() {
+                    return None;
+                }
+                known.extend(candidate.properties.iter().map(|p| p.name.to_string()));
+            }
+            Some(known)
+        }
+        Type::Object(object) if object.string_index.is_none() && object.number_index.is_none() => {
+            Some(
+                object
+                    .properties
+                    .iter()
+                    .map(|p| p.name.to_string())
+                    .collect(),
+            )
+        }
+        Type::Mapped(mapped) => {
+            let name_type = mapped.name_type?;
+            let keys = literal_keys(ctx.arena.get(mapped.constraint).clone(), ctx)?;
+            let mut known = Vec::new();
+            for key in keys {
+                let literal = ctx.arena.alloc(Type::StringLiteral(key));
+                let name = crate::semantic::GenericSolver::substitute_bound_type_params(
+                    &mut ctx.arena,
+                    name_type,
+                    &[(mapped.key, literal)],
+                );
+                // A name that stays generic (`${K}${T}` with `T` unknown) names no known member.
+                if let Type::StringLiteral(name) = ctx.arena.get(name) {
+                    known.push(name.clone());
+                }
+            }
+            Some(known)
+        }
+        _ => None,
+    }
+}
+
+// The literal keys a constraint stands for: one string literal, or a union of them.
+fn literal_keys(constraint: Type, ctx: &CheckContext<'_, '_>) -> Option<Vec<String>> {
+    match constraint {
+        Type::StringLiteral(key) => Some(vec![key]),
+        Type::Union(members) => members
+            .iter()
+            .map(|member| match ctx.arena.get(*member) {
+                Type::StringLiteral(key) => Some(key.clone()),
+                _ => None,
+            })
+            .collect(),
+        _ => None,
     }
 }

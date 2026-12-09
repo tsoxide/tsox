@@ -925,10 +925,11 @@ fn check_callable(
                 deferred.push(index);
                 continue;
             }
+            let arg_type = instantiate_generic_argument(ctx, &inference, param_type, *arg_type);
             inference.infer_argument(
                 &mut ctx.arena,
                 param_type,
-                *arg_type,
+                arg_type,
                 &mut ctx.relation_cache,
             );
         }
@@ -1231,7 +1232,15 @@ fn check_callable(
             // tsc reports a bad property of an object literal argument on the property
             // itself, as a plain assignability error; only an argument it cannot take
             // apart gets the `Argument of type ...` message.
-            if !super::elaborate::elaborate_mismatch(arg_expr, arg_type, expected, ctx) {
+            // An excess property is tsc's report for a fresh literal; the assignability error that
+            // follows from the same missing member is not reported on top of it.
+            let excess = match arg_expr {
+                Expression::ObjectExpression(object) => {
+                    super::excess::check_known_excess(object, expected, ctx)
+                }
+                _ => false,
+            };
+            if !excess && !super::elaborate::elaborate_mismatch(arg_expr, arg_type, expected, ctx) {
                 let instantiated = ctx.instantiate_for_message(arg_type, expected);
                 ctx.error(
                     crate::diagnostic_messages::messages::argument_not_assignable_via(
@@ -1319,3 +1328,41 @@ use self::overloads::*;
 use self::promise::*;
 
 mod forms;
+
+// A generic function passed where the parameter is a function type that earlier arguments
+// have already fixed: `map("", identity)` with `func: (x: T) => U` and `T` bound to `string`.
+// The argument's own type parameters are instantiated from that contextual signature, so
+// `U` is inferred from `string` and not from the argument's unbound `V`, which otherwise leaks
+// into the parameter and reports an argument error on a valid call. Only a contextual signature
+// with no unbound parameters is used; anything else is left as the argument has it.
+fn instantiate_generic_argument(
+    ctx: &mut CheckContext<'_, '_>,
+    inference: &GenericInferenceSession,
+    param_type: TypeId,
+    arg_type: TypeId,
+) -> TypeId {
+    if !matches!(ctx.arena.get(arg_type), Type::Function(f) if !f.type_params.is_empty()) {
+        return arg_type;
+    }
+    let bindings = inference
+        .clone()
+        .finish(&mut ctx.arena, &mut ctx.relation_cache);
+    if bindings.is_empty() {
+        return arg_type;
+    }
+    let contextual =
+        GenericSolver::substitute_bound_type_params(&mut ctx.arena, param_type, &bindings);
+    // Only the parameters decide the argument's own instantiation, so an unbound return type
+    // (the `U` being inferred) is fine; an unbound parameter is not.
+    let Type::Function(expected) = ctx.arena.get(contextual) else {
+        return arg_type;
+    };
+    let params: Vec<TypeId> = expected.params.iter().map(|p| p.type_id).collect();
+    if params
+        .iter()
+        .any(|&param| GenericSolver::contains_type_param(&ctx.arena, param))
+    {
+        return arg_type;
+    }
+    ctx.instantiate_for_message(arg_type, contextual)
+}

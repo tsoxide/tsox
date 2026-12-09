@@ -13,7 +13,7 @@ mod calls;
 mod core;
 pub(in crate::bridge) use core::{is_ambient_global, is_library_type_only};
 mod elaborate;
-mod excess;
+pub(crate) mod excess;
 mod functions;
 mod logical;
 mod members;
@@ -36,6 +36,7 @@ use functions::{infer_arrow_function_type, infer_function_expression_type};
 use logical::{
     infer_as_expression_type, infer_conditional_expression_type, infer_logical_expression_type,
     infer_non_null_expression_type, infer_satisfies_expression_type,
+    infer_type_assertion_expression_type,
 };
 pub use members::tuple_element_union;
 use members::{
@@ -264,6 +265,10 @@ fn infer_expression_type_inner(
 
         Expression::TSAsExpression(as_expr) => infer_as_expression_type(as_expr, scoping, ctx),
 
+        Expression::TSTypeAssertion(assertion) => {
+            infer_type_assertion_expression_type(assertion, scoping, ctx)
+        }
+
         Expression::TSSatisfiesExpression(satisfies) => {
             infer_satisfies_expression_type(satisfies, scoping, ctx)
         }
@@ -437,6 +442,8 @@ fn infer_expression_type_inner(
                     crate::bridge::narrow::apply_call_effects(part, scoping, ctx);
                 }
                 if index < last
+                    && !(ctx.option(crate::check_options::OptionField::AllowUnreachableCode)
+                        && ctx.option(crate::check_options::OptionField::AllowUnreachableCodeSet))
                     && !truthiness::has_side_effects(part)
                     && !ctx.indirect_call_sequences.contains(&sequence.span.start)
                 {

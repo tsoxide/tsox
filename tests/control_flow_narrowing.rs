@@ -454,3 +454,13 @@ fn a_write_later_in_the_loop_is_typed_when_a_read_needs_it() {
     let diagnostics = check(source, "t.ts");
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
 }
+
+// `if (o.b = (t instanceof C))` tests the value assigned, so `t` is narrowed to `C` in the
+// branch. Tsc reports nothing here; before the assignment narrower tsox reported `k` as missing
+// on `unknown`.
+#[test]
+fn an_assignment_used_as_a_condition_narrows_by_the_assigned_value() {
+    let source = "class C { k = 1; }\nfunction f(t: unknown, o: { b: boolean }) {\n  if (o.b = (t instanceof C)) {\n    return t.k;\n  }\n  return 0;\n}\n";
+    let diagnostics = check(source, "t.ts");
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
