@@ -83,6 +83,59 @@ fn apply_contextual_parameter_types(
     }
 }
 
+// Parameters that take the elements of a rest-tuple union, `(...args: [A, number] | [B, string])`,
+// stay tied to each other: a check on one narrows the others, as tsc does (`kind === "A"` makes the
+// second parameter a number). They are recorded as a destructured group, keyed by position.
+fn register_rest_tuple_group(
+    params: &oxc_ast::ast::FormalParameters,
+    contextual: Option<TypeId>,
+    ctx: &mut CheckContext<'_, '_>,
+) {
+    let Some(contextual) = contextual else {
+        return;
+    };
+    let crate::types::Type::Function(signature) = ctx.arena.get(contextual).clone() else {
+        return;
+    };
+    let Some(rest) = signature.params.iter().find(|parameter| parameter.rest) else {
+        return;
+    };
+    let source = rest.type_id;
+    let crate::types::Type::Union(tuples) = ctx.arena.get(source).clone() else {
+        return;
+    };
+    let fixed_tuples = tuples.len() >= 2
+        && tuples.iter().all(|&tuple| {
+            matches!(ctx.arena.get(tuple), crate::types::Type::Tuple(elements)
+                if elements.iter().all(|e| !e.rest && !e.optional))
+        });
+    if !fixed_tuples {
+        return;
+    }
+    let mut members = Vec::new();
+    for (index, parameter) in params.items.iter().enumerate() {
+        if parameter.type_annotation.is_some() {
+            continue;
+        }
+        let oxc_ast::ast::BindingPattern::BindingIdentifier(id) = &parameter.pattern else {
+            continue;
+        };
+        if let Some(symbol) = id.symbol_id.get() {
+            members.push((symbol, index.to_string()));
+        }
+    }
+    if members.len() < 2 {
+        return;
+    }
+    let group = ctx.destructured_groups.len();
+    for (symbol, property) in &members {
+        ctx.destructured_index
+            .insert(*symbol, (group, property.clone()));
+    }
+    ctx.destructured_groups
+        .push(crate::bridge::context::DestructuredGroup { source, members });
+}
+
 // What a closure body is allowed to keep of the narrowing where it was written.
 //
 // Problem: a closure used to see every narrowing in force at the point it was written, so
@@ -144,6 +197,7 @@ fn infer_arrow_function_type_inner(
     let mut param_types =
         resolve_params_with_any_fallback(&arrow.params, &mut ctx.namespace, &mut ctx.arena);
     apply_contextual_parameter_types(&arrow.params, &mut param_types, contextual, &mut ctx.arena);
+    register_rest_tuple_group(&arrow.params, contextual, ctx);
     bind_params(&arrow.params, &param_types, scoping, ctx);
 
     let declared_return = arrow
@@ -315,6 +369,7 @@ fn infer_function_expression_type_inner(
     let mut param_types =
         resolve_params_with_any_fallback(&func.params, &mut ctx.namespace, &mut ctx.arena);
     apply_contextual_parameter_types(&func.params, &mut param_types, contextual, &mut ctx.arena);
+    register_rest_tuple_group(&func.params, contextual, ctx);
     bind_params(&func.params, &param_types, scoping, ctx);
 
     let declared_return = func

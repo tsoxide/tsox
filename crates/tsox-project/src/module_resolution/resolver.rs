@@ -115,6 +115,7 @@ pub struct ModuleResolver {
     // Under NodeNext a `.ts` file's module format comes from the nearest package.json `type`.
     // Off by default: bundler-style projects read every import under `import`.
     node_next: bool,
+    classic: bool,
     // `noLib` suppresses automatic library inclusion, including `/// <reference lib>` edges.
     no_lib: bool,
     // Directory -> whether the nearest package.json at or above it says "type": "module".
@@ -142,6 +143,7 @@ impl ModuleResolver {
             require_resolver: build_resolver(ResolveMode::Require, None, ResolverFs::new()),
             reads_tsconfig: false,
             node_next: false,
+            classic: false,
             no_lib: false,
             package_types: Mutex::new(HashMap::new()),
             host: Arc::new(crate::host::FsHost),
@@ -164,6 +166,7 @@ impl ModuleResolver {
             ),
             reads_tsconfig: true,
             node_next: false,
+            classic: false,
             no_lib: false,
             package_types: Mutex::new(HashMap::new()),
             host: Arc::new(crate::host::FsHost),
@@ -172,6 +175,13 @@ impl ModuleResolver {
 
     /// Makes the module format of a `.ts`, `.tsx`, `.js` or `.jsx` file follow the nearest
     /// `package.json`'s `type`, as `moduleResolution`/`module` `node16` and `nodenext` do.
+    /// Resolves under classic rules (see `classic_candidate`) instead of the Node rules.
+    /// `ProjectConfig::uses_classic` says whether the project asks for that.
+    pub fn with_classic(mut self, on: bool) -> Self {
+        self.classic = on;
+        self
+    }
+
     /// `ProjectConfig::uses_node_next` says whether the project asks for that.
     pub fn with_node_next(mut self, on: bool) -> Self {
         self.node_next = on;
@@ -260,11 +270,65 @@ impl ModuleResolver {
         from: &Path,
         specifier: &str,
     ) -> Result<PathBuf, ModuleError> {
+        if self.classic {
+            return self.classic_or_error(from, specifier);
+        }
         let resolver = self.for_mode(mode);
         let found = resolver
             .resolve_file(from, specifier)
             .map(|resolution| resolution.path().to_path_buf());
         self.with_types_fallback(resolver, from, specifier, found)
+    }
+
+    fn classic_or_error(&self, from: &Path, specifier: &str) -> Result<PathBuf, ModuleError> {
+        self.classic_candidate(from, specifier)
+            .ok_or_else(|| ModuleError::Unresolved {
+                specifier: specifier.to_owned(),
+                from: from.to_path_buf(),
+                reason: "no file under classic module resolution".to_owned(),
+            })
+    }
+
+    /// Classic resolution, TypeScript's rule before Node. A relative name is a file beside the
+    /// importing file. Any other name is looked for in the importing file's folder and then each
+    /// folder above it, as `name.ts`, `name.tsx` or `name.d.ts`. No `node_modules` and no
+    /// `package.json` are consulted.
+    /// The path with `.` and `..` removed, so a relative name's file has one spelling.
+    fn lexically_normalized(path: PathBuf) -> PathBuf {
+        use std::path::Component;
+        let mut out = PathBuf::new();
+        for component in path.components() {
+            match component {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    out.pop();
+                }
+                other => out.push(other.as_os_str()),
+            }
+        }
+        out
+    }
+
+    fn classic_candidate(&self, from: &Path, specifier: &str) -> Option<PathBuf> {
+        let in_folder = |folder: &Path| {
+            let base = folder.join(specifier);
+            ["ts", "tsx", "d.ts"]
+                .iter()
+                .map(|ext| PathBuf::from(format!("{}.{ext}", base.display())))
+                .find(|candidate| self.host().read_to_string(candidate).is_ok())
+        };
+        if specifier.starts_with("./") || specifier.starts_with("../") || specifier.starts_with('/')
+        {
+            return in_folder(from.parent()?).map(Self::lexically_normalized);
+        }
+        let mut folder = from.parent();
+        while let Some(current) = folder {
+            if let Some(found) = in_folder(current) {
+                return Some(found);
+            }
+            folder = current.parent();
+        }
+        None
     }
 
     fn for_mode(&self, mode: ResolveMode) -> &Resolver {
@@ -292,6 +356,9 @@ impl ModuleResolver {
         from: &Path,
         specifier: &str,
     ) -> Result<PathBuf, ModuleError> {
+        if self.classic {
+            return self.classic_or_error(from, specifier);
+        }
         let resolver = self.for_mode(mode);
         let found = resolver
             .resolve_dts(from, specifier)

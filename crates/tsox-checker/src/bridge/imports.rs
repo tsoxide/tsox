@@ -691,7 +691,15 @@ fn report_standalone_imports<'ast>(program: &'ast Program<'ast>, ctx: &mut Check
     };
     let mut report = |specifier: &str, span: Span| {
         if !declared(specifier) {
-            ctx.error(messages::module_not_found(specifier), span);
+            let classic = ctx.option(crate::check_options::OptionField::ClassicModuleResolution);
+            ctx.error(
+                if classic {
+                    messages::module_not_found_classic_hint(specifier)
+                } else {
+                    messages::module_not_found(specifier)
+                },
+                span,
+            );
         }
     };
     for stmt in &program.body {
@@ -728,7 +736,15 @@ fn report_missing_module<'ast>(
     ctx: &mut CheckContext<'ast, '_>,
 ) {
     if source.module_exports(specifier) == ModuleExports::Unresolved {
-        ctx.error(messages::module_not_found(specifier), span);
+        let classic = ctx.option(crate::check_options::OptionField::ClassicModuleResolution);
+        ctx.error(
+            if classic {
+                messages::module_not_found_classic_hint(specifier)
+            } else {
+                messages::module_not_found(specifier)
+            },
+            span,
+        );
     }
 }
 

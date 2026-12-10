@@ -1043,7 +1043,7 @@ fn update_operand(left: &str, start: usize, end: usize) -> Option<Rule> {
             Code::IncrementOperandNotReference,
             "The operand of an increment or decrement operator must be a variable or a property access.",
         )
-    } else if quoted || operand == "true" || operand == "false" {
+    } else if quoted || operand == "true" || operand == "false" || is_one_literal(operand) {
         (
             Code::IncrementOperandNotNumeric,
             "An arithmetic operand must be of type 'any', 'number', 'bigint' or an enum type.",
@@ -1062,6 +1062,47 @@ fn update_operand(left: &str, start: usize, end: usize) -> Option<Rule> {
             end,
         },
     })
+}
+
+// One object, array or template literal: the closer matching the first character is the last.
+fn is_one_literal(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    let (open, close) = match first {
+        b'{' => (b'{', b'}'),
+        b'[' => (b'[', b']'),
+        b'`' => return bytes.len() >= 2 && text.ends_with('`') && text.matches('`').count() == 2,
+        _ => return false,
+    };
+    let mut depth = 0usize;
+    let mut quote = 0u8;
+    let mut escaped = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        if quote != 0 {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == quote {
+                quote = 0;
+            }
+            continue;
+        }
+        match b {
+            b'"' | b'\'' | b'`' => quote = b,
+            _ if b == open => depth += 1,
+            _ if b == close => {
+                depth -= 1;
+                if depth == 0 {
+                    return i == bytes.len() - 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 // `for (f() in x)`, `for (new C() of x)`: tsc reports TS2406 or TS2487 on the head, which here is a

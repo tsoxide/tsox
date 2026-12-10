@@ -11,9 +11,9 @@ use crate::types::Type;
 use super::super::context::CheckContext;
 use super::super::expressions::infer_expression_type;
 use super::super::narrow::{
-    FrameKind, JumpFrame, NarrowState, join_states, narrow_condition, narrow_switch_case,
-    narrow_switch_default, resolve_symbol_id, switch_discriminant, switch_is_exhaustive,
-    without_repeated_tags,
+    FrameKind, JumpFrame, NarrowState, carried_entry, discriminant_symbol, join_states,
+    narrow_condition, narrow_switch_case, narrow_switch_default, resolve_symbol_id,
+    switch_discriminant, switch_is_exhaustive, without_repeated_tags,
 };
 use super::{
     bind_pattern, check_block_statements, check_statement, check_variable_declaration,
@@ -668,6 +668,9 @@ pub(super) fn check_switch_statement(
     // The labels of the cases already walked, for a `typeof` tag written twice.
     let mut earlier_tests: Vec<&Expression> = Vec::new();
     let mut pending_default = false;
+    // The state a clause falls through with, carried into the next clause that has a body: its
+    // entry is the union of that state and the one from its own labels.
+    let mut carried: Option<NarrowState> = None;
     let case_count = switch_stmt.cases.len();
     for (index, case) in switch_stmt.cases.iter().enumerate() {
         let is_last_case = index + 1 == case_count;
@@ -686,7 +689,7 @@ pub(super) fn check_switch_statement(
         if let Some(discriminant) = &discriminant {
             // A default grouped with other labels can be reached with any value,
             // so only a lone default or a set of plain case labels narrows.
-            let overlay = match (pending_default, pending_tests.is_empty()) {
+            let mut overlay = match (pending_default, pending_tests.is_empty()) {
                 (false, false) => {
                     let reached =
                         without_repeated_tags(discriminant, &pending_tests, &earlier_tests);
@@ -695,6 +698,13 @@ pub(super) fn check_switch_statement(
                 (true, true) => narrow_switch_default(discriminant, &all_tests, scoping, ctx),
                 _ => NarrowState::new(),
             };
+            // A clause entered from the one before it (falling through) holds both what its
+            // labels establish and what the earlier clause carried in.
+            if let (Some(earlier), Some(symbol)) = (&carried, discriminant_symbol(discriminant))
+                && let Some(entering) = carried_entry(ctx, symbol, &overlay, earlier)
+            {
+                overlay = entering;
+            }
             ctx.narrow.extend(overlay);
         }
         earlier_tests.append(&mut pending_tests);
@@ -712,6 +722,7 @@ pub(super) fn check_switch_statement(
                     Statement::BreakStatement(_) | Statement::ContinueStatement(_)
                 ) || super::support::statement_always_exits(last)
             });
+        carried = falls_through.then(|| ctx.narrow.clone());
         if falls_through {
             ctx.warning(
                 crate::diagnostic_messages::messages::flow_approximated("Switch fallthrough"),

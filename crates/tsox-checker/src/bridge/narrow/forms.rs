@@ -20,15 +20,31 @@ pub(super) fn resolve_all_literals(
 pub(super) fn resolve_all_typeof_tags(tests: &[&Expression]) -> Option<Vec<String>> {
     let mut tags = Vec::with_capacity(tests.len());
     for test in tests {
-        let Expression::StringLiteral(tag) = test else {
-            return None;
+        let tag = match test {
+            Expression::StringLiteral(tag) => tag.value.to_string(),
+            other => plain_template(other)?.to_string(),
         };
-        if !is_known_typeof_tag(&tag.value) {
+        if !is_known_typeof_tag(&tag) {
             return None;
         }
-        tags.push(tag.value.to_string());
+        tags.push(tag);
     }
     Some(tags)
+}
+
+// A template literal with no substitutions is the string literal it spells: `number` and
+// "number" are the same case label to tsc.
+pub(super) fn plain_template<'a>(expr: &'a Expression) -> Option<&'a str> {
+    match expr {
+        Expression::TemplateLiteral(template) if template.expressions.is_empty() => template
+            .quasis
+            .first()?
+            .value
+            .cooked
+            .as_ref()
+            .map(|cooked| cooked.as_str()),
+        _ => None,
+    }
 }
 
 // The literal-resolution half of literal_check, split out so the switch narrowing
@@ -46,7 +62,9 @@ pub(super) fn resolve_literal(expr: &Expression, arena: &mut TypeArena) -> Optio
         // `case null:` and `case undefined:` narrow like any other case.
         Expression::NullLiteral(_) => Some(arena.null()),
         Expression::Identifier(ident) if ident.name == "undefined" => Some(arena.undefined()),
-        _ => None,
+        other => {
+            plain_template(other).map(|text| arena.alloc(Type::StringLiteral(text.to_string())))
+        }
     }
 }
 

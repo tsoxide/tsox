@@ -57,7 +57,7 @@
 "compiler__declarationEmitWithComposite/foo/test.ts": {"v":"MATCH","lines":[]},
 "compiler__declarationEmitWithDefaultAsComputedName/main.ts": {"v":"MATCH","lines":[]},
 "compiler__declarationEmitWithDefaultAsComputedName/other.ts": {"v":"MATCH","lines":[]},
-"compiler__declarationEmitWithDefaultAsComputedName2/main.ts": {"v":"MATCH","lines":[]},
+"compiler__declarationEmitWithDefaultAsComputedName2/main.ts": {"v":"FALSE POSITIVE","lines":[{"line":3,"result":"fp","tsox":["TS2339 Property 'default' does not exist on type '{}'."],"tsc":[]}]},
 "compiler__declarationEmitWithDefaultAsComputedName2/other.ts": {"v":"MATCH","lines":[]},
 "compiler__declarationEmitWithInvalidPackageJsonTypings/p1/index.ts": {"v":"MESSAGE DIFFERS","lines":[{"line":8,"result":"message","tsox":["TS2345 Argument of type 'null' is not assignable to parameter of type '{ bar: () => number; }'."],"tsc":["TS2345 Argument of type 'null' is not assignable to parameter of type 'typeof import(\"/tmp/rsfetch/typescript-6.0.3/part-p02/compiler__declarationEmitWithInvalidPackageJsonTypings/p1/node_modules/csv-parse/lib/index\")'."]}]},
 "compiler__declarationFileOverwriteError/a.ts": {"v":"MATCH","lines":[]},

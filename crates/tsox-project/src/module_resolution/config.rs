@@ -468,6 +468,24 @@ impl ProjectConfig {
         &self.sources
     }
 
+    /// Whether the effective configuration asks for classic resolution: `moduleResolution` is
+    /// `classic`, or it is unset and `module` is one that defaults to it (AMD, UMD, System, ES2015).
+    /// Compared without case.
+    pub fn uses_classic(&self) -> bool {
+        let named = |name: &str| {
+            self.compiler_option(name)
+                .and_then(Json::as_str)
+                .map(|v| v.to_ascii_lowercase())
+        };
+        match named("moduleResolution") {
+            Some(value) => value == "classic",
+            None => matches!(
+                named("module").as_deref(),
+                Some("amd" | "umd" | "system" | "es2015" | "es6")
+            ),
+        }
+    }
+
     /// Whether the effective configuration asks for NodeNext rules: `moduleResolution` is
     /// `node16` or `nodenext`, or it is unset and `module` is. Compared without case.
     pub fn uses_node_next(&self) -> bool {
@@ -510,6 +528,11 @@ impl ProjectConfig {
             no_unchecked_indexed_access: flag("noUncheckedIndexedAccess").unwrap_or(false),
             allow_unreachable_code: flag("allowUnreachableCode").unwrap_or(true),
             allow_unreachable_code_set: flag("allowUnreachableCode").is_some(),
+            classic_module_resolution: self.uses_classic()
+                && !self
+                    .compiler_option("module")
+                    .and_then(Json::as_str)
+                    .is_some_and(|module| module.eq_ignore_ascii_case("commonjs")),
             use_unknown_in_catch_variables: flag("useUnknownInCatchVariables").unwrap_or(strict),
             exact_optional_property_types: flag("exactOptionalPropertyTypes").unwrap_or(false),
             no_property_access_from_index_signature: flag("noPropertyAccessFromIndexSignature")

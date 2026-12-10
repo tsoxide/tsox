@@ -34,6 +34,9 @@ pub struct CheckOptions {
     /// (so a side-effect-free comma operand is reported), and only an explicit `true` suppresses
     /// that report; `allow_unreachable_code` alone cannot tell the two apart.
     pub allow_unreachable_code_set: bool,
+    /// Whether unresolved imports are read under classic resolution, where tsc suggests the
+    /// NodeNext setting (TS2792) rather than the plain message (TS2307).
+    pub classic_module_resolution: bool,
     /// A catch variable is `unknown` rather than `any`; defaults to the value of `strict`.
     pub use_unknown_in_catch_variables: bool,
     /// `exactOptionalPropertyTypes`; independent of `strict`.
@@ -77,6 +80,7 @@ impl CheckOptions {
             no_unchecked_indexed_access: false,
             allow_unreachable_code: true,
             allow_unreachable_code_set: false,
+            classic_module_resolution: false,
             use_unknown_in_catch_variables: false,
             exact_optional_property_types: false,
             no_property_access_from_index_signature: false,
@@ -105,6 +109,7 @@ impl CheckOptions {
             no_property_access_from_index_signature: true,
             allow_unreachable_code: false,
             allow_unreachable_code_set: false,
+            classic_module_resolution: false,
             ..Self::typescript_defaults()
         }
     }
@@ -131,6 +136,7 @@ pub enum OptionField {
     NoUncheckedIndexedAccess,
     AllowUnreachableCode,
     AllowUnreachableCodeSet,
+    ClassicModuleResolution,
     UseUnknownInCatchVariables,
     ExactOptionalPropertyTypes,
     NoPropertyAccessFromIndexSignature,
@@ -143,7 +149,7 @@ pub enum OptionField {
 }
 
 impl OptionField {
-    pub const ALL: [OptionField; 21] = [
+    pub const ALL: [OptionField; 22] = [
         OptionField::Strict,
         OptionField::NoImplicitAny,
         OptionField::NoImplicitThis,
@@ -156,6 +162,7 @@ impl OptionField {
         OptionField::NoUncheckedIndexedAccess,
         OptionField::AllowUnreachableCode,
         OptionField::AllowUnreachableCodeSet,
+        OptionField::ClassicModuleResolution,
         OptionField::UseUnknownInCatchVariables,
         OptionField::ExactOptionalPropertyTypes,
         OptionField::NoPropertyAccessFromIndexSignature,
@@ -182,6 +189,7 @@ impl OptionField {
             OptionField::NoUncheckedIndexedAccess => "noUncheckedIndexedAccess",
             OptionField::AllowUnreachableCode => "allowUnreachableCode",
             OptionField::AllowUnreachableCodeSet => "allowUnreachableCode (written)",
+            OptionField::ClassicModuleResolution => "classic module resolution",
             OptionField::UseUnknownInCatchVariables => "useUnknownInCatchVariables",
             OptionField::ExactOptionalPropertyTypes => "exactOptionalPropertyTypes",
             OptionField::NoPropertyAccessFromIndexSignature => "noPropertyAccessFromIndexSignature",
@@ -212,6 +220,7 @@ impl CheckOptions {
             OptionField::NoUncheckedIndexedAccess => self.no_unchecked_indexed_access,
             OptionField::AllowUnreachableCode => self.allow_unreachable_code,
             OptionField::AllowUnreachableCodeSet => self.allow_unreachable_code_set,
+            OptionField::ClassicModuleResolution => self.classic_module_resolution,
             OptionField::UseUnknownInCatchVariables => self.use_unknown_in_catch_variables,
             OptionField::ExactOptionalPropertyTypes => self.exact_optional_property_types,
             OptionField::NoPropertyAccessFromIndexSignature => {
@@ -293,6 +302,7 @@ mod read_tests {
             no_unchecked_indexed_access: true,
             allow_unreachable_code: true,
             allow_unreachable_code_set: true,
+            classic_module_resolution: true,
             use_unknown_in_catch_variables: true,
             exact_optional_property_types: true,
             no_property_access_from_index_signature: true,

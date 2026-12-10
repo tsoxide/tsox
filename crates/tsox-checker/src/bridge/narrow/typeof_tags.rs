@@ -5,7 +5,7 @@ use super::*;
 pub(super) fn is_known_typeof_tag(tag: &str) -> bool {
     matches!(
         tag,
-        "string" | "number" | "boolean" | "bigint" | "undefined" | "object" | "function"
+        "string" | "number" | "boolean" | "bigint" | "symbol" | "undefined" | "object" | "function"
     )
 }
 
@@ -34,11 +34,24 @@ pub(super) fn matches_typeof_tag(arena: &TypeArena, id: TypeId, tag: &str) -> bo
 // them to never would turn a gap in this checker's model into errors on valid
 // source. A lone (non-union) type is handled as a one-member union, so one that
 // does not match still ends up as never.
+// The global `Function` type, which `typeof x === "function"` narrows an unknown `x` to. Looked up
+// before a narrowing callback runs, since the callback has only the arena.
+pub(super) fn global_function_type(ctx: &mut CheckContext<'_, '_>, tag: &str) -> Option<TypeId> {
+    if tag != "function" {
+        return None;
+    }
+    match ctx.namespace.resolve("Function", &mut ctx.arena) {
+        Resolution::Resolved(id) => Some(id),
+        _ => None,
+    }
+}
+
 pub(super) fn narrow_by_typeof(
     arena: &mut TypeArena,
     id: TypeId,
     tag: &str,
     want_match: bool,
+    function: Option<TypeId>,
 ) -> TypeId {
     let members = union_members(arena, id).unwrap_or_else(|| vec![id]);
     let mut kept = Vec::with_capacity(members.len());
@@ -55,6 +68,14 @@ pub(super) fn narrow_by_typeof(
                 (false, Ok(narrowed)) => kept.push(narrowed),
                 _ => kept.push(member),
             }
+            continue;
+        }
+        // A type parameter is narrowed by its constraint, as tsc does: a branch the constraint
+        // can be stays, and a branch it cannot be drops the parameter.
+        if let Type::GenericParameter(_, _, Some(bound)) = *arena.get(member)
+            && let Some(narrowed) = narrow_by_bound(arena, member, bound, tag, want_match)
+        {
+            kept.push(narrowed);
             continue;
         }
         let opaque = matches!(
@@ -83,7 +104,7 @@ pub(super) fn narrow_by_typeof(
                     kept.push(arena.alloc(Type::NonPrimitive));
                     kept.push(arena.null());
                 } else {
-                    kept.push(primitive_for_tag(arena, tag).unwrap_or(member));
+                    kept.push(primitive_for_tag(arena, tag).or(function).unwrap_or(member));
                 }
             } else {
                 kept.push(member);
@@ -103,5 +124,68 @@ pub(super) fn primitive_for_tag(arena: &TypeArena, tag: &str) -> Option<TypeId> 
         "bigint" => Some(arena.bigint()),
         "undefined" => Some(arena.undefined()),
         _ => None,
+    }
+}
+
+// Whether a typeof tag can hold for a value of this type. A type with a call signature is a
+// function, and not an object; a type with none is an object for the `object` tag.
+fn typeof_fits(arena: &TypeArena, id: TypeId, tag: &str) -> bool {
+    match tag {
+        "function" => is_callable(arena, id),
+        "object" => !is_callable(arena, id) && matches_typeof_tag(arena, id, "object"),
+        _ => matches_typeof_tag(arena, id, tag),
+    }
+}
+
+fn is_callable(arena: &TypeArena, id: TypeId) -> bool {
+    match arena.get(id) {
+        Type::Function(_) => true,
+        Type::Intersection(parts) => parts.iter().any(|part| is_callable(arena, *part)),
+        _ => false,
+    }
+}
+
+// The narrowing of a type parameter by its constraint, or `None` when the constraint says
+// nothing (an unconstrained parameter, or one bound by `any`, `unknown` or another parameter).
+fn narrow_by_bound(
+    arena: &mut TypeArena,
+    member: TypeId,
+    bound: TypeId,
+    tag: &str,
+    want_match: bool,
+) -> Option<TypeId> {
+    let concrete = |id: TypeId| {
+        !matches!(
+            arena.get(id),
+            Type::Any | Type::Unknown | Type::Error | Type::GenericParameter(..)
+        )
+    };
+    let members = union_members(arena, bound).unwrap_or_else(|| vec![bound]);
+    if !members.iter().all(|&id| concrete(id)) {
+        return None;
+    }
+    if want_match {
+        let fits = members.iter().any(|&id| typeof_fits(arena, id, tag));
+        return Some(if fits { member } else { arena.never() });
+    }
+    if primitive_for_tag(arena, tag).is_some() {
+        let remaining: Vec<TypeId> = members
+            .iter()
+            .copied()
+            .filter(|&id| !typeof_fits(arena, id, tag))
+            .collect();
+        if remaining.len() == members.len() {
+            return Some(member);
+        }
+        let rest = arena.alloc_union(remaining);
+        return Some(match arena.alloc_intersection(vec![member, rest]) {
+            Ok(narrowed) => narrowed,
+            Err(_) => member,
+        });
+    }
+    if members.iter().all(|&id| typeof_fits(arena, id, tag)) {
+        Some(arena.never())
+    } else {
+        Some(member)
     }
 }

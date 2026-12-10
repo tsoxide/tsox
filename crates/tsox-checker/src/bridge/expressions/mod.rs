@@ -18,6 +18,7 @@ mod functions;
 mod logical;
 mod members;
 mod objects;
+pub(in crate::bridge) use objects::contains_bigint_key;
 mod spelling;
 mod truthiness;
 

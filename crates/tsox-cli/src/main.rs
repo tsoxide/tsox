@@ -491,6 +491,7 @@ fn check_with_modules(
         Some(config) => (
             ModuleResolver::with_tsconfig(config.config_file())
                 .with_node_next(config.uses_node_next())
+                .with_classic(config.uses_classic())
                 .with_no_lib(config.effective_compiler_options().no_lib),
             Some(config.root().to_path_buf()),
         ),

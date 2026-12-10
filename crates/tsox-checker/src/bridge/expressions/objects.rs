@@ -63,7 +63,6 @@ pub(super) fn infer_object_expression_type(
         // `key: bigint` is TS2464, not an unsupported-property warning. Inspect it once here
         // and leave all other computed key forms to the existing conservative shape policy.
         if property.computed
-            && matches!(&property.key, PropertyKey::Identifier(_))
             && let Some(key_expression) = property.key.as_expression()
         {
             let key_type = infer_expression_type(key_expression, scoping, ctx);
@@ -158,9 +157,20 @@ pub(super) fn infer_object_expression_type(
     ctx.arena.alloc(Type::Object(ObjectType::new(properties)))
 }
 
-fn contains_bigint_key(arena: &crate::arena::TypeArena, type_id: TypeId) -> bool {
+pub(in crate::bridge) fn contains_bigint_key(
+    arena: &crate::arena::TypeArena,
+    type_id: TypeId,
+) -> bool {
     match arena.get(type_id) {
-        Type::BigInt => true,
+        Type::BigInt
+        | Type::Boolean
+        | Type::BooleanLiteral(_)
+        | Type::Null
+        | Type::Undefined
+        | Type::Void
+        | Type::Array(_)
+        | Type::Tuple(_)
+        | Type::Function(_) => true,
         Type::Union(members) => members
             .iter()
             .any(|member| contains_bigint_key(arena, *member)),
@@ -258,22 +268,48 @@ fn upsert_property(properties: &mut Vec<PropertyEntry>, entry: PropertyEntry) {
 // The tuple an expected type asks for: the type itself, or the one tuple member of a union
 // (`[string, number] | null`). Two tuple members leave the choice open, so no tuple.
 fn tuple_in_context(
-    ctx: &CheckContext<'_, '_>,
+    ctx: &mut CheckContext<'_, '_>,
     expected: TypeId,
 ) -> Option<Vec<crate::types::TupleElement>> {
-    match ctx.arena.get(expected) {
-        Type::Tuple(elements) => Some(elements.clone()),
+    match ctx.arena.get(expected).clone() {
+        Type::Tuple(elements) => Some(elements),
         Type::Union(members) => {
-            let mut found = None;
-            for &member in members {
+            // Several tuple members (`[A, number] | [number, A]`): tsc types each element against
+            // the union of the members' element types at its position. Only fixed-length tuples
+            // merge this way; a rest element keeps the context to a single tuple.
+            let mut tuples = Vec::new();
+            for &member in &members {
                 if let Type::Tuple(elements) = ctx.arena.get(member) {
-                    if found.is_some() {
-                        return None;
-                    }
-                    found = Some(elements.clone());
+                    tuples.push(elements.clone());
                 }
             }
-            found
+            match tuples.len() {
+                0 => None,
+                1 => tuples.pop(),
+                _ => {
+                    if tuples
+                        .iter()
+                        .any(|t| t.iter().any(|e| e.rest || e.optional))
+                    {
+                        return None;
+                    }
+                    let length = tuples.iter().map(Vec::len).max()?;
+                    let mut merged = Vec::with_capacity(length);
+                    for position in 0..length {
+                        let types: Vec<TypeId> = tuples
+                            .iter()
+                            .filter_map(|t| t.get(position).map(|e| e.type_id))
+                            .collect();
+                        let type_id = ctx.arena.alloc_union(types);
+                        merged.push(crate::types::TupleElement {
+                            type_id,
+                            optional: false,
+                            rest: false,
+                        });
+                    }
+                    Some(merged)
+                }
+            }
         }
         _ => None,
     }

@@ -45,6 +45,37 @@ pub(in crate::bridge) fn report_class_surface(
     class: &oxc_ast::ast::Class<'_>,
     ctx: &mut CheckContext<'_, '_>,
 ) {
+    // A static member named `prototype` clashes with the constructor's own `prototype`.
+    if let Some(class_name) = class.id.as_ref().map(|id| id.name.as_str()) {
+        for element in &class.body.body {
+            let (key, is_method) = match element {
+                ClassElement::PropertyDefinition(p) if p.r#static => (&p.key, false),
+                ClassElement::MethodDefinition(m)
+                    if m.r#static && matches!(m.kind, MethodDefinitionKind::Method) =>
+                {
+                    (&m.key, true)
+                }
+                _ => continue,
+            };
+            if key.static_name().as_deref() == Some("prototype") {
+                ctx.error(
+                    crate::diagnostic_messages::messages::static_property_builtin_conflict(
+                        "prototype",
+                        class_name,
+                    ),
+                    key.span(),
+                );
+                if is_method {
+                    ctx.error(
+                        crate::diagnostic_messages::messages::duplicate_type_declaration(
+                            "prototype",
+                        ),
+                        key.span(),
+                    );
+                }
+            }
+        }
+    }
     // Reported up front, before anything below can bail out, so a class this
     // checker treats as wholly unsupported still gets its untyped parameters
     // flagged the way tsc would.
@@ -94,12 +125,46 @@ pub(in crate::bridge) fn report_class_surface(
     ctx.namespace.pop_type_params(type_param_scope);
 }
 
+// TS2464: a computed member name must be a string, number, symbol or any.
+fn check_computed_member_names(
+    class: &oxc_ast::ast::Class<'_>,
+    scoping: &Scoping,
+    ctx: &mut CheckContext<'_, '_>,
+) {
+    if class.declare || ctx.ambient_depth > 0 {
+        return;
+    }
+    for element in &class.body.body {
+        let (key, computed, skip) = match element {
+            ClassElement::PropertyDefinition(p) => {
+                (&p.key, p.computed, p.declare || p.r#type.is_abstract())
+            }
+            ClassElement::MethodDefinition(m) => (&m.key, m.computed, m.r#type.is_abstract()),
+            _ => continue,
+        };
+        if !computed || skip {
+            continue;
+        }
+        let Some(expression) = key.as_expression() else {
+            continue;
+        };
+        let key_type = infer_expression_type(expression, scoping, ctx);
+        if super::super::expressions::contains_bigint_key(&ctx.arena, key_type) {
+            ctx.error(
+                crate::diagnostic_messages::messages::computed_property_name_type_invalid(),
+                expression.span(),
+            );
+        }
+    }
+}
+
 pub(super) fn check_class_declaration(
     class: &oxc_ast::ast::Class<'_>,
     scoping: &Scoping,
     ctx: &mut CheckContext<'_, '_>,
 ) {
     report_class_surface(class, ctx);
+    check_computed_member_names(class, scoping, ctx);
 
     let Some(name) = class.id.as_ref() else {
         return;

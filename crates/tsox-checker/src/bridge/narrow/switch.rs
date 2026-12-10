@@ -130,7 +130,14 @@ pub(super) fn narrow_switch_case_inner(
             };
             let mut parts = Vec::with_capacity(tags.len());
             for tag in &tags {
-                parts.push(narrow_by_typeof(&mut ctx.arena, current, tag, true));
+                let function = global_function_type(ctx, tag);
+                parts.push(narrow_by_typeof(
+                    &mut ctx.arena,
+                    current,
+                    tag,
+                    true,
+                    function,
+                ));
             }
             let narrowed = ctx.arena.alloc_union(parts);
             NarrowState::from_single(*symbol_id, narrowed)
@@ -201,10 +208,15 @@ pub(super) fn narrow_switch_default_inner(
                 return NarrowState::new();
             };
             for test in tests {
-                if let Expression::StringLiteral(tag) = test
-                    && is_known_typeof_tag(&tag.value)
+                let tag = match test {
+                    Expression::StringLiteral(tag) => Some(tag.value.as_str()),
+                    other => plain_template(other),
+                };
+                if let Some(tag) = tag
+                    && is_known_typeof_tag(tag)
                 {
-                    narrowed = narrow_by_typeof(&mut ctx.arena, narrowed, &tag.value, false);
+                    let function = global_function_type(ctx, tag);
+                    narrowed = narrow_by_typeof(&mut ctx.arena, narrowed, tag, false, function);
                 }
             }
             NarrowState::from_single(*symbol_id, narrowed)
@@ -238,14 +250,24 @@ pub fn switch_is_exhaustive(
         let Some(tags) = resolve_all_typeof_tags(tests) else {
             return false;
         };
-        let Some(mut remaining) = current_type(ctx, *symbol_id) else {
+        let Some(current) = current_type(ctx, *symbol_id) else {
             return false;
         };
-        if let Type::GenericParameter(_, _, Some(constraint)) = *ctx.arena.get(remaining) {
-            remaining = constraint;
-        }
+        // A constrained type parameter is judged by its constraint, member by member: the cases
+        // that cover the constraint cover the parameter (`X extends L | number` is covered by a
+        // callable case, an object case and a number case).
+        let members = union_members(&ctx.arena, current).unwrap_or_else(|| vec![current]);
+        let judged: Vec<TypeId> = members
+            .iter()
+            .map(|&member| match *ctx.arena.get(member) {
+                Type::GenericParameter(_, _, Some(constraint)) => constraint,
+                _ => member,
+            })
+            .collect();
+        let mut remaining = ctx.arena.alloc_union(judged);
         for tag in &tags {
-            remaining = narrow_by_typeof(&mut ctx.arena, remaining, tag, false);
+            let function = global_function_type(ctx, tag);
+            remaining = narrow_by_typeof(&mut ctx.arena, remaining, tag, false, function);
         }
         return matches!(ctx.arena.get(remaining), Type::Never);
     }
@@ -313,7 +335,7 @@ pub fn without_repeated_tags<'a, 'ast>(
     }
     let tag_of = |test: &Expression| match test {
         Expression::StringLiteral(tag) => Some(tag.value.to_string()),
-        _ => None,
+        other => plain_template(other).map(str::to_string),
     };
     let mut seen: Vec<String> = earlier.iter().filter_map(|test| tag_of(test)).collect();
     let mut kept = Vec::with_capacity(tests.len());
@@ -328,4 +350,33 @@ pub fn without_repeated_tags<'a, 'ast>(
         }
     }
     kept
+}
+
+// The symbol a switch narrows by whole, when it is a plain variable (`switch (x)`, `switch
+// (typeof x)`). A property discriminant narrows its object and is not carried here.
+pub fn discriminant_symbol(discriminant: &SwitchDiscriminant) -> Option<SymbolId> {
+    match discriminant {
+        SwitchDiscriminant::Identifier(symbol_id) | SwitchDiscriminant::Typeof(symbol_id) => {
+            Some(*symbol_id)
+        }
+        SwitchDiscriminant::Property(..) | SwitchDiscriminant::True => None,
+    }
+}
+
+// The entry state of a clause reached by falling through from the one before it, as the union of
+// what its own labels narrow the symbol to (`direct`) and what the earlier clause carried in
+// (`carried`). `None` when the symbol has no type to union with.
+pub fn carried_entry(
+    ctx: &mut CheckContext<'_, '_>,
+    symbol_id: SymbolId,
+    direct: &NarrowState,
+    carried: &NarrowState,
+) -> Option<NarrowState> {
+    let outer = current_type(ctx, symbol_id)?;
+    let direct_type = direct.get(symbol_id).unwrap_or(outer);
+    let carried_type = carried.get(symbol_id).unwrap_or(outer);
+    let merged = ctx.arena.alloc_union(vec![direct_type, carried_type]);
+    let mut entering = direct.clone();
+    entering.extend(NarrowState::from_single(symbol_id, merged));
+    Some(entering)
 }
