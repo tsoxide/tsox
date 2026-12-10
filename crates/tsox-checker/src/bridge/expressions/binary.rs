@@ -140,14 +140,16 @@ pub(super) fn strip_possibly_nullish(
             continue;
         }
         let name = entity_name(expr);
-        ctx.error(
-            crate::diagnostic_messages::messages::possibly_nullish(
-                name.as_deref(),
-                has_null,
-                has_undefined,
-            ),
-            expr.span(),
-        );
+        if ctx.option(crate::check_options::OptionField::StrictNullChecks) {
+            ctx.error(
+                crate::diagnostic_messages::messages::possibly_nullish(
+                    name.as_deref(),
+                    has_null,
+                    has_undefined,
+                ),
+                expr.span(),
+            );
+        }
         result[index] = rest;
     }
     (result[0], result[1])

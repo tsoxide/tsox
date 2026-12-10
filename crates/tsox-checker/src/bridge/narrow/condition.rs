@@ -196,13 +196,14 @@ pub(super) fn narrow_condition_by_path(
                     if !is_known_typeof_tag(&tag) {
                         return empty_pair();
                     }
+                    let function = global_function_type(ctx, &tag);
                     return by_path(
                         ctx,
                         scoping,
                         &unary.argument,
                         target,
                         move |arena, current, want| {
-                            narrow_by_typeof(arena, current, &tag, want != negated)
+                            narrow_by_typeof(arena, current, &tag, want != negated, function)
                         },
                     );
                 }

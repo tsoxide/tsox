@@ -28,16 +28,16 @@ itself and can differ from `tsc`: it misses some errors (gaps) and, less often, 
 `tsc` does not (a false positive).
 
 How close it is to `tsc` is measured, not claimed. Every change is run over TypeScript's own test
-suite (every case of release **v6.0.3**: 10,083 single-file cases and 2,313 multi-file or JSX cases, 14,274 files) and compared with a recorded map
+suite (release **v6.0.3**: 14,274 files, made of 10,083 single-file cases and 4,191 project cases) and compared with a recorded map
 of what `tsc` says:
 
 <!-- corpus-status:start -->
 | | |
 | --- | --- |
-| Files where tsox and tsc agree exactly | **8,596 of 14,274** (60.2%) |
-| Lines with a diagnostic from either side | 41,158, of which 21,732 agree |
-| Gaps (tsc reports, tsox misses) | 13,544 lines; most often TS2322 (1205), TS7006 (704), TS2339 (698), TS7026 (696), TS1005 (661) |
-| False positives (tsox reports, tsc does not) | 1,829 lines; most often TS2322 (608), TS2339 (379), TS2345 (315), TS2349 (70), TS18048 (40) |
+| Files where tsox and tsc agree exactly | **8,729 of 14,274** (61.2%) |
+| Lines with a diagnostic from either side | 41,000, of which 22,208 agree |
+| Gaps (tsc reports, tsox misses) | 12,917 lines; most often TS2322 (1167), TS2339 (697), TS7006 (684), TS7026 (668), TS1005 (577) |
+| False positives (tsox reports, tsc does not) | 1,671 lines; most often TS2322 (559), TS2339 (366), TS2345 (266), TS18048 (38), TS2349 (32) |
 | Corpus | TypeScript v6.0.3, recorded in `tests/corpus/typescript-6.0.3` |
 <!-- corpus-status:end -->
 
@@ -118,7 +118,14 @@ cargo test --workspace --all-features                # tests only
 
 cargo xtask corpus fetch                      # TypeScript's test suite, by tag
 cargo xtask corpus run && cargo xtask corpus verify    # the corpus map
+cargo xtask corpus update                             # after an improvement: rewrite the map
+cargo xtask corpus status --readme                    # refresh the numbers in Status
 ```
+
+The corpus map is a gate. `corpus verify` exits 1 when a change makes any file worse, and exits 3 when
+nothing got worse but the map is out of date. A change that makes tsox agree with `tsc` more often must
+therefore update `tests/corpus/` in the same commit, or the **Corpus map** check fails. Run `corpus update`,
+review the diff, and commit it with the code. The README numbers are regenerated from the map the same way.
 
 The checks that gate a merge are described in [contributing](docs/contributing.md) and
 [the corpus map](docs/corpus.md).

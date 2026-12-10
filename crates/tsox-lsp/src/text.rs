@@ -111,11 +111,19 @@ impl LineMap {
 pub struct Document {
     pub version: i32,
     pub text: String,
+    /// Where the lines of `text` start; kept in step with it, so a request does not scan the
+    /// text again to find a position.
+    pub lines: LineMap,
 }
 
 impl Document {
     pub fn new(version: i32, text: String) -> Self {
-        Self { version, text }
+        let lines = LineMap::new(&text);
+        Self {
+            version,
+            text,
+            lines,
+        }
     }
 
     /// Applies the changes of one didChange, in order, and takes the new version. A change
@@ -124,12 +132,15 @@ impl Document {
     pub fn apply_changes(&mut self, version: i32, changes: Vec<TextDocumentContentChangeEvent>) {
         for change in changes {
             match change.range {
-                None => self.text = change.text,
+                None => {
+                    self.text = change.text;
+                    self.lines = LineMap::new(&self.text);
+                }
                 Some(range) => {
-                    let map = LineMap::new(&self.text);
-                    let start = map.offset(&self.text, range.start);
-                    let end = map.offset(&self.text, range.end).max(start);
+                    let start = self.lines.offset(&self.text, range.start);
+                    let end = self.lines.offset(&self.text, range.end).max(start);
                     self.text.replace_range(start..end, &change.text);
+                    self.lines = LineMap::new(&self.text);
                 }
             }
         }

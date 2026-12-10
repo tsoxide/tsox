@@ -9,9 +9,7 @@ use crate::arena::{TypeArena, TypeId};
 use crate::fxhash::{FxHashMap, FxHasher};
 use crate::portable::ImportedParam;
 use crate::semantic::substitute_type_params;
-use crate::type_annotation::{
-    resolve_function_params, resolve_object_members, resolve_ts_type, resolve_type_annotation,
-};
+use crate::type_annotation::{resolve_function_params, resolve_ts_type, resolve_type_annotation};
 use crate::types::{FileId, ObjectType, PropertyEntry, Type, TypeParameterId};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -416,22 +414,6 @@ fn class_member_span(class: &Class<'_>, name: &str) -> Option<Span> {
             if static_member_name(&method.key).as_deref() == Some(name)
                 && !method.r#static
                 && method.kind != MethodDefinitionKind::Constructor =>
-        {
-            Some(method.span())
-        }
-        _ => None,
-    })
-}
-
-fn interface_member_span(part: &TSInterfaceDeclaration<'_>, name: &str) -> Option<Span> {
-    part.body.body.iter().find_map(|member| match member {
-        TSSignature::TSPropertySignature(property)
-            if static_member_name(&property.key).as_deref() == Some(name) =>
-        {
-            Some(property.span())
-        }
-        TSSignature::TSMethodSignature(method)
-            if static_member_name(&method.key).as_deref() == Some(name) =>
         {
             Some(method.span())
         }
@@ -1101,11 +1083,13 @@ impl<'a> TypeNamespace<'a> {
     // interface's own, which win on a repeated name. A base that is not a plain object type, or
     // that cannot be resolved (circular, undeclared, an array, a union), leaves the whole interface
     // unresolvable: it sees less and never invents an error.
-    // Cost: an interface that extends a class or an array is not modelled.
+    // An array base adds the numeric index and the members of an array, typed `any`.
+    // Cost: an interface that extends a class is not modelled.
     fn with_interface_bases(
         &mut self,
         own: TypeId,
         bases: &[&oxc_ast::ast::TSInterfaceHeritage<'_>],
+        array_bases: &mut Vec<TypeId>,
         arena: &mut TypeArena,
     ) -> Option<TypeId> {
         let (own_properties, own_string_index, own_number_index) = match arena.get(own) {
@@ -1116,9 +1100,11 @@ impl<'a> TypeNamespace<'a> {
             ),
             _ => return None,
         };
-        let mut properties: Vec<PropertyEntry> = Vec::new();
+        let mut slots = PropertySlots::default();
         let mut string_index = None;
         let mut number_index = None;
+        // An array base is kept as an array, as a class's is: the interface is `Array<E>` and
+        // what it adds, so it is assignable where an array is wanted and indexes as one.
         for heritage in bases {
             let base = crate::type_annotation::resolve_interface_base(heritage, self, arena)?;
             let inherited = match arena.get(base) {
@@ -1127,17 +1113,37 @@ impl<'a> TypeNamespace<'a> {
                     number_index = object.number_index.clone().or(number_index.take());
                     object.properties.to_vec()
                 }
+                // An array base gives the interface its numeric index and the members of an
+                // array, typed `any` (`length` a number): what is done with them is unchecked,
+                // which loses errors and never invents one.
+                Type::Array(_) => {
+                    if !array_bases.contains(&base) {
+                        array_bases.push(base);
+                    }
+                    Vec::new()
+                }
                 _ => return None,
             };
             for property in inherited {
-                properties.retain(|existing| existing.name != property.name);
-                properties.push(property);
+                slots.put(property);
             }
         }
         for property in own_properties {
-            properties.retain(|existing| existing.name != property.name);
-            properties.push(property);
+            // A numeric member of an interface that extends an array (`0: string`): redundant
+            // when it is the element type, a narrower claim the array representation cannot
+            // carry otherwise, so the interface stays unresolved (it reads leniently).
+            if property.name.bytes().all(|b| b.is_ascii_digit()) && !property.name.is_empty() {
+                let Some(&Type::Array(element)) = array_bases.first().map(|&a| arena.get(a)) else {
+                    return None;
+                };
+                if property.optional || !arena.structurally_equal(property.type_id, element) {
+                    return None;
+                }
+                continue;
+            }
+            slots.put(property);
         }
+        let properties = slots.finish();
         Some(
             arena.alloc(Type::Object(ObjectType::new(properties).with_indexes(
                 own_string_index.or(string_index),
@@ -2029,24 +2035,40 @@ impl<'a> TypeNamespace<'a> {
         // The call and construct signatures of every part: functions, kept apart from the
         // named members and put back beside them once the parts are merged.
         let mut signatures: Vec<TypeId> = Vec::new();
+        let mut array_bases: Vec<TypeId> = Vec::new();
+        let mut by_name: FxHashMap<String, usize> = properties
+            .iter()
+            .enumerate()
+            .map(|(at, p)| (p.name.to_string(), at))
+            .collect();
         for part in parts {
+            let part_spans: FxHashMap<String, Span> = {
+                let mut spans = FxHashMap::default();
+                for (name, span) in interface_member_spans(part) {
+                    spans.entry(name).or_insert(span);
+                }
+                spans
+            };
             let members: Vec<&TSSignature> = part.body.body.iter().collect();
-            let own = resolve_object_members(&members, self, arena)?;
+            let own =
+                crate::type_annotation::resolve_object_members_with(&members, self, arena, true)?;
             let (own_signatures, own) = split_signatures(arena, own);
             signatures.extend(own_signatures);
             let bases: Vec<&oxc_ast::ast::TSInterfaceHeritage> = part.extends.iter().collect();
             let shape = if bases.is_empty() {
                 own
             } else {
-                self.with_interface_bases(own, &bases, arena)?
+                self.with_interface_bases(own, &bases, &mut array_bases, arena)?
             };
             let incoming_properties = take_shape_members(arena, shape, &mut merged_indexes)?;
             for incoming in &incoming_properties {
-                let incoming_span =
-                    interface_member_span(part, &incoming.name).unwrap_or_else(|| part.span());
-                if let Some(existing) = properties
-                    .iter_mut()
-                    .find(|existing| existing.name == incoming.name)
+                let incoming_span = part_spans
+                    .get(incoming.name.as_ref())
+                    .copied()
+                    .unwrap_or_else(|| part.span());
+                if let Some(existing) = by_name
+                    .get(incoming.name.as_ref())
+                    .map(|&at| &mut properties[at])
                 {
                     if existing.is_method && incoming.is_method {
                         if let Ok(overload) =
@@ -2078,6 +2100,7 @@ impl<'a> TypeNamespace<'a> {
                         }
                     }
                 } else {
+                    by_name.insert(incoming.name.to_string(), properties.len());
                     properties.push(incoming.clone());
                     property_spans.insert(incoming.name.to_string(), incoming_span);
                 }
@@ -2085,15 +2108,23 @@ impl<'a> TypeNamespace<'a> {
         }
         let bare = properties.is_empty() && merged_indexes.iter().all(Option::is_none);
         let shape = alloc_with_indexes(arena, properties, merged_indexes);
+        // An array base stays an array (as a class's does): the interface is `Array<E>` and what
+        // it adds, so it is assignable where an array is wanted and indexes as one.
+        let mut members = array_bases;
         if signatures.is_empty() {
-            return Some(shape);
+            if members.is_empty() {
+                return Some(shape);
+            }
+            members.push(shape);
+            return arena.alloc_intersection(members).ok().or(Some(shape));
         }
         if !bare {
             signatures.push(shape);
         }
-        match signatures.len() {
-            1 => Some(signatures[0]),
-            _ => arena.alloc_intersection(signatures).ok(),
+        members.extend(signatures);
+        match members.len() {
+            1 => Some(members[0]),
+            _ => arena.alloc_intersection(members).ok(),
         }
     }
 
@@ -2691,4 +2722,25 @@ fn is_typed_array_name(name: &str) -> bool {
             | "BigInt64Array"
             | "BigUint64Array"
     )
+}
+
+/// Properties in the order they were put, a later one of the same name replacing the earlier
+/// and taking its place at the end: what `retain` then `push` gave, in constant time.
+#[derive(Default)]
+struct PropertySlots {
+    slots: Vec<Option<PropertyEntry>>,
+    at: FxHashMap<String, usize>,
+}
+
+impl PropertySlots {
+    fn put(&mut self, property: PropertyEntry) {
+        if let Some(old) = self.at.insert(property.name.to_string(), self.slots.len()) {
+            self.slots[old] = None;
+        }
+        self.slots.push(Some(property));
+    }
+
+    fn finish(self) -> Vec<PropertyEntry> {
+        self.slots.into_iter().flatten().collect()
+    }
 }

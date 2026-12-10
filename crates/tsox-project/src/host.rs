@@ -5,7 +5,7 @@
 use std::io;
 use std::path::Path;
 
-use tsox_base::host::Host;
+use tsox_base::host::{Host, HostStat};
 
 /// Reads the real file system. It keeps no cache of its own; the CLI's disk cache is a
 /// separate `Host` wrapper that is added when the CLI is moved onto this trait.
@@ -15,6 +15,22 @@ pub struct FsHost;
 impl Host for FsHost {
     fn read_to_string(&self, path: &Path) -> io::Result<String> {
         std::fs::read_to_string(path)
+    }
+
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        std::fs::read(path)
+    }
+
+    fn stat(&self, path: &Path) -> io::Result<HostStat> {
+        let metadata = std::fs::metadata(path)?;
+        Ok(HostStat {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+        })
+    }
+
+    fn now(&self) -> Option<std::time::SystemTime> {
+        Some(std::time::SystemTime::now())
     }
 
     fn is_file(&self, path: &Path) -> bool {
@@ -29,6 +45,18 @@ impl Host for FsHost {
         Ok(std::fs::read_dir(path)?
             .filter_map(|entry| entry.ok())
             .map(|entry| entry.path())
+            .collect())
+    }
+
+    fn list_dir(&self, path: &Path) -> io::Result<Vec<(std::path::PathBuf, bool)>> {
+        Ok(std::fs::read_dir(path)?
+            .filter_map(|entry| entry.ok())
+            .filter_map(|entry| {
+                // The kind comes from the listing, and a link is not followed: the same as
+                // asking the entry for its file type.
+                let is_dir = entry.file_type().ok()?.is_dir();
+                Some((entry.path(), is_dir))
+            })
             .collect())
     }
 

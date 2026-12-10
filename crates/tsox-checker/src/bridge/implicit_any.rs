@@ -21,6 +21,10 @@ use crate::diagnostic_messages::messages;
 use super::context::CheckContext;
 
 pub fn report_implicit_any<'ast>(program: &Program<'ast>, ctx: &mut CheckContext<'ast, '_>) {
+    // Every report of this pass is "implicitly has an 'any' type": nothing without the option.
+    if !ctx.option(crate::check_options::OptionField::NoImplicitAny) {
+        return;
+    }
     let mut walker = Walker {
         ctx,
         source: program.source_text,

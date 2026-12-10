@@ -8,6 +8,8 @@ mod declare;
 mod decorators;
 mod duplicate_members;
 mod duplicates;
+#[cfg(feature = "insight")]
+pub mod effects;
 mod expando;
 mod exports;
 mod expressions;
@@ -15,6 +17,8 @@ pub mod flow;
 pub mod flow_shadow;
 mod implicit_any;
 mod imports;
+#[cfg(feature = "insight")]
+pub mod item_tree;
 pub(crate) mod lazy;
 mod model;
 mod narrow;
@@ -154,6 +158,10 @@ pub fn check_file(
     ctx.cancel = cancel.cloned();
     ctx.imports = imports;
     ctx.options = options;
+    let nullish = !ctx.option(crate::check_options::OptionField::StrictNullChecks);
+    ctx.arena.set_nullish_everywhere(nullish);
+    let bivariant = !ctx.option(crate::check_options::OptionField::StrictFunctionTypes);
+    ctx.arena.set_bivariant_functions(bivariant);
     ctx.probe = probe.map(|request| ProbeState::new(request.offset()));
 
     declare_phase(&program, semantic.scoping(), &mut ctx);
@@ -521,9 +529,31 @@ fn publish(ctx: &mut CheckContext<'_, '_>) -> (Vec<Diagnostic>, CheckMetrics) {
 // their code.
 #[tracing::instrument(skip_all, fields(file_name))]
 pub fn check_program(source: &str, file_name: &str) -> Result<Vec<Diagnostic>, CheckerError> {
+    check_program_with_options(
+        source,
+        file_name,
+        crate::check_options::CheckOptions::default(),
+    )
+}
+
+// The one-shot entry under explicit compiler options. `check_program` is this with the
+// historical default options, kept so existing callers do not change behavior.
+#[tracing::instrument(skip_all, fields(file_name))]
+pub fn check_program_with_options(
+    source: &str,
+    file_name: &str,
+    options: crate::check_options::CheckOptions,
+) -> Result<Vec<Diagnostic>, CheckerError> {
     let run = || {
         let mut arena = TypeArena::new();
-        Ok(check_program_with_state(source, file_name, FileId::ROOT, &mut arena)?.0)
+        let env = FileEnv {
+            options,
+            ..FileEnv::default()
+        };
+        match check_file(source, file_name, FileId::ROOT, &mut arena, env)? {
+            Some((diagnostics, _metrics, _exports)) => Ok(diagnostics),
+            None => unreachable!("a check without a cancel token is never cancelled"),
+        }
     };
     // A caller's own thread (a test thread has 2 MB, a WASM instance about 1 MB) is not a stack
     // the checker's recursion was sized for. The one-shot entry owns its arena, so it can run

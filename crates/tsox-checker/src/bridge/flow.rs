@@ -163,7 +163,8 @@ pub enum FlowKind {
         discriminant: ExprRef,
         matched: Vec<ExprRef>,
         includes_default: bool,
-        all_tests: Vec<ExprRef>,
+        // Shared by every clause of the switch: one list, not one copy per case.
+        all_tests: std::sync::Arc<[ExprRef]>,
     },
 }
 
@@ -249,6 +250,7 @@ pub(crate) fn build_with_roots(
     let mut builder = Builder::new(semantic, cfg);
     builder.collect_annotations();
     builder.collect_switches();
+    builder.index();
     let mut bodies = Vec::new();
     let mut roots = Vec::new();
     for (ordinal, (root, kind, name)) in builder.bodies().into_iter().enumerate() {
@@ -300,6 +302,39 @@ struct Builder<'s, 'a> {
     // Each `try` that has a `catch`: its block's span, the block control enters it in, and the
     // block the `catch` starts in.
     trys: Vec<TryInfo>,
+    /// What lives in each block, found in one pass over the file so that a body looks up its
+    /// own blocks and never walks the nodes and references of the whole file again.
+    by_block: ByBlock,
+    /// The case (switch, clause) each case body block belongs to; the last match wins.
+    clause_of: HashMap<Block, (usize, usize)>,
+    /// The switch each test block belongs to.
+    switch_of_test: HashMap<Block, usize>,
+}
+
+#[derive(Default)]
+struct ByBlock {
+    /// Declarators, expression statements and assignments, in node order.
+    event_nodes: HashMap<Block, Vec<NodeId>>,
+    /// Function-like nodes, under the block of their parent, in node order.
+    closures: HashMap<Block, Vec<NodeId>>,
+    reads: HashMap<Block, Vec<oxc_semantic::ReferenceId>>,
+    writes: HashMap<Block, Vec<oxc_semantic::ReferenceId>>,
+}
+
+/// The entries of `map` under `blocks`, restored to the order they were recorded in.
+fn gather<T: Copy>(
+    map: &HashMap<Block, Vec<T>>,
+    blocks: &BTreeSet<Block>,
+    key: impl Fn(&T) -> usize,
+) -> Vec<T> {
+    let mut out: Vec<T> = blocks
+        .iter()
+        .filter_map(|b| map.get(b))
+        .flatten()
+        .copied()
+        .collect();
+    out.sort_by_key(|t| key(t));
+    out
 }
 
 struct TryInfo {
@@ -344,7 +379,65 @@ impl<'s, 'a> Builder<'s, 'a> {
             switches: Vec::new(),
             branchers,
             trys,
+            by_block: ByBlock::default(),
+            clause_of: HashMap::new(),
+            switch_of_test: HashMap::new(),
         }
+    }
+
+    /// Fill `by_block` and the switch tables. Runs once, after the switches are known.
+    fn index(&mut self) {
+        let mut by = ByBlock::default();
+        let nodes = self.sem.nodes();
+        for node in nodes.iter() {
+            let id = node.id();
+            match node.kind() {
+                AstKind::VariableDeclarator(_)
+                | AstKind::ExpressionStatement(_)
+                | AstKind::AssignmentExpression(_) => {
+                    by.event_nodes
+                        .entry(self.block_of(id))
+                        .or_default()
+                        .push(id);
+                }
+                AstKind::ArrowFunctionExpression(_) | AstKind::Function(_) => {
+                    let parent = nodes.parent_id(id);
+                    by.closures
+                        .entry(self.block_of(parent))
+                        .or_default()
+                        .push(id);
+                }
+                _ => {}
+            }
+        }
+        let scoping = self.sem.scoping();
+        for index in 0..scoping.references_len() {
+            let reference_id = oxc_semantic::ReferenceId::new(index);
+            let reference = scoping.get_reference(reference_id);
+            let block = self.block_of(reference.node_id());
+            if reference.is_read() {
+                by.reads.entry(block).or_default().push(reference_id);
+            }
+            if reference.is_write() {
+                by.writes.entry(block).or_default().push(reference_id);
+            }
+        }
+        self.by_block = by;
+        self.switch_of_test = self
+            .switches
+            .iter()
+            .enumerate()
+            .flat_map(|(i, s)| s.test_blocks.iter().map(move |b| (*b, i)))
+            .collect();
+        let mut clause_of = HashMap::new();
+        for (si, switch) in self.switches.iter().enumerate() {
+            for (ci, body) in switch.bodies.iter().enumerate() {
+                if let Some(body) = body {
+                    clause_of.insert(*body, (si, ci));
+                }
+            }
+        }
+        self.clause_of = clause_of;
     }
 
     fn block_of(&self, node: NodeId) -> Block {
@@ -370,12 +463,27 @@ impl<'s, 'a> Builder<'s, 'a> {
     /// The reachable successors of `block`, once each, in a fixed order.
     fn succs(&self, block: Block) -> Vec<(Block, EdgeKind)> {
         let mut out: Vec<(Block, EdgeKind)> = Vec::new();
+        let mut seen: Option<HashSet<Block>> = None;
         for edge in self.cfg.graph.edges_directed(block, Direction::Outgoing) {
             let Some(kind) = Self::classify(edge.weight()) else {
                 continue;
             };
             let target = edge.target();
-            if self.live(target) && !out.iter().any(|(b, _)| *b == target) {
+            if !self.live(target) {
+                continue;
+            }
+            // A switch head has an edge per case: past a few, duplicates are found by set.
+            let duplicate = match &mut seen {
+                Some(set) => !set.insert(target),
+                None => {
+                    let found = out.iter().any(|(b, _)| *b == target);
+                    if !found && out.len() >= 16 {
+                        seen = Some(out.iter().map(|(b, _)| *b).chain([target]).collect());
+                    }
+                    found
+                }
+            };
+            if !duplicate {
                 out.push((target, kind));
             }
         }
@@ -385,12 +493,27 @@ impl<'s, 'a> Builder<'s, 'a> {
 
     fn preds(&self, block: Block) -> Vec<(Block, EdgeKind)> {
         let mut out: Vec<(Block, EdgeKind)> = Vec::new();
+        let mut seen: Option<HashSet<Block>> = None;
         for edge in self.cfg.graph.edges_directed(block, Direction::Incoming) {
             let Some(kind) = Self::classify(edge.weight()) else {
                 continue;
             };
             let source = edge.source();
-            if self.live(source) && !out.iter().any(|(b, _)| *b == source) {
+            if !self.live(source) {
+                continue;
+            }
+            // A switch head has an edge per case: past a few, duplicates are found by set.
+            let duplicate = match &mut seen {
+                Some(set) => !set.insert(source),
+                None => {
+                    let found = out.iter().any(|(b, _)| *b == source);
+                    if !found && out.len() >= 16 {
+                        seen = Some(out.iter().map(|(b, _)| *b).chain([source]).collect());
+                    }
+                    found
+                }
+            };
+            if !duplicate {
                 out.push((source, kind));
             }
         }
@@ -703,8 +826,9 @@ impl<'s, 'a> Builder<'s, 'a> {
         let mut entry_of: HashMap<Block, FlowId> = HashMap::new();
         let mut exit_of: HashMap<Block, FlowId> = HashMap::new();
         let mut event_nodes: HashMap<Block, Vec<(u32, FlowId)>> = HashMap::new();
+        let back_targets: HashSet<Block> = back.iter().map(|(_, target)| *target).collect();
         for block in &blocks {
-            let has_back = back.iter().any(|(_, target)| target == block);
+            let has_back = back_targets.contains(block);
             let kind = if *block == entry_block {
                 FlowKind::Start
             } else if has_back {
@@ -741,16 +865,18 @@ impl<'s, 'a> Builder<'s, 'a> {
         let heads: Vec<[Block; 2]> = self
             .switches
             .iter()
-            .map(|s| [s.head, self.end_block(s.discriminant_span, s.head, &within)])
+            .map(|s| {
+                if within.contains(&s.head) {
+                    [s.head, self.end_block(s.discriminant_span, s.head, &within)]
+                } else {
+                    [s.head, s.head]
+                }
+            })
             .collect();
 
         // Phase two: each entry node's antecedents, with the conditions on its edges.
-        let switch_of_test: HashMap<Block, usize> = self
-            .switches
-            .iter()
-            .enumerate()
-            .flat_map(|(i, s)| s.test_blocks.iter().map(move |b| (*b, i)))
-            .collect();
+        let switch_of_test = &self.switch_of_test;
+        let mut shared_tests: HashMap<usize, std::sync::Arc<[ExprRef]>> = HashMap::new();
         for block in &blocks {
             let mut incoming: Vec<(FlowId, EdgeKind)> = Vec::new();
             let mut preds = self.preds(*block);
@@ -759,19 +885,13 @@ impl<'s, 'a> Builder<'s, 'a> {
             // A switch's test blocks hear only from the dispatch chain, never from the end
             // of a case body that falls through them.
             if let Some(&index) = switch_of_test.get(block) {
-                let switch = &self.switches[index];
-                preds.retain(|(p, _)| heads[index].contains(p) || switch.test_blocks.contains(p));
+                preds.retain(|(p, _)| {
+                    heads[index].contains(p) || self.switch_of_test.get(p) == Some(&index)
+                });
             }
             // A case body is entered by dispatch, through a clause node, and by falling
             // through from the body above.
-            let mut clause: Option<(usize, usize)> = None;
-            for (si, switch) in self.switches.iter().enumerate() {
-                for (ci, body) in switch.bodies.iter().enumerate() {
-                    if *body == Some(*block) {
-                        clause = Some((si, ci));
-                    }
-                }
-            }
+            let clause = self.clause_of.get(block).copied();
             if let Some((si, ci)) = clause {
                 let switch = &self.switches[si];
                 let test_block = switch.test_blocks[ci];
@@ -782,12 +902,18 @@ impl<'s, 'a> Builder<'s, 'a> {
                         edge: EdgeKind::Normal,
                     });
                 }
-                let all_tests: Vec<ExprRef> = switch
-                    .tests
-                    .iter()
-                    .flatten()
-                    .map(|t| self.rel(root, *t))
-                    .collect();
+                let all_tests = shared_tests
+                    .entry(si)
+                    .or_insert_with(|| {
+                        switch
+                            .tests
+                            .iter()
+                            .flatten()
+                            .map(|t| self.rel(root, *t))
+                            .collect::<Vec<_>>()
+                            .into()
+                    })
+                    .clone();
                 let (matched, includes_default) = match switch.tests[ci] {
                     Some(t) => (vec![self.rel(root, t)], false),
                     None => (Vec::new(), true),
@@ -805,7 +931,8 @@ impl<'s, 'a> Builder<'s, 'a> {
                 incoming.push((clause_flow, EdgeKind::Normal));
                 // Falling through: whatever flowed into this case's test block from a body.
                 for (p, _) in self.preds(test_block) {
-                    let is_dispatch = heads[si].contains(&p) || switch.test_blocks.contains(&p);
+                    let is_dispatch =
+                        heads[si].contains(&p) || self.switch_of_test.get(&p) == Some(&si);
                     if !is_dispatch && within.contains(&p) {
                         incoming.push((exit_of[&p], EdgeKind::Normal));
                     }
@@ -895,7 +1022,8 @@ impl<'s, 'a> Builder<'s, 'a> {
 
         let references = self.collect_references(root, &within, &entry_of, &event_nodes);
         let mut closures = Vec::new();
-        for node in self.sem.nodes().iter() {
+        for id in gather(&self.by_block.closures, &within, |n| n.index()) {
+            let node = self.sem.nodes().get_node(id);
             let is_closure = match node.kind() {
                 AstKind::ArrowFunctionExpression(_) => true,
                 AstKind::Function(f) => {
@@ -924,7 +1052,7 @@ impl<'s, 'a> Builder<'s, 'a> {
                 _ => false,
             };
             let block = self.block_of(parent);
-            if is_method || !within.contains(&block) {
+            if is_method {
                 continue;
             }
             let start = node.kind().span().start;
@@ -1001,12 +1129,10 @@ impl<'s, 'a> Builder<'s, 'a> {
             events.entry(block).or_default().push((pos, assignment));
         };
 
-        for node in self.sem.nodes().iter() {
-            let start_block = self.block_of(node.id());
-            if !within.contains(&start_block) {
-                continue;
-            }
-            match node.kind() {
+        let nodes = self.sem.nodes();
+        for id in gather(&self.by_block.event_nodes, within, |n| n.index()) {
+            let start_block = self.block_of(id);
+            match nodes.kind(id) {
                 AstKind::VariableDeclarator(decl) => {
                     let Some(init) = &decl.init else { continue };
                     let block = self.end_block(init.span(), start_block, within);
@@ -1022,7 +1148,7 @@ impl<'s, 'a> Builder<'s, 'a> {
                                     symbol: symbol.index() as u32,
                                     name: ident.name.to_string(),
                                 },
-                                at: self.rel(root, node.id()),
+                                at: self.rel(root, id),
                             },
                         );
                     }
@@ -1079,7 +1205,7 @@ impl<'s, 'a> Builder<'s, 'a> {
                                         name: ident.name.to_string(),
                                         path,
                                     },
-                                    at: self.rel(root, node.id()),
+                                    at: self.rel(root, id),
                                 },
                             );
                         }
@@ -1091,20 +1217,13 @@ impl<'s, 'a> Builder<'s, 'a> {
 
         // Writes to a name: `x = ...`, `x += ...`, `x++`, `for (x of ...)`, and the names in
         // a destructuring assignment.
-        for index in 0..scoping.references_len() {
-            let reference_id = oxc_semantic::ReferenceId::new(index);
+        for reference_id in gather(&self.by_block.writes, within, |r| r.index()) {
             let reference = scoping.get_reference(reference_id);
-            if !reference.is_write() {
-                continue;
-            }
             let Some(symbol) = reference.symbol_id() else {
                 continue;
             };
             let ref_node = reference.node_id();
             let block = self.block_of(ref_node);
-            if !within.contains(&block) {
-                continue;
-            }
             let Some((owner, span)) = self.enclosing_write(ref_node) else {
                 continue;
             };
@@ -1164,19 +1283,13 @@ impl<'s, 'a> Builder<'s, 'a> {
     ) -> Vec<ReferenceFlow> {
         let scoping = self.sem.scoping();
         let mut out = Vec::new();
-        for index in 0..scoping.references_len() {
-            let reference = scoping.get_reference(oxc_semantic::ReferenceId::new(index));
-            if !reference.is_read() {
-                continue;
-            }
+        for reference_id in gather(&self.by_block.reads, within, |r| r.index()) {
+            let reference = scoping.get_reference(reference_id);
             let Some(symbol) = reference.symbol_id() else {
                 continue;
             };
             let node = reference.node_id();
             let block = self.block_of(node);
-            if !within.contains(&block) {
-                continue;
-            }
             let at = self.sem.nodes().kind(node).span().start;
             let flow = event_nodes
                 .get(&block)

@@ -4,6 +4,7 @@
 //! two rows could both accept a node: the aliased-condition row comes first because it keys on an
 //! identifier that the plain identifier row would also accept.
 use super::*;
+use oxc_ast::ast::AssignmentOperator;
 
 pub(super) type NarrowerFn = for<'a, 'b, 'c> fn(
     &Expression<'a>,
@@ -28,6 +29,11 @@ pub(super) const NARROWERS: &[Narrower] = &[
         name: "parenthesized",
         doc: "oxc keeps parentheses as a node; narrow what they wrap.",
         run: parenthesized,
+    },
+    Narrower {
+        name: "assignment",
+        doc: "`if ((x = y))`: the test is the value assigned, so it narrows what `y` narrows.",
+        run: assignment,
     },
     Narrower {
         name: "optional_chain_truthy",
@@ -125,6 +131,22 @@ fn parenthesized(
         return None;
     };
     Some(narrow_condition(&inner.expression, scoping, ctx))
+}
+
+// `if (this.flag = (target instanceof C))`: the condition is the assigned value, so the
+// branches are those of the value. The assignment itself is not a narrowing of its target here.
+fn assignment(
+    test: &Expression,
+    scoping: &Scoping,
+    ctx: &mut CheckContext<'_, '_>,
+) -> Option<(NarrowState, NarrowState)> {
+    let Expression::AssignmentExpression(assign) = test else {
+        return None;
+    };
+    if !matches!(assign.operator, AssignmentOperator::Assign) {
+        return None;
+    }
+    Some(narrow_condition(&assign.right, scoping, ctx))
 }
 
 fn non_nullish_when_true(

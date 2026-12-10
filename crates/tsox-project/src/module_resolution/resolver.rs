@@ -1,10 +1,99 @@
 use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use oxc_resolver::{
-    ResolveOptions, Resolver, TsconfigDiscovery, TsconfigOptions, TsconfigReferences,
+    FileMetadata, FileSystem, FileSystemOs, ResolveError as OxcResolveError, ResolveOptions,
+    ResolverGeneric, TsconfigDiscovery, TsconfigOptions, TsconfigReferences,
 };
+use tsox_base::host::Host;
+
+// The file system a resolver reads. `Os` is the native default, unchanged. `Host` routes every
+// read through `tsox_base::host::Host`, so a browser or a test resolves from memory. The two
+// differ in one place: `Os` reports symbolic links, `Host` has none (a host that has links
+// answers the native way through `Os`, which is what `FsHost` uses).
+pub enum ResolverFs {
+    Os(FileSystemOs),
+    Host(Arc<dyn Host>),
+}
+
+// What a host can tell about a path: a file, a directory, or nothing.
+fn host_metadata(host: &dyn Host, path: &Path) -> io::Result<FileMetadata> {
+    if host.is_file(path) {
+        Ok(FileMetadata::new(true, false, false))
+    } else if host.is_dir(path) {
+        Ok(FileMetadata::new(false, true, false))
+    } else {
+        Err(io::Error::from(io::ErrorKind::NotFound))
+    }
+}
+
+impl FileSystem for ResolverFs {
+    fn new() -> Self {
+        ResolverFs::Os(FileSystemOs::new())
+    }
+
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        match self {
+            ResolverFs::Os(fs) => fs.read(path),
+            ResolverFs::Host(host) => host.read_to_string(path).map(String::into_bytes),
+        }
+    }
+
+    fn read_to_string(&self, path: &Path) -> io::Result<String> {
+        match self {
+            ResolverFs::Os(fs) => fs.read_to_string(path),
+            ResolverFs::Host(host) => host.read_to_string(path),
+        }
+    }
+
+    fn metadata(&self, path: &Path) -> io::Result<FileMetadata> {
+        match self {
+            ResolverFs::Os(fs) => fs.metadata(path),
+            ResolverFs::Host(host) => host_metadata(&**host, path),
+        }
+    }
+
+    fn symlink_metadata(&self, path: &Path) -> io::Result<FileMetadata> {
+        match self {
+            ResolverFs::Os(fs) => fs.symlink_metadata(path),
+            ResolverFs::Host(host) => host_metadata(&**host, path),
+        }
+    }
+
+    fn read_link(&self, path: &Path) -> Result<PathBuf, OxcResolveError> {
+        match self {
+            ResolverFs::Os(fs) => fs.read_link(path),
+            ResolverFs::Host(_) => Err(OxcResolveError::from(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("{}: a host has no symbolic links", path.display()),
+            ))),
+        }
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        match self {
+            ResolverFs::Os(fs) => fs.canonicalize(path),
+            ResolverFs::Host(host) => Ok(host.real_path(path)),
+        }
+    }
+}
+
+type Resolver = ResolverGeneric<ResolverFs>;
+
+// One oxc resolver over `fs`, with the options for `mode` and, when a tsconfig is given, the
+// `paths`/`baseUrl`/`extends` it sets.
+fn build_resolver(mode: ResolveMode, tsconfig: Option<&Path>, fs: ResolverFs) -> Resolver {
+    let mut options = options(mode);
+    if let Some(config_file) = tsconfig {
+        options.tsconfig = Some(TsconfigDiscovery::Manual(TsconfigOptions {
+            config_file: config_file.to_path_buf(),
+            references: TsconfigReferences::Auto,
+        }));
+    }
+    Resolver::new_with_file_system(fs, options)
+}
 
 use super::error::ModuleError;
 
@@ -15,6 +104,9 @@ use super::error::ModuleError;
 // built per project and shared by reference, including across the threads that
 // check_project uses.
 pub struct ModuleResolver {
+    // The tsconfig the resolvers were built with, kept so `with_host` can rebuild them over a
+    // different file system with the same configuration.
+    tsconfig: Option<PathBuf>,
     resolver: Resolver,
     // The same options with the `require` condition where `resolver` has `import`, for a
     // request that is a `require` call. See `ResolveMode`.
@@ -23,6 +115,7 @@ pub struct ModuleResolver {
     // Under NodeNext a `.ts` file's module format comes from the nearest package.json `type`.
     // Off by default: bundler-style projects read every import under `import`.
     node_next: bool,
+    classic: bool,
     // `noLib` suppresses automatic library inclusion, including `/// <reference lib>` edges.
     no_lib: bool,
     // Directory -> whether the nearest package.json at or above it says "type": "module".
@@ -45,10 +138,12 @@ pub enum ResolveMode {
 impl ModuleResolver {
     pub fn new() -> Self {
         Self {
-            resolver: Resolver::new(options(ResolveMode::Import)),
-            require_resolver: Resolver::new(options(ResolveMode::Require)),
+            tsconfig: None,
+            resolver: build_resolver(ResolveMode::Import, None, ResolverFs::new()),
+            require_resolver: build_resolver(ResolveMode::Require, None, ResolverFs::new()),
             reads_tsconfig: false,
             node_next: false,
+            classic: false,
             no_lib: false,
             package_types: Mutex::new(HashMap::new()),
             host: Arc::new(crate::host::FsHost),
@@ -61,19 +156,17 @@ impl ModuleResolver {
     /// configuration does not map is resolved exactly as `new` would resolve it.
     pub fn with_tsconfig(config_file: impl Into<PathBuf>) -> Self {
         let config_file = config_file.into();
-        let with_config = |mode| {
-            let mut options = options(mode);
-            options.tsconfig = Some(TsconfigDiscovery::Manual(TsconfigOptions {
-                config_file: config_file.clone(),
-                references: TsconfigReferences::Auto,
-            }));
-            Resolver::new(options)
-        };
         Self {
-            resolver: with_config(ResolveMode::Import),
-            require_resolver: with_config(ResolveMode::Require),
+            tsconfig: Some(config_file.clone()),
+            resolver: build_resolver(ResolveMode::Import, Some(&config_file), ResolverFs::new()),
+            require_resolver: build_resolver(
+                ResolveMode::Require,
+                Some(&config_file),
+                ResolverFs::new(),
+            ),
             reads_tsconfig: true,
             node_next: false,
+            classic: false,
             no_lib: false,
             package_types: Mutex::new(HashMap::new()),
             host: Arc::new(crate::host::FsHost),
@@ -82,6 +175,13 @@ impl ModuleResolver {
 
     /// Makes the module format of a `.ts`, `.tsx`, `.js` or `.jsx` file follow the nearest
     /// `package.json`'s `type`, as `moduleResolution`/`module` `node16` and `nodenext` do.
+    /// Resolves under classic rules (see `classic_candidate`) instead of the Node rules.
+    /// `ProjectConfig::uses_classic` says whether the project asks for that.
+    pub fn with_classic(mut self, on: bool) -> Self {
+        self.classic = on;
+        self
+    }
+
     /// `ProjectConfig::uses_node_next` says whether the project asks for that.
     pub fn with_node_next(mut self, on: bool) -> Self {
         self.node_next = on;
@@ -92,8 +192,21 @@ impl ModuleResolver {
         &*self.host
     }
 
-    /// Reads `package.json` files through `host` instead of the disk.
+    /// Reads the project through `host` instead of the disk: the resolver's directory and file
+    /// lookups, and the `package.json` reads for module format. Rebuilds the resolvers, so
+    /// call it before resolving anything.
     pub fn with_host(mut self, host: Arc<dyn tsox_base::host::Host>) -> Self {
+        let tsconfig = self.tsconfig.clone();
+        self.resolver = build_resolver(
+            ResolveMode::Import,
+            tsconfig.as_deref(),
+            ResolverFs::Host(host.clone()),
+        );
+        self.require_resolver = build_resolver(
+            ResolveMode::Require,
+            tsconfig.as_deref(),
+            ResolverFs::Host(host.clone()),
+        );
         self.host = host;
         self
     }
@@ -157,11 +270,65 @@ impl ModuleResolver {
         from: &Path,
         specifier: &str,
     ) -> Result<PathBuf, ModuleError> {
+        if self.classic {
+            return self.classic_or_error(from, specifier);
+        }
         let resolver = self.for_mode(mode);
         let found = resolver
             .resolve_file(from, specifier)
             .map(|resolution| resolution.path().to_path_buf());
         self.with_types_fallback(resolver, from, specifier, found)
+    }
+
+    fn classic_or_error(&self, from: &Path, specifier: &str) -> Result<PathBuf, ModuleError> {
+        self.classic_candidate(from, specifier)
+            .ok_or_else(|| ModuleError::Unresolved {
+                specifier: specifier.to_owned(),
+                from: from.to_path_buf(),
+                reason: "no file under classic module resolution".to_owned(),
+            })
+    }
+
+    /// Classic resolution, TypeScript's rule before Node. A relative name is a file beside the
+    /// importing file. Any other name is looked for in the importing file's folder and then each
+    /// folder above it, as `name.ts`, `name.tsx` or `name.d.ts`. No `node_modules` and no
+    /// `package.json` are consulted.
+    /// The path with `.` and `..` removed, so a relative name's file has one spelling.
+    fn lexically_normalized(path: PathBuf) -> PathBuf {
+        use std::path::Component;
+        let mut out = PathBuf::new();
+        for component in path.components() {
+            match component {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    out.pop();
+                }
+                other => out.push(other.as_os_str()),
+            }
+        }
+        out
+    }
+
+    fn classic_candidate(&self, from: &Path, specifier: &str) -> Option<PathBuf> {
+        let in_folder = |folder: &Path| {
+            let base = folder.join(specifier);
+            ["ts", "tsx", "d.ts"]
+                .iter()
+                .map(|ext| PathBuf::from(format!("{}.{ext}", base.display())))
+                .find(|candidate| self.host().read_to_string(candidate).is_ok())
+        };
+        if specifier.starts_with("./") || specifier.starts_with("../") || specifier.starts_with('/')
+        {
+            return in_folder(from.parent()?).map(Self::lexically_normalized);
+        }
+        let mut folder = from.parent();
+        while let Some(current) = folder {
+            if let Some(found) = in_folder(current) {
+                return Some(found);
+            }
+            folder = current.parent();
+        }
+        None
     }
 
     fn for_mode(&self, mode: ResolveMode) -> &Resolver {
@@ -189,6 +356,9 @@ impl ModuleResolver {
         from: &Path,
         specifier: &str,
     ) -> Result<PathBuf, ModuleError> {
+        if self.classic {
+            return self.classic_or_error(from, specifier);
+        }
         let resolver = self.for_mode(mode);
         let found = resolver
             .resolve_dts(from, specifier)
@@ -218,7 +388,64 @@ impl ModuleResolver {
                 }
             }
         }
+        if found.is_err() {
+            if let Some(source) = self.output_source_for(from, specifier) {
+                return Ok(source);
+            }
+        }
         found.map_err(|error| unresolved(from, specifier, &error))
+    }
+
+    /// The source file a specifier names when it is the package's own name and the package's
+    /// `exports` entry points at an output file under `outDir`. A package importing itself
+    /// before it is built resolves to its output; tsc maps that output back to the source it
+    /// was built from, so the source is what the import means. The source is looked for next
+    /// to the configuration's root, with the usual TypeScript extensions.
+    fn output_source_for(&self, from: &Path, specifier: &str) -> Option<PathBuf> {
+        use super::config::{Json, ProjectConfig, parse_jsonc};
+        let config_file = self.tsconfig.as_ref()?;
+        let config = ProjectConfig::load_with_host(self.host(), config_file).ok()?;
+        let out_dir = config.out_dir()?.to_path_buf();
+        let root = config_file.parent()?;
+        let mut dir = from.parent();
+        let (package_dir, text) = loop {
+            let current = dir?;
+            if let Ok(text) = self.host().read_to_string(&current.join("package.json")) {
+                break (current, text);
+            }
+            dir = current.parent();
+        };
+        let json = parse_jsonc(&text).ok()?;
+        if json.get("name").and_then(Json::as_str)? != specifier {
+            return None;
+        }
+        let exports = json.get("exports")?;
+        let target = match exports {
+            Json::String(_) => exports.as_str()?,
+            _ => {
+                let entry = exports.get(".")?;
+                match entry {
+                    Json::String(_) => entry.as_str()?,
+                    _ => entry
+                        .get("import")
+                        .or_else(|| entry.get("default"))?
+                        .as_str()?,
+                }
+            }
+        };
+        let output = package_dir.join(target.trim_start_matches("./"));
+        let inside = output
+            .strip_prefix(&out_dir)
+            .ok()?
+            .to_string_lossy()
+            .into_owned();
+        let stem = ["d.ts", "js", "mjs", "cjs", "jsx"]
+            .iter()
+            .find_map(|suffix| inside.strip_suffix(&format!(".{suffix}")))?;
+        ["ts", "tsx", "mts", "cts"]
+            .iter()
+            .map(|ext| root.join(format!("{stem}.{ext}")))
+            .find(|candidate| self.host().read_to_string(candidate).is_ok())
     }
 }
 
@@ -309,5 +536,43 @@ mod host_tests {
         assert!(resolver.nearest_package_is_module(Path::new("/p/src/a.ts")));
         assert!(!resolver.nearest_package_is_module(Path::new("/q/a.ts")));
         assert!(!resolver.nearest_package_is_module(Path::new("/none/a.ts")));
+    }
+}
+
+#[cfg(test)]
+mod in_memory_resolution_tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use tsox_base::host::MemoryHost;
+
+    use super::ModuleResolver;
+
+    // A relative import and a package import, resolved with no disk at all: every file and
+    // directory lookup goes through the host.
+    #[test]
+    fn relative_and_package_imports_resolve_through_a_host() {
+        let host = Arc::new(MemoryHost::default());
+        host.set("/p/src/a.ts", "import './b';");
+        host.set("/p/src/b.ts", "export const b = 1;");
+        host.set(
+            "/p/node_modules/pkg/package.json",
+            r#"{ "name": "pkg", "main": "index.js" }"#,
+        );
+        host.set("/p/node_modules/pkg/index.js", "module.exports = {};");
+
+        let resolver = ModuleResolver::new().with_host(host);
+        assert_eq!(
+            resolver
+                .resolve_from_file(Path::new("/p/src/a.ts"), "./b")
+                .unwrap(),
+            PathBuf::from("/p/src/b.ts")
+        );
+        assert_eq!(
+            resolver
+                .resolve_from_file(Path::new("/p/src/a.ts"), "pkg")
+                .unwrap(),
+            PathBuf::from("/p/node_modules/pkg/index.js")
+        );
     }
 }

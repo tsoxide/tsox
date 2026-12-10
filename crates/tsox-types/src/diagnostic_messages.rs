@@ -285,6 +285,15 @@ pub mod messages {
         )
     }
 
+    pub fn static_property_builtin_conflict(name: &str, class: &str) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::StaticPropertyBuiltinConflict,
+            format!(
+                "Static property '{name}' conflicts with built-in property 'Function.{name}' of constructor function '{class}'."
+            ),
+        )
+    }
+
     pub fn computed_property_name_type_invalid() -> DiagnosticMessage {
         DiagnosticMessage::new(
             DiagnosticCode::ComputedPropertyNameTypeInvalid,
@@ -776,6 +785,17 @@ pub mod messages {
         DiagnosticMessage::new(
             DiagnosticCode::ModuleNotFound,
             format!("Cannot find module '{specifier}' or its corresponding type declarations."),
+        )
+    }
+
+    // tsc's TS2792: the same unresolved import under classic resolution, where it suggests the
+    // NodeNext setting instead of the plain message.
+    pub fn module_not_found_classic_hint(specifier: &str) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::ModuleNotFoundClassicHint,
+            format!(
+                "Cannot find module '{specifier}'. Did you mean to set the 'moduleResolution' option to 'nodenext', or to add aliases to the 'paths' option?"
+            ),
         )
     }
 

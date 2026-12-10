@@ -58,9 +58,7 @@ fn source_needs_dom_libraries(source: &str, path: &Path) -> bool {
     // nested past the checker's limit is refused there with its own error; here it only has
     // to be kept away from a pass that would overflow the stack, and "needs DOM" is the answer
     // that changes nothing for it.
-    if tsox_base::source_depth::max_bracket_depth(source)
-        > tsox_base::stack_guard::MAX_BRACKET_DEPTH
-    {
+    if tsox_base::source_depth::nesting_refusal(source).is_some() {
         return true;
     }
     let allocator = Allocator::default();

@@ -51,6 +51,28 @@ pub fn choose(args: &[String], env: Env<'_>) -> Choice {
     default_dir(env).map_or(Choice::Off, Choice::Default)
 }
 
+/// A directory of entries shipped beside the program: `TSOX_PREBUILT_CACHE`, else
+/// `tsox-lib-cache` next to the executable, else `../share/tsox/lib-cache` from it. It is read
+/// only, and only if it names this very program (see `DiskLibraryUnitCache::with_prebuilt`).
+#[cfg_attr(not(feature = "snapshot"), allow(dead_code))]
+pub fn prebuilt_dir(env: Env<'_>) -> Option<PathBuf> {
+    if let Some(value) = env("TSOX_PREBUILT_CACHE") {
+        return if is_off(&value) {
+            None
+        } else {
+            Some(PathBuf::from(value))
+        };
+    }
+    let exe = std::env::current_exe().ok()?;
+    let here = exe.parent()?;
+    [
+        here.join("tsox-lib-cache"),
+        here.join("../share/tsox/lib-cache"),
+    ]
+    .into_iter()
+    .find(|dir| dir.join("identity").is_file())
+}
+
 fn is_off(value: &OsString) -> bool {
     let text = value.to_string_lossy();
     let text = text.trim().to_ascii_lowercase();

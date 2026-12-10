@@ -175,8 +175,9 @@ fn typeof_tag<'a, 'b>(
     if !is_known_typeof_tag(&tag) {
         return Some(empty_pair());
     }
+    let function = global_function_type(ctx, &tag);
     Some(by_symbol(ctx, symbol_id, |arena, current, want_true| {
-        narrow_by_typeof(arena, current, &tag, want_true != negated)
+        narrow_by_typeof(arena, current, &tag, want_true != negated, function)
     }))
 }
 

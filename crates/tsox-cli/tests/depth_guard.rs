@@ -132,8 +132,10 @@ fn a_very_long_optional_chain_is_cut_off_and_reported_once() {
 // without recursion, so this reaches the checker's own walk at a depth the parser allows.
 #[cfg(debug_assertions)]
 const DEEP_TYPE: usize = 10_000;
+// Past `MAX_ARRAY_SUFFIX_CHAIN` the file is refused unparsed, which is the other way to end
+// cleanly: see `a_chain_of_array_suffixes_past_the_limit_is_refused`.
 #[cfg(not(debug_assertions))]
-const DEEP_TYPE: usize = 1_000_000;
+const DEEP_TYPE: usize = 90_000;
 
 #[test]
 fn a_very_deep_array_type_is_cut_off_and_reported_once() {
@@ -230,4 +232,18 @@ fn an_instantiation_that_goes_too_deep_is_cut_off_and_reported_once() {
         "[]".repeat(3_000)
     );
     assert_cut_once("instantiation", &run("instantiation", &source));
+}
+
+// A million array suffixes overflowed the stack in the semantic walk. The file is refused before
+// the parse, with the reason, and the run ends.
+#[test]
+fn a_chain_of_array_suffixes_past_the_limit_is_refused() {
+    let source = format!(
+        "type T = number{};\ndeclare const a: T;\n",
+        "[]".repeat(1_000_000)
+    );
+    let outcome = run("array-chain", &source);
+    assert_ran_to_an_end("array-chain", &outcome);
+    // The refusal is an error exit (2), not a signal, and the file is not parsed.
+    assert_eq!(outcome.code, Some(2), "{}", outcome.output);
 }

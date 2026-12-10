@@ -168,6 +168,58 @@ pub fn max_bracket_depth(source: &str) -> usize {
     deepest
 }
 
+/// The most array suffixes, `[]`, written one after another (`number[][][]`) in `source`,
+/// ignoring comments and strings as little as a scan allows: a run is a string of `[`, `]`
+/// pairs with only whitespace between. No bracket stays open in such a chain, so
+/// `max_bracket_depth` does not see it, yet the parser builds one type per pair and the
+/// semantic walk after it recurses through them. Measured to abort a non-debug build at 500,000
+/// and to run at 200,000.
+pub fn longest_array_suffix_chain(source: &str) -> usize {
+    let bytes = source.as_bytes();
+    let (mut longest, mut run, mut index) = (0usize, 0usize, 0usize);
+    while index < bytes.len() {
+        match bytes[index] {
+            b'[' => {
+                let skip = bytes[index + 1..]
+                    .iter()
+                    .take_while(|b| b.is_ascii_whitespace())
+                    .count();
+                if bytes.get(index + 1 + skip) == Some(&b']') {
+                    run += 1;
+                    longest = longest.max(run);
+                    index += skip + 2;
+                    continue;
+                }
+                run = 0;
+            }
+            b if b.is_ascii_whitespace() => {}
+            _ => run = 0,
+        }
+        index += 1;
+    }
+    longest
+}
+
+/// Why `source` must not be parsed, if it nests past what the parser's and the semantic walk's
+/// recursion survive: brackets past `MAX_BRACKET_DEPTH`, or an array suffix chain past
+/// `MAX_ARRAY_SUFFIX_CHAIN`.
+pub fn nesting_refusal(source: &str) -> Option<String> {
+    use crate::stack_guard::{MAX_ARRAY_SUFFIX_CHAIN, MAX_BRACKET_DEPTH};
+    let depth = max_bracket_depth(source);
+    if depth > MAX_BRACKET_DEPTH {
+        return Some(format!(
+            "brackets nest {depth} levels deep, past the limit of {MAX_BRACKET_DEPTH}; the file was not parsed"
+        ));
+    }
+    let chain = longest_array_suffix_chain(source);
+    if chain > MAX_ARRAY_SUFFIX_CHAIN {
+        return Some(format!(
+            "an array type chains {chain} suffixes, past the limit of {MAX_ARRAY_SUFFIX_CHAIN}; the file was not parsed"
+        ));
+    }
+    None
+}
+
 fn is_word(bytes: &[u8], at: usize, word: &[u8]) -> bool {
     let name_byte = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
     bytes[at..].starts_with(word)
@@ -229,6 +281,21 @@ mod tests {
         assert_eq!(max_bracket_depth("const a = 1;"), 0);
         assert_eq!(max_bracket_depth("f(g([{}]))"), 4);
         assert_eq!(max_bracket_depth("{ { } } { }"), 2);
+    }
+
+    #[test]
+    fn an_array_suffix_chain_is_measured_and_refused_past_its_limit() {
+        use super::{longest_array_suffix_chain, nesting_refusal};
+        assert_eq!(longest_array_suffix_chain("type T = number[][][];"), 3);
+        assert_eq!(longest_array_suffix_chain("a[ ][\n]; b[]"), 2);
+        assert_eq!(longest_array_suffix_chain("const a = [1, [2]];"), 0);
+        assert_eq!(longest_array_suffix_chain("x[0][]"), 1);
+        let long = format!(
+            "type T = number{};",
+            "[]".repeat(crate::stack_guard::MAX_ARRAY_SUFFIX_CHAIN + 1)
+        );
+        assert!(nesting_refusal(&long).is_some());
+        assert!(nesting_refusal("type T = number[][];").is_none());
     }
 
     #[test]

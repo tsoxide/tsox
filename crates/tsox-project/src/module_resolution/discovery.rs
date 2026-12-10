@@ -81,7 +81,7 @@ fn reference_directives(source: &str) -> Vec<ModuleRequest> {
 
 pub fn scan_module_requests(source: &str, file_name: &str) -> ModuleScan {
     // The same refusal the checker makes, before the parser can recurse into an overflow.
-    if crate::source_depth::max_bracket_depth(source) > crate::stack_guard::MAX_BRACKET_DEPTH {
+    if crate::source_depth::nesting_refusal(source).is_some() {
         return ModuleScan {
             requests: Vec::new(),
             parse_failed: true,

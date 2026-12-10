@@ -66,14 +66,14 @@ pub enum Json {
 }
 
 impl Json {
-    fn get(&self, key: &str) -> Option<&Json> {
+    pub(super) fn get(&self, key: &str) -> Option<&Json> {
         match self {
             Json::Object(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
             _ => None,
         }
     }
 
-    fn as_str(&self) -> Option<&str> {
+    pub(super) fn as_str(&self) -> Option<&str> {
         match self {
             Json::String(text) => Some(text),
             _ => None,
@@ -382,6 +382,11 @@ pub struct ProjectConfig {
 }
 
 impl ProjectConfig {
+    /// The `outDir` the configuration names, made absolute, or `None` when it names none.
+    pub fn out_dir(&self) -> Option<&Path> {
+        self.out_dir.as_deref()
+    }
+
     /// Reads `config_file` and what it extends. The path should be absolute.
     pub fn load(config_file: impl AsRef<Path>) -> Result<Self, ConfigError> {
         Self::load_with_host(&crate::host::FsHost, config_file)
@@ -463,6 +468,24 @@ impl ProjectConfig {
         &self.sources
     }
 
+    /// Whether the effective configuration asks for classic resolution: `moduleResolution` is
+    /// `classic`, or it is unset and `module` is one that defaults to it (AMD, UMD, System, ES2015).
+    /// Compared without case.
+    pub fn uses_classic(&self) -> bool {
+        let named = |name: &str| {
+            self.compiler_option(name)
+                .and_then(Json::as_str)
+                .map(|v| v.to_ascii_lowercase())
+        };
+        match named("moduleResolution") {
+            Some(value) => value == "classic",
+            None => matches!(
+                named("module").as_deref(),
+                Some("amd" | "umd" | "system" | "es2015" | "es6")
+            ),
+        }
+    }
+
     /// Whether the effective configuration asks for NodeNext rules: `moduleResolution` is
     /// `node16` or `nodenext`, or it is unset and `module` is. Compared without case.
     pub fn uses_node_next(&self) -> bool {
@@ -504,6 +527,12 @@ impl ProjectConfig {
             strict_builtin_iterator_return: strict_flag("strictBuiltinIteratorReturn"),
             no_unchecked_indexed_access: flag("noUncheckedIndexedAccess").unwrap_or(false),
             allow_unreachable_code: flag("allowUnreachableCode").unwrap_or(true),
+            allow_unreachable_code_set: flag("allowUnreachableCode").is_some(),
+            classic_module_resolution: self.uses_classic()
+                && !self
+                    .compiler_option("module")
+                    .and_then(Json::as_str)
+                    .is_some_and(|module| module.eq_ignore_ascii_case("commonjs")),
             use_unknown_in_catch_variables: flag("useUnknownInCatchVariables").unwrap_or(strict),
             exact_optional_property_types: flag("exactOptionalPropertyTypes").unwrap_or(false),
             no_property_access_from_index_signature: flag("noPropertyAccessFromIndexSignature")
@@ -713,7 +742,7 @@ impl ProjectConfig {
         for path in libraries
             .paths()
             .into_iter()
-            .chain(self.entry_files())
+            .chain(self.entry_files_with_host(resolver.host()))
             .chain(self.type_entry_files(resolver))
         {
             if !entries.contains(&path) {
@@ -735,7 +764,7 @@ impl ProjectConfig {
         &self,
         resolver: &ModuleResolver,
     ) -> Vec<PathBuf> {
-        let mut entries = self.entry_files();
+        let mut entries = self.entry_files_with_host(resolver.host());
         for path in self.type_entry_files(resolver) {
             if !entries.contains(&path) {
                 entries.push(path);
@@ -830,7 +859,10 @@ fn read_layers(
 fn find_extends(host: &dyn tsox_base::host::Host, from: &Path, specifier: &str) -> Option<PathBuf> {
     let directory = from.parent()?;
     let spec_path = Path::new(specifier);
-    if specifier.starts_with("./") || specifier.starts_with("../") || spec_path.is_absolute() {
+    if specifier.starts_with("./")
+        || specifier.starts_with("../")
+        || tsox_base::host::is_absolute_path(spec_path)
+    {
         return json_file(host, &normalize(&directory.join(specifier)));
     }
     for ancestor in directory.ancestors() {

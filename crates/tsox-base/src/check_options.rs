@@ -30,6 +30,13 @@ pub struct CheckOptions {
     /// Suppress unreachable-code diagnostics. TypeScript's omitted-option behavior is to
     /// suppress these diagnostics; an explicit `allowUnreachableCode: false` turns them on.
     pub allow_unreachable_code: bool,
+    /// Whether `allowUnreachableCode` was written at all. tsc reads an omitted option as unset
+    /// (so a side-effect-free comma operand is reported), and only an explicit `true` suppresses
+    /// that report; `allow_unreachable_code` alone cannot tell the two apart.
+    pub allow_unreachable_code_set: bool,
+    /// Whether unresolved imports are read under classic resolution, where tsc suggests the
+    /// NodeNext setting (TS2792) rather than the plain message (TS2307).
+    pub classic_module_resolution: bool,
     /// A catch variable is `unknown` rather than `any`; defaults to the value of `strict`.
     pub use_unknown_in_catch_variables: bool,
     /// `exactOptionalPropertyTypes`; independent of `strict`.
@@ -72,6 +79,8 @@ impl CheckOptions {
             strict_builtin_iterator_return: false,
             no_unchecked_indexed_access: false,
             allow_unreachable_code: true,
+            allow_unreachable_code_set: false,
+            classic_module_resolution: false,
             use_unknown_in_catch_variables: false,
             exact_optional_property_types: false,
             no_property_access_from_index_signature: false,
@@ -88,9 +97,19 @@ impl CheckOptions {
     /// deliberately compare against `tsc` with the project's additional strict flags.
     pub const fn comparison_harness_defaults() -> Self {
         Self {
+            // The null and initialization checks this profile has always run. They were not
+            // options until they were read, so the profile did not say so; it does now.
+            no_implicit_any: true,
+            strict_null_checks: true,
+            strict_property_initialization: true,
+            strict_function_types: true,
+            strict_bind_call_apply: true,
+            strict_builtin_iterator_return: true,
             no_unchecked_indexed_access: true,
             no_property_access_from_index_signature: true,
             allow_unreachable_code: false,
+            allow_unreachable_code_set: false,
+            classic_module_resolution: false,
             ..Self::typescript_defaults()
         }
     }
@@ -116,6 +135,8 @@ pub enum OptionField {
     StrictBuiltinIteratorReturn,
     NoUncheckedIndexedAccess,
     AllowUnreachableCode,
+    AllowUnreachableCodeSet,
+    ClassicModuleResolution,
     UseUnknownInCatchVariables,
     ExactOptionalPropertyTypes,
     NoPropertyAccessFromIndexSignature,
@@ -128,7 +149,7 @@ pub enum OptionField {
 }
 
 impl OptionField {
-    pub const ALL: [OptionField; 20] = [
+    pub const ALL: [OptionField; 22] = [
         OptionField::Strict,
         OptionField::NoImplicitAny,
         OptionField::NoImplicitThis,
@@ -140,6 +161,8 @@ impl OptionField {
         OptionField::StrictBuiltinIteratorReturn,
         OptionField::NoUncheckedIndexedAccess,
         OptionField::AllowUnreachableCode,
+        OptionField::AllowUnreachableCodeSet,
+        OptionField::ClassicModuleResolution,
         OptionField::UseUnknownInCatchVariables,
         OptionField::ExactOptionalPropertyTypes,
         OptionField::NoPropertyAccessFromIndexSignature,
@@ -165,6 +188,8 @@ impl OptionField {
             OptionField::StrictBuiltinIteratorReturn => "strictBuiltinIteratorReturn",
             OptionField::NoUncheckedIndexedAccess => "noUncheckedIndexedAccess",
             OptionField::AllowUnreachableCode => "allowUnreachableCode",
+            OptionField::AllowUnreachableCodeSet => "allowUnreachableCode (written)",
+            OptionField::ClassicModuleResolution => "classic module resolution",
             OptionField::UseUnknownInCatchVariables => "useUnknownInCatchVariables",
             OptionField::ExactOptionalPropertyTypes => "exactOptionalPropertyTypes",
             OptionField::NoPropertyAccessFromIndexSignature => "noPropertyAccessFromIndexSignature",
@@ -194,6 +219,8 @@ impl CheckOptions {
             OptionField::StrictBuiltinIteratorReturn => self.strict_builtin_iterator_return,
             OptionField::NoUncheckedIndexedAccess => self.no_unchecked_indexed_access,
             OptionField::AllowUnreachableCode => self.allow_unreachable_code,
+            OptionField::AllowUnreachableCodeSet => self.allow_unreachable_code_set,
+            OptionField::ClassicModuleResolution => self.classic_module_resolution,
             OptionField::UseUnknownInCatchVariables => self.use_unknown_in_catch_variables,
             OptionField::ExactOptionalPropertyTypes => self.exact_optional_property_types,
             OptionField::NoPropertyAccessFromIndexSignature => {
@@ -237,6 +264,18 @@ impl OptionReads {
             .into_iter()
             .filter(move |f| self.contains(*f))
     }
+    /// The set with these bits, for one read back from storage. Bits past the last field are
+    /// dropped.
+    pub const fn from_bits(bits: u32) -> Self {
+        OptionReads(bits & ((1 << OptionField::ALL.len()) - 1))
+    }
+    /// The values `options` has for the fields in this set, one bit each, in field order: what a
+    /// stored result that read these fields has to see again to be used.
+    pub fn values(self, options: &CheckOptions) -> u32 {
+        self.fields().fold(0, |bits, field| {
+            bits | (u32::from(options.get(field)) << field as u32)
+        })
+    }
     /// True when `a` and `b` agree on every option this set contains.
     pub fn agree(self, a: &CheckOptions, b: &CheckOptions) -> bool {
         self.fields().all(|field| a.get(field) == b.get(field))
@@ -262,6 +301,8 @@ mod read_tests {
             strict_builtin_iterator_return: true,
             no_unchecked_indexed_access: true,
             allow_unreachable_code: true,
+            allow_unreachable_code_set: true,
+            classic_module_resolution: true,
             use_unknown_in_catch_variables: true,
             exact_optional_property_types: true,
             no_property_access_from_index_signature: true,

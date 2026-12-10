@@ -15,12 +15,15 @@ pub mod diagnostic_codes;
 pub mod diagnostic_view;
 pub mod diagnostics;
 mod dom_only_globals;
+#[cfg(feature = "embedded-libs")]
+pub mod embedded_libs;
 pub mod error;
 pub mod file_id;
 pub mod fxhash;
 pub mod host;
 pub mod keys;
 pub mod lib_global_types;
+pub mod library_table;
 pub mod line_index;
 pub mod project;
 pub mod reference_directives;

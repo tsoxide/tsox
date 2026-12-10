@@ -38,7 +38,7 @@ the message function that builds it, and the code areas that call that function 
 | TSR1032 | `NumberIndexNotAssignableToStringIndex` | TS2413 | `number_index_not_assignable_to_string_index` | `tsox-checker/bridge/class_implements` |
 | TSR1033 | `UnaryPlusBigInt` | TS2736 | `unary_plus_bigint` | `tsox-checker/bridge/expressions` |
 | TSR1034 | `BigIntPropertyNameInvalid` | TS1539 | `bigint_property_name_invalid` | `tsox-checker/bridge/bigint_checks`, `tsox-checker/bridge/expressions` |
-| TSR1035 | `ComputedPropertyNameTypeInvalid` | TS2464 | `computed_property_name_type_invalid` | `tsox-checker/bridge/bigint_checks`, `tsox-checker/bridge/expressions` |
+| TSR1035 | `ComputedPropertyNameTypeInvalid` | TS2464 | `computed_property_name_type_invalid` | `tsox-checker/bridge/bigint_checks`, `tsox-checker/bridge/expressions`, `tsox-checker/bridge/statements` |
 | TSR1036 | `BigIntIndexTypeInvalid` | TS2538 | `bigint_index_type_invalid` | `tsox-checker/bridge/expressions` |
 | TSR1101 | `NotCallable` | TS2349 | `not_callable` | `tsox-checker/bridge/expressions` |
 | TSR1102 | `ArgumentArityMismatch` | TS2554 | `argument_arity_exact`, `argument_arity_range` | `tsox-checker/bridge/expressions` |
@@ -69,6 +69,7 @@ the message function that builds it, and the code areas that call that function 
 | TSR1234 | `BlockScopedUsedBeforeDeclaration` | TS2448 | `block_scoped_used_before_declaration` | `tsox-checker/bridge/use_before_declaration` |
 | TSR1235 | `EnumUsedBeforeDeclaration` | TS2450 | `enum_used_before_declaration` | `tsox-checker/bridge/use_before_declaration` |
 | TSR1236 | `VariableImplicitAnyCircular` | TS7022 | `variable_implicitly_any_circular` | `tsox-checker/bridge/lazy`, `tsox-checker/bridge/use_before_declaration` |
+| TSR1300 | `ModuleNotFoundClassicHint` | TS2792 | `module_not_found_classic_hint` | `tsox-checker/bridge/imports` |
 | TSR1301 | `ArrayDestructuringRequiresArray` | TS2488 | `array_destructuring_requires_array` | `tsox-checker/bridge/statements` |
 | TSR1401 | `ImplicitAnyParameter` | TS7006 | `parameter_implicitly_any` | `tsox-checker/bridge/implicit_any`, `tsox-checker/bridge/mod`, `tsox-checker/bridge/statements` |
 | TSR1402 | `ImplicitAnyElement` | TS7053 | `element_implicitly_any` | `tsox-checker/bridge/expressions` |
@@ -85,7 +86,7 @@ the message function that builds it, and the code areas that call that function 
 | TSR1413 | `ImplicitAnyNewTarget` | TS7009 | `new_target_lacks_construct_signature` | `tsox-checker/bridge/expressions` |
 | TSR1501 | `TypeArgumentCountMismatch` | TS2314 | `type_argument_count_mismatch` | `tsox-checker/bridge/mod` |
 | TSR1502 | `TypeIsNotGeneric` | TS2315 | `type_is_not_generic` | `tsox-checker/bridge/mod` |
-| TSR1503 | `DuplicateTypeDeclaration` | TS2300 | `duplicate_type_declaration` | `tsox-checker/bridge/declare`, `tsox-checker/bridge/duplicate_members`, `tsox-checker/bridge/duplicates` |
+| TSR1503 | `DuplicateTypeDeclaration` | TS2300 | `duplicate_type_declaration` | `tsox-checker/bridge/declare`, `tsox-checker/bridge/duplicate_members`, `tsox-checker/bridge/duplicates`, `tsox-checker/bridge/statements` |
 | TSR1504 | `TypeArgumentCountRange` | TS2707 | `type_argument_count_mismatch` | `tsox-checker/bridge/mod` |
 | TSR1505 | `EnumDeclarationMerge` | TS2567 | `enum_declaration_merge` | `tsox-checker/bridge/declare`, `tsox-checker/bridge/duplicates` |
 | TSR1506 | `TypeArgumentListCountMismatch` | TS2558 | `call_type_argument_count_mismatch` | `tsox-checker/bridge/expressions` |
@@ -208,6 +209,7 @@ the message function that builds it, and the code areas that call that function 
 | TSR3104 | `OctalEscapeSequence` | TS1487 | - | `tsox-checker/bridge/octal_escapes` |
 | TSR3105 | `InvalidEscapeSequence` | TS1488 | - | `tsox-checker/bridge/octal_escapes` |
 | TSR3106 | `OctalLiteral` | TS1121 | - | `tsox-checker/bridge/octal_escapes` |
+| TSR3110 | `StaticPropertyBuiltinConflict` | TS2699 | `static_property_builtin_conflict` | `tsox-checker/bridge/statements` |
 | TSR3300 | `ParameterPropertyOutsideConstructor` | TS2369 | `parameter_property_outside_constructor` | `tsox-checker/bridge/parameter_properties` |
 | TSR9001 | `UnimplementedCallExpressionKind` | - | `unimplemented_call_expression_kind` | `tsox-checker/bridge/expressions` |
 | TSR9002 | `UnimplementedNewExpressionTarget` | - | `unimplemented_new_expression_target` | `tsox-checker/bridge/expressions` |

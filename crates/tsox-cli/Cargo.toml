@@ -43,6 +43,9 @@ snapshot = ["module-resolution", "tsox/snapshot"]
 # `--incremental` and `--watch` (the Salsa query layer). Without it they say so and stop.
 incremental = ["module-resolution", "tsox/incremental"]
 
+# `tsox insight`: outline, deps and diff over the semantic-intelligence layer. Off by default.
+insight = ["tsox/insight"]
+
 # mimalloc as the global allocator of this binary. Off by default so the binary CI builds and
 # compares against tsc does not change; release builds opt in with
 # `cargo build --release -p tsox-cli --features mimalloc`.

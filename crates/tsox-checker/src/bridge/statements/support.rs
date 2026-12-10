@@ -156,6 +156,9 @@ pub(in crate::bridge) fn report_implicit_any_params(
     params: &FormalParameters,
     ctx: &mut CheckContext<'_, '_>,
 ) {
+    if !ctx.option(crate::check_options::OptionField::NoImplicitAny) {
+        return;
+    }
     for param in &params.items {
         // Problem: the comment above promised that a default skips the report, but only the
         // annotation was tested, so `y = false` and `foo = {}` read as implicit any, though

@@ -785,3 +785,38 @@ fn export_star_as_preserves_known_members_from_a_partial_module() {
         "known namespace members should remain typed even while the source export list is partial: {diagnostics:?}"
     );
 }
+
+// Under NodeNext a package imports itself by its own name. Its `exports` entry points at the
+// output under `outDir`, which is not built here: the import means the source that output
+// would be built from, as tsc maps it.
+#[test]
+fn a_package_imports_itself_through_its_output_back_to_its_source() {
+    let dir = fixture("nodenext-self-name");
+    let resolver = ModuleResolver::with_tsconfig(dir.join("tsconfig.json")).with_node_next(true);
+    let found = resolver
+        .resolve_from_file(&dir.join("index.ts"), "@this/package")
+        .expect("the self import resolves to its source");
+    assert_eq!(found, dir.join("index.ts"));
+}
+
+// Classic resolution: a bare name is looked for in the importing file's folder and each folder
+// above it (`name.ts`, `name.tsx`, `name.d.ts`), with no `node_modules` or `package.json`. A
+// relative name is a file beside the importing file. Nothing else resolves.
+#[test]
+fn classic_resolution_looks_for_a_bare_name_in_each_folder_above_the_importer() {
+    let dir = fixture("classic");
+    let resolver = ModuleResolver::with_tsconfig(dir.join("tsconfig.json")).with_classic(true);
+    let found = resolver
+        .resolve_from_file(&dir.join("src/b/c.ts"), "a")
+        .expect("`a` resolves to src/a.ts by walking up");
+    assert_eq!(found, dir.join("src/a.ts"));
+    let relative = resolver
+        .resolve_from_file(&dir.join("src/b/c.ts"), "../a")
+        .expect("a relative name resolves beside the importer's folder");
+    assert_eq!(relative, dir.join("src/a.ts"));
+    assert!(
+        resolver
+            .resolve_from_file(&dir.join("src/b/c.ts"), "missing")
+            .is_err()
+    );
+}
