@@ -301,6 +301,8 @@ pub enum DiagnosticCode {
     NestingTooDeep,
     FlowShadowDisagreement,
     FlowShadowRead,
+    /// Call effects of a function, reported by the effects layer (`TSOX_EFFECTS=1`).
+    EffectSummary,
 }
 
 impl DiagnosticCode {
@@ -559,6 +561,7 @@ impl DiagnosticCode {
             NestingTooDeep => "TSR9102",
             FlowShadowDisagreement => "TSR9201",
             FlowShadowRead => "TSR9202",
+            EffectSummary => "TSR9301",
         }
     }
 }
@@ -823,7 +826,8 @@ impl DiagnosticCode {
             | InternalCheckerError
             | NestingTooDeep
             | FlowShadowDisagreement
-            | FlowShadowRead => return None,
+            | FlowShadowRead
+            | EffectSummary => return None,
         })
     }
 

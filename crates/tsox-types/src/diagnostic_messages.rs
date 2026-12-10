@@ -1716,6 +1716,21 @@ pub mod messages {
         )
     }
 
+    /// One function's call effects, from the effects layer.
+    pub fn effect_summary(
+        name: &str,
+        verdict: &str,
+        findings: &str,
+        unknown_calls: usize,
+    ) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::EffectSummary,
+            format!(
+                "effects: '{name}' is {verdict}; {findings}; {unknown_calls} call(s) not classified."
+            ),
+        )
+    }
+
     pub fn flow_shadow_disagreement(name: &str, overlay: &str, flow: &str) -> DiagnosticMessage {
         DiagnosticMessage::new(
             DiagnosticCode::FlowShadowDisagreement,

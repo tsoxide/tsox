@@ -11,6 +11,7 @@ mod duplicates;
 #[cfg(feature = "insight")]
 pub mod effects;
 mod expando;
+pub mod experiments;
 mod exports;
 mod expressions;
 pub mod flow;
@@ -71,6 +72,8 @@ pub struct CheckMetrics {
     pub arena: TypeArenaStats,
     pub queries: QueryStats,
     pub namespace: NamespaceStats,
+    /// Experiment: discarded calls read from the checked types (`experiments` feature).
+    pub typed_calls: Vec<experiments::typed::TypedCall>,
 }
 
 // The whole checking pipeline for one file, in the phases LLD 4.3 gives a unit: declare
@@ -172,6 +175,21 @@ pub fn check_file(
     // The pass is left out only when asked for and only when nothing in the file can need it.
     if !(skip_bodies && !declarations_need_the_pass(&semantic)) {
         bodies_phase(&program, &semantic, &mut ctx);
+    }
+    // Effects layer (`TSOX_EFFECTS`): reads the checked types of discarded calls and reports each
+    // function's v1 call effects. It only adds warnings; with the switch off it does nothing.
+    if experiments::enabled() {
+        let calls = experiments::typed::observe(
+            &program,
+            semantic.scoping(),
+            &ctx.symbols,
+            &ctx.arena,
+            &ctx.type_predicates,
+            &ctx.call_results,
+            source,
+        );
+        experiments::layer::report(&mut ctx, &program, semantic.scoping(), source, &calls);
+        ctx.typed_calls = calls;
     }
     // The guard in the namespace has no diagnostics of its own to write to, so it left a
     // flag. The position is the start of the file, since a cut chain has no one place.
@@ -523,6 +541,7 @@ fn publish(ctx: &mut CheckContext<'_, '_>) -> (Vec<Diagnostic>, CheckMetrics) {
         arena: ctx.arena.stats(),
         queries: ctx.relation_cache.stats(),
         namespace: ctx.namespace.stats(),
+        typed_calls: std::mem::take(&mut ctx.typed_calls),
     };
     tracing::info!(
         diagnostic_count = ctx.diagnostics.len(),

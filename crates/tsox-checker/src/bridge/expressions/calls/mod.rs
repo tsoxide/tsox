@@ -116,7 +116,11 @@ pub(super) fn infer_call_expression_type(
             }
         }
     }
-    refine_by_type_guard(call, scoping, ctx, result)
+    let refined = refine_by_type_guard(call, scoping, ctx, result);
+    if crate::bridge::experiments::enabled() {
+        ctx.call_results.push((call.callee.span().start, refined));
+    }
+    refined
 }
 
 // `array.find(isNumber)`, `array.filter((x): x is number => ...)`: the library has an overload
