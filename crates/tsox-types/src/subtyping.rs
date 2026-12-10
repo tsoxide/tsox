@@ -405,6 +405,16 @@ fn is_subtype_uncached(
         (Type::StringLiteral(text), Type::Template(template)) => {
             crate::semantic::generics::match_template(arena, template, text).is_some()
         }
+        // Two templates with the same fixed text are related when each placeholder is: the
+        // placeholder types are compared with the type parameters of the two sides matched.
+        (Type::Template(a), Type::Template(b)) => {
+            a.texts == b.texts
+                && a.types.len() == b.types.len()
+                && a.types
+                    .iter()
+                    .zip(&b.types)
+                    .all(|(x, y)| is_subtype_inner(arena, *x, *y, seen, binders))
+        }
         (Type::StringLiteral(text), Type::StringMapping(case, inner)) => {
             crate::semantic::generics::apply_string_case(*case, text) == *text
                 && matches!(arena.get(*inner), Type::String)
@@ -562,6 +572,28 @@ fn is_subtype_uncached(
         (Type::Tuple(elements), Type::Array(target)) => elements
             .iter()
             .all(|e| is_subtype_inner(arena, e.type_id, *target, seen, binders)),
+
+        // A tuple against an object that names only elements by index (`{ 0: A; 1: B }`): each
+        // named element is the tuple's element at that position. An object naming anything else
+        // (`length`, a method) is left to the arms below.
+        (Type::Tuple(elements), Type::Object(target))
+            if target.string_index.is_none()
+                && target.number_index.is_none()
+                && !target.properties.is_empty()
+                && target.properties.iter().all(|p| {
+                    p.name.parse::<usize>().is_ok_and(|i| {
+                        elements[..elements.len().min(i + 1)]
+                            .iter()
+                            .all(|e| !e.rest)
+                            && i < elements.len()
+                    })
+                }) =>
+        {
+            target.properties.iter().all(|p| {
+                let element = &elements[p.name.parse::<usize>().unwrap_or(0)];
+                is_subtype_inner(arena, element.type_id, p.type_id, seen, binders)
+            })
+        }
 
         (Type::Object(a), Type::Object(b)) => object_is_subtype(arena, a, b, seen, binders),
 

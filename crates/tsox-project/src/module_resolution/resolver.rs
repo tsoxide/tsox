@@ -321,7 +321,64 @@ impl ModuleResolver {
                 }
             }
         }
+        if found.is_err() {
+            if let Some(source) = self.output_source_for(from, specifier) {
+                return Ok(source);
+            }
+        }
         found.map_err(|error| unresolved(from, specifier, &error))
+    }
+
+    /// The source file a specifier names when it is the package's own name and the package's
+    /// `exports` entry points at an output file under `outDir`. A package importing itself
+    /// before it is built resolves to its output; tsc maps that output back to the source it
+    /// was built from, so the source is what the import means. The source is looked for next
+    /// to the configuration's root, with the usual TypeScript extensions.
+    fn output_source_for(&self, from: &Path, specifier: &str) -> Option<PathBuf> {
+        use super::config::{Json, ProjectConfig, parse_jsonc};
+        let config_file = self.tsconfig.as_ref()?;
+        let config = ProjectConfig::load_with_host(self.host(), config_file).ok()?;
+        let out_dir = config.out_dir()?.to_path_buf();
+        let root = config_file.parent()?;
+        let mut dir = from.parent();
+        let (package_dir, text) = loop {
+            let current = dir?;
+            if let Ok(text) = self.host().read_to_string(&current.join("package.json")) {
+                break (current, text);
+            }
+            dir = current.parent();
+        };
+        let json = parse_jsonc(&text).ok()?;
+        if json.get("name").and_then(Json::as_str)? != specifier {
+            return None;
+        }
+        let exports = json.get("exports")?;
+        let target = match exports {
+            Json::String(_) => exports.as_str()?,
+            _ => {
+                let entry = exports.get(".")?;
+                match entry {
+                    Json::String(_) => entry.as_str()?,
+                    _ => entry
+                        .get("import")
+                        .or_else(|| entry.get("default"))?
+                        .as_str()?,
+                }
+            }
+        };
+        let output = package_dir.join(target.trim_start_matches("./"));
+        let inside = output
+            .strip_prefix(&out_dir)
+            .ok()?
+            .to_string_lossy()
+            .into_owned();
+        let stem = ["d.ts", "js", "mjs", "cjs", "jsx"]
+            .iter()
+            .find_map(|suffix| inside.strip_suffix(&format!(".{suffix}")))?;
+        ["ts", "tsx", "mts", "cts"]
+            .iter()
+            .map(|ext| root.join(format!("{stem}.{ext}")))
+            .find(|candidate| self.host().read_to_string(candidate).is_ok())
     }
 }
 

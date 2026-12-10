@@ -2050,16 +2050,8 @@ impl<'a> TypeNamespace<'a> {
                 spans
             };
             let members: Vec<&TSSignature> = part.body.body.iter().collect();
-            let extends_array = part.extends.iter().any(|base| {
-                crate::type_annotation::dotted_type_name(&base.type_name)
-                    .is_some_and(|name| name == "Array" || name == "ReadonlyArray")
-            });
-            let own = crate::type_annotation::resolve_object_members_with(
-                &members,
-                self,
-                arena,
-                extends_array,
-            )?;
+            let own =
+                crate::type_annotation::resolve_object_members_with(&members, self, arena, true)?;
             let (own_signatures, own) = split_signatures(arena, own);
             signatures.extend(own_signatures);
             let bases: Vec<&oxc_ast::ast::TSInterfaceHeritage> = part.extends.iter().collect();

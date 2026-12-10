@@ -479,53 +479,201 @@ pub(super) fn infer_new_expression_type(
 // The signature a call on a union of plain function types goes through, or None when the type
 // is not such a union (a member that is generic, overloaded, has a rest parameter, or is a
 // different kind of signature is left to the existing handling).
+// The signatures one union member offers: a single function, or the overloads of an
+// intersection of functions. `None` when a member is anything else.
+fn member_signatures(
+    member: TypeId,
+    ctx: &CheckContext<'_, '_>,
+) -> Option<Vec<crate::types::FunctionType>> {
+    let plain = |f: &crate::types::FunctionType| f.type_params.is_empty() && !f.is_untyped;
+    match ctx.arena.get(member) {
+        Type::Function(f) if plain(f) => Some(vec![f.clone()]),
+        Type::Intersection(parts) => parts
+            .iter()
+            .map(|&part| match ctx.arena.get(part) {
+                Type::Function(f) if plain(f) => Some(f.clone()),
+                _ => None,
+            })
+            .collect(),
+        _ => None,
+    }
+}
+
+// tsc's rule when every member has the same overloads, ignoring return types: the union has
+// those overloads, each returning the union of the members' returns for it.
+fn identical_overloads(
+    sets: &[Vec<crate::types::FunctionType>],
+    ctx: &mut CheckContext<'_, '_>,
+) -> Option<TypeId> {
+    let first = sets.first()?;
+    if sets.iter().any(|set| set.len() != first.len()) {
+        return None;
+    }
+    for (index, signature) in first.iter().enumerate() {
+        for set in sets {
+            let other = &set[index];
+            let same = other.construct == signature.construct
+                && other.params.len() == signature.params.len()
+                && signature.params.iter().zip(&other.params).all(|(a, b)| {
+                    a.type_id == b.type_id && a.optional == b.optional && a.rest == b.rest
+                });
+            if !same {
+                return None;
+            }
+        }
+    }
+    let mut overloads = Vec::with_capacity(first.len());
+    for (index, signature) in first.iter().enumerate() {
+        let returns: Vec<TypeId> = sets.iter().map(|set| set[index].return_type).collect();
+        let return_type = ctx.arena.alloc_union(returns);
+        overloads.push(ctx.arena.alloc(Type::Function(crate::types::FunctionType {
+            params: signature.params.clone(),
+            return_type,
+            type_params: Vec::new(),
+            is_untyped: false,
+            construct: signature.construct,
+        })));
+    }
+    if overloads.len() == 1 {
+        return overloads.first().copied();
+    }
+    ctx.arena.alloc_intersection(overloads).ok()
+}
+
 fn combine_union_signatures(callee_type: TypeId, ctx: &mut CheckContext<'_, '_>) -> Option<TypeId> {
     let Type::Union(members) = ctx.arena.get(callee_type).clone() else {
         return None;
     };
-    let mut functions = Vec::with_capacity(members.len());
-    for &member in &members {
-        match ctx.arena.get(member).clone() {
-            Type::Function(f)
-                if f.type_params.is_empty()
-                    && !f.is_untyped
-                    && !f.params.iter().any(|p| p.rest) =>
-            {
-                functions.push(f)
-            }
-            _ => return None,
-        }
+    let sets: Vec<Vec<crate::types::FunctionType>> = members
+        .iter()
+        .map(|&member| member_signatures(member, ctx))
+        .collect::<Option<_>>()?;
+    if let Some(overloads) = identical_overloads(&sets, ctx) {
+        return Some(overloads);
     }
+    // TypeScript 3.3: when exactly one member has overloads and the others one signature each,
+    // each overload is combined with the others' signatures; the result has one overload per
+    // overload of that member.
+    let overloaded: Vec<usize> = sets
+        .iter()
+        .enumerate()
+        .filter(|(_, set)| set.len() > 1)
+        .map(|(index, _)| index)
+        .collect();
+    let mut combined = Vec::new();
+    match overloaded.as_slice() {
+        [] => {
+            let single: Vec<crate::types::FunctionType> =
+                sets.iter().map(|set| set[0].clone()).collect();
+            return combine_signatures(&single, ctx);
+        }
+        [index] => {
+            let chosen = *index;
+            if sets
+                .iter()
+                .enumerate()
+                .any(|(i, set)| i != chosen && set.len() != 1)
+            {
+                return None;
+            }
+            for overload in &sets[chosen] {
+                let mut functions = Vec::with_capacity(sets.len());
+                for (i, set) in sets.iter().enumerate() {
+                    functions.push(if i == chosen {
+                        overload.clone()
+                    } else {
+                        set[0].clone()
+                    });
+                }
+                combined.push(combine_signatures(&functions, ctx)?);
+            }
+        }
+        _ => return None,
+    }
+    if combined.len() == 1 {
+        return combined.first().copied();
+    }
+    ctx.arena.alloc_intersection(combined).ok()
+}
+
+// One combined signature for the members, each of which has the one signature `functions` lists.
+fn combine_signatures(
+    functions: &[crate::types::FunctionType],
+    ctx: &mut CheckContext<'_, '_>,
+) -> Option<TypeId> {
     let construct = functions.first()?.construct;
     if functions.iter().any(|f| f.construct != construct) {
         return None;
     }
-    let longest = functions.iter().map(|f| f.params.len()).max()?;
-    let mut params = Vec::with_capacity(longest);
-    for position in 0..longest {
+    // tsc's combined parameter list: the fixed parameters of the longest member, each the
+    // intersection of the members' types there (a rest member supplies its element type past
+    // its fixed ones); a parameter is required up to the largest required count of the
+    // members; a rest parameter survives only on a member with the longest fixed list.
+    let mut split = Vec::with_capacity(functions.len());
+    for f in functions {
+        match f.params.last() {
+            Some(last) if last.rest => {
+                let element = match ctx.arena.get(last.type_id) {
+                    Type::Array(element) => *element,
+                    _ => return None,
+                };
+                split.push((f.params[..f.params.len() - 1].to_vec(), Some(element)));
+            }
+            _ => split.push((f.params.clone(), None)),
+        }
+    }
+    let fixed_len = split.iter().map(|(fixed, _)| fixed.len()).max()?;
+    let min_args = split
+        .iter()
+        .map(|(fixed, _)| fixed.iter().filter(|p| !p.optional).count())
+        .max()?;
+    let mut params = Vec::with_capacity(fixed_len + 1);
+    for position in 0..fixed_len {
         let mut types = Vec::new();
-        let mut optional = true;
         let mut name = None;
-        for f in &functions {
-            if let Some(param) = f.params.get(position) {
-                if !types.contains(&param.type_id) {
-                    types.push(param.type_id);
+        for (fixed, rest) in &split {
+            let member_type = match (fixed.get(position), rest) {
+                (Some(param), _) => {
+                    name = name.or_else(|| param.name.clone());
+                    Some(param.type_id)
                 }
-                optional &= param.optional;
-                name = name.or_else(|| param.name.clone());
+                (None, Some(element)) => Some(*element),
+                (None, None) => None,
+            };
+            if let Some(type_id) = member_type {
+                if !types.contains(&type_id) {
+                    types.push(type_id);
+                }
             }
         }
         let type_id = match types.len() {
+            0 => return None,
             1 => types[0],
             _ => ctx.arena.alloc_intersection(types).ok()?,
         };
-        // A parameter a member does not have is one the call may leave out for it only if
-        // it is optional for the others; required anywhere means required.
         params.push(crate::types::Param {
             type_id,
-            optional,
+            optional: position >= min_args,
             rest: false,
             name,
+        });
+    }
+    let rest_elements: Vec<TypeId> = split
+        .iter()
+        .filter(|(fixed, rest)| rest.is_some() && fixed.len() == fixed_len)
+        .filter_map(|(_, rest)| *rest)
+        .collect();
+    if !rest_elements.is_empty() {
+        let element = match rest_elements.as_slice() {
+            [only] => *only,
+            many => ctx.arena.alloc_intersection(many.to_vec()).ok()?,
+        };
+        let array = ctx.arena.alloc(Type::Array(element));
+        params.push(crate::types::Param {
+            type_id: array,
+            optional: false,
+            rest: true,
+            name: None,
         });
     }
     let returns: Vec<TypeId> = functions.iter().map(|f| f.return_type).collect();

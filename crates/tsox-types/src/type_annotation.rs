@@ -1347,6 +1347,8 @@ pub fn resolve_object_members_with(
                     // `0: string` in an interface that extends an array: kept under its decimal
                     // name for the caller, which drops it when it only repeats the array's
                     // element type and leaves the interface unresolved when it says more.
+                    // Any integer key (`1: Z`) is a member under its decimal name, as tsc reads it.
+                    // Other numeric keys are not modelled and leave the type unresolvable.
                     PropertyKey::NumericLiteral(key)
                         if numeric_names
                             && key.value >= 0.0

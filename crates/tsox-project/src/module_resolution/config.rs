@@ -66,14 +66,14 @@ pub enum Json {
 }
 
 impl Json {
-    fn get(&self, key: &str) -> Option<&Json> {
+    pub(super) fn get(&self, key: &str) -> Option<&Json> {
         match self {
             Json::Object(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
             _ => None,
         }
     }
 
-    fn as_str(&self) -> Option<&str> {
+    pub(super) fn as_str(&self) -> Option<&str> {
         match self {
             Json::String(text) => Some(text),
             _ => None,
@@ -382,6 +382,11 @@ pub struct ProjectConfig {
 }
 
 impl ProjectConfig {
+    /// The `outDir` the configuration names, made absolute, or `None` when it names none.
+    pub fn out_dir(&self) -> Option<&Path> {
+        self.out_dir.as_deref()
+    }
+
     /// Reads `config_file` and what it extends. The path should be absolute.
     pub fn load(config_file: impl AsRef<Path>) -> Result<Self, ConfigError> {
         Self::load_with_host(&crate::host::FsHost, config_file)

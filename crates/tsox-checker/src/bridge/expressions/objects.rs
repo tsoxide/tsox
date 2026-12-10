@@ -342,6 +342,36 @@ pub(super) fn infer_array_expression_type(
         return infer_tuple_literal(array, &target, scoping, ctx);
     }
 
+    // A literal of nothing but spread tuples, where the context is tuple-like (an object type with
+    // a member named `0`), is the tuple the spreads add up to: `var t: Pair = [...pair]`.
+    if let Some(expected) = expected
+        && matches!(ctx.arena.get(expected), Type::Object(o) if o.properties.iter().any(|p| &*p.name == "0"))
+        && !array.elements.is_empty()
+        && array
+            .elements
+            .iter()
+            .all(|e| matches!(e, oxc_ast::ast::ArrayExpressionElement::SpreadElement(_)))
+    {
+        let mut elements: Vec<crate::types::TupleElement> = Vec::new();
+        let mut all_tuples = true;
+        for element in &array.elements {
+            let oxc_ast::ast::ArrayExpressionElement::SpreadElement(spread) = element else {
+                continue;
+            };
+            let spread_type = infer_expression_type(&spread.argument, scoping, ctx);
+            match ctx.arena.get(spread_type) {
+                Type::Tuple(parts) => elements.extend(parts.iter().cloned()),
+                _ => {
+                    all_tuples = false;
+                    break;
+                }
+            }
+        }
+        if all_tuples {
+            return ctx.arena.alloc_tuple(elements);
+        }
+    }
+
     if ctx.const_context
         && array.elements.iter().all(|e| {
             e.as_expression().is_some()

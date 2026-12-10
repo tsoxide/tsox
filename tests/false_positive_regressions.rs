@@ -142,3 +142,60 @@ fn an_any_key_indexes_an_object_with_an_index_signature() {
     let found = found(source);
     assert!(found.is_empty(), "{found:?}");
 }
+
+// A statement run into something that cannot continue it is tsc's TS1005 `';' expected.`; an
+// operand that is missing is TS1109 `Expression expected.`. A dangling `.` is neither (tsc wants
+// an identifier there), so it is left alone.
+#[test]
+fn a_missing_semicolon_and_a_missing_expression_use_tscs_codes() {
+    let semicolon = found("let a = 1 let b = 2;\n");
+    assert!(semicolon.contains(&(1, 1005)), "{semicolon:?}");
+    let operand = found("let c = 1 + ;\n");
+    assert!(operand.contains(&(1, 1109)), "{operand:?}");
+}
+
+// A tuple is assignable to an object that names its elements by index, and a literal of spread
+// tuples is that tuple under such a context. Tsc reports nothing here.
+#[test]
+fn a_tuple_is_assignable_to_an_interface_naming_its_elements() {
+    let source = "interface Pair { 0: number[]; 1: string[]; }\ndeclare var t: [number[], string[]];\nvar a: Pair = t;\nvar b: Pair = [...t];\n";
+    let found = found(source);
+    assert!(found.is_empty(), "{found:?}");
+}
+
+// Two templates with the same text are related through their placeholders, with the type
+// parameters of the two function types matched.
+#[test]
+fn a_generic_function_with_a_template_parameter_is_assignable_to_its_alias() {
+    let source = "interface N { 1: 'A'; 2: 'B' }\ndeclare const g: <T extends 1 | 2>(x: `${T}`) => N[T];\ntype G = <T extends 1 | 2>(x: `${T}`) => N[T];\nconst h: G = g;\n";
+    let found = found(source);
+    assert!(found.is_empty(), "{found:?}");
+}
+
+// An inherited member that breaks an index is reported on the declaration, unless one base
+// already has both the member and the index (the error is then that base's own).
+#[test]
+fn an_inherited_member_is_blamed_on_the_declaration_only_when_no_base_carries_it() {
+    let source = "interface A { [s: string]: { a: any } }\ninterface C { m: {} }\ninterface D extends A, C { }\ninterface F extends A, C { }\ninterface H extends A, F { }\n";
+    let found = found(source);
+    assert!(found.contains(&(3, 2411)), "{found:?}");
+    assert!(found.contains(&(4, 2411)), "{found:?}");
+    assert!(!found.iter().any(|(line, _)| *line == 5), "{found:?}");
+}
+
+// A dangling operator is TS1109, but a bare `const` is TS1134 and a lone `*` after `{` is TS1003.
+#[test]
+fn an_unexpected_token_is_ts1109_only_where_an_expression_was_wanted() {
+    // A parse with no usable tree is an error here (nothing reported), which is also not TS1109.
+    for source in ["const = ;\n", "class C {\n *\n}\n"] {
+        if let Ok(result) = tsox::TypeChecker::new().check_source(source, "case.ts") {
+            assert!(
+                result
+                    .diagnostics
+                    .iter()
+                    .all(|d| d.message != "Expression expected."),
+                "{source:?} reported TS1109"
+            );
+        }
+    }
+}
