@@ -2159,6 +2159,7 @@ dependencies = [
  "oxc_ast",
  "oxc_ast_visit",
  "oxc_cfg",
+ "oxc_codegen",
  "oxc_parser",
  "oxc_semantic",
  "oxc_span",
@@ -2283,6 +2284,7 @@ name = "tsox-wasm"
 version = "0.1.0"
 dependencies = [
  "console_error_panic_hook",
+ "js-sys",
  "serde",
  "serde-wasm-bindgen",
  "tsox",

@@ -28,6 +28,7 @@ pub(super) fn infer_logical_expression_type(
     match logical.operator {
         LogicalOperator::And => {
             let left_type = infer_expression_type(&logical.left, scoping, ctx);
+            super::truthiness::check_logical_left(&logical.left, left_type, ctx);
 
             let (truthy_overrides, _) = narrow_condition(&logical.left, scoping, ctx);
             let outer_narrow = ctx.narrow.clone();
@@ -42,6 +43,7 @@ pub(super) fn infer_logical_expression_type(
 
         LogicalOperator::Or => {
             let left_type = infer_expression_type(&logical.left, scoping, ctx);
+            super::truthiness::check_logical_left(&logical.left, left_type, ctx);
 
             let (_, falsy_overrides) = narrow_condition(&logical.left, scoping, ctx);
             let outer_narrow = ctx.narrow.clone();
@@ -129,19 +131,50 @@ pub(super) fn infer_as_expression_type(
     scoping: &Scoping,
     ctx: &mut CheckContext<'_, '_>,
 ) -> TypeId {
-    let is_const = is_const_assertion(&as_expr.type_annotation);
+    assertion_type(
+        &as_expr.expression,
+        &as_expr.type_annotation,
+        as_expr.span,
+        scoping,
+        ctx,
+    )
+}
+
+// `<T>x` is the same assertion as `x as T`, written the older way; the checks are shared.
+pub(super) fn infer_type_assertion_expression_type(
+    assertion: &oxc_ast::ast::TSTypeAssertion,
+    scoping: &Scoping,
+    ctx: &mut CheckContext<'_, '_>,
+) -> TypeId {
+    assertion_type(
+        &assertion.expression,
+        &assertion.type_annotation,
+        assertion.span,
+        scoping,
+        ctx,
+    )
+}
+
+fn assertion_type(
+    expression: &oxc_ast::ast::Expression,
+    type_annotation: &oxc_ast::ast::TSType,
+    span: oxc_span::Span,
+    scoping: &Scoping,
+    ctx: &mut CheckContext<'_, '_>,
+) -> TypeId {
+    let is_const = is_const_assertion(type_annotation);
     let outer_const = ctx.const_context;
     ctx.const_context = outer_const || is_const;
-    let inner = infer_expression_type(&as_expr.expression, scoping, ctx);
+    let inner = infer_expression_type(expression, scoping, ctx);
     ctx.const_context = outer_const;
     // Problem: `x as const` read `const` as a type name and reported "Cannot find name
     // 'const'". Picked: a const assertion keeps the expression's own type.
     // Cost: the result is not marked readonly (readonly is not modelled), so writes to it
     // are not reported; literals inside objects and tuples are kept.
-    if is_const_assertion(&as_expr.type_annotation) {
+    if is_const_assertion(type_annotation) {
         return inner;
     }
-    let target = resolve_ts_type(&as_expr.type_annotation, &mut ctx.namespace, &mut ctx.arena)
+    let target = resolve_ts_type(type_annotation, &mut ctx.namespace, &mut ctx.arena)
         .unwrap_or_else(|| ctx.arena.error());
     let source = crate::types::widen(&ctx.arena, inner);
     if assertion_has_no_overlap(ctx, inner, target) {
@@ -149,7 +182,7 @@ pub(super) fn infer_as_expression_type(
             crate::diagnostic_messages::messages::conversion_may_be_mistake(
                 &ctx.arena, source, target,
             ),
-            as_expr.span,
+            span,
         );
     }
     target

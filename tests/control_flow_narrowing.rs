@@ -145,10 +145,12 @@ fn local_annotated_variable_without_initializer_is_registered() {
         source,
         "local_annotated_variable_without_initializer_is_registered.ts",
     );
+    // `x` is read before it is assigned (reported under strictNullChecks, as tsc does) and a
+    // number is not a string.
     assert_eq!(
         diagnostics.len(),
-        1,
-        "expected exactly one diagnostic for assigning number to string, got: {diagnostics:?}"
+        2,
+        "expected the use-before-assignment and the number-to-string errors, got: {diagnostics:?}"
     );
 }
 
@@ -439,4 +441,26 @@ function f(x: string | undefined) {
         diagnostics.is_empty(),
         "expected no false positives after a never-returning call ends the if branch, got: {diagnostics:?}"
     );
+}
+
+// A write later in a loop than a read (a `do ... while (x = x.length)` test, `for (x of xs)`) is
+// not typed by the forward pass when the read is answered; the walk types it itself. The read at
+// the top of the body is `number` the first time round and after the test's write, so `n` is
+// assignable, and `s` (a `string`) is not.
+#[test]
+fn a_write_later_in_the_loop_is_typed_when_a_read_needs_it() {
+    let source = "function d() {\n  let x: string | number;\n  x = 1000;\n  do {\n    const n: number = x;\n    x = \"\";\n  } while (x = x.length)\n}\n\
+                  function e(xs: string[], x: string | number) {\n  for (x of xs) {\n    x;\n  }\n}\n";
+    let diagnostics = check(source, "t.ts");
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+}
+
+// `if (o.b = (t instanceof C))` tests the value assigned, so `t` is narrowed to `C` in the
+// branch. Tsc reports nothing here; before the assignment narrower tsox reported `k` as missing
+// on `unknown`.
+#[test]
+fn an_assignment_used_as_a_condition_narrows_by_the_assigned_value() {
+    let source = "class C { k = 1; }\nfunction f(t: unknown, o: { b: boolean }) {\n  if (o.b = (t instanceof C)) {\n    return t.k;\n  }\n  return 0;\n}\n";
+    let diagnostics = check(source, "t.ts");
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
 }

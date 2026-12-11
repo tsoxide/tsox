@@ -92,6 +92,8 @@ default = ["module-resolution"]
 # Serialize and Deserialize on the diagnostic types. The wasm front end is the tsox-wasm
 # crate; it turns this on through its dependency on this one.
 wasm = ["tsox-base/wasm"]
+# The standard-library declarations embedded in the binary, for a build with no file system.
+embedded-libs = ["tsox-base/embedded-libs"]
 # A byte form for a checked unit (`UnitSnapshot`), for caching bundled library files.
 snapshot = ["tsox-checker/snapshot", "tsox-project?/snapshot"]
 dhat-heap = ["dep:dhat"]
@@ -109,6 +111,9 @@ incremental = ["dep:tsox-db", "module-resolution", "tsox-project/incremental"]
 
 # Worker-local bump allocation for scratch data that does not outlive a job.
 scratchpad = ["tsox-base/scratchpad"]
+
+# Item identity, what an edit affects, and the `tsox insight` command (docs/architecture/semantic-intelligence.md).
+insight = ["tsox-checker/insight"]
 
 # (The `mimalloc` allocator feature belongs to the binary now: `-p tsox-cli --features mimalloc`.)
 

@@ -17,6 +17,17 @@ workspace = true
 # project; see scripts/harness.sh) and `compare-tsc` (in-process, errors-only comparison on
 # tests/tsc-conformance). Both find the repository root from this crate's location.
 
+[features]
+# `insight-soundness` needs the item tree, which is behind this feature of the checker.
+insight = ["tsox/insight"]
+insight-project = ["tsox/insight", "tsox/module-resolution"]
+insight-driver = ["insight-project", "tsox/incremental"]
+
+[[bin]]
+name = "insight-soundness"
+path = "src/bin/insight-soundness.rs"
+required-features = ["insight"]
+
 [dependencies]
 serde = { workspace = true }
 serde_json = "1"
@@ -24,3 +35,8 @@ regex = "1"
 # compare-tsc runs the checker in process; the harness only starts the `tsox` binary.
 tsox = { path = "../..", default-features = false }
 xxhash-rust = { workspace = true }
+
+[[bin]]
+name = "insight-impact-soundness"
+path = "src/bin/insight-impact-soundness.rs"
+required-features = ["insight-project"]

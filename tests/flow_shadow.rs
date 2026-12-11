@@ -97,16 +97,17 @@ fn the_walk_and_the_overlay_agree_on_a_catch_entry() {
     assert!(agreed > 0);
 }
 
-// Known: the overlay does not narrow a clause entered by falling through from the one above it
-// (in `case \"number\"` after `case \"string\"` the variable is still `string` there), so it says
-// `number` where the walk, like tsc, says `string | number`.
+// A clause entered by falling through from the one above it holds what that clause carried in
+// as well as its own labels: in `case "number"` after `case "string"` the variable is
+// `string | number`, as the walk, and tsc, say.
 #[test]
-fn it_finds_the_overlay_missing_a_fallthrough() {
-    let (_, disagreed) = run(
+fn the_walk_and_the_overlay_agree_on_a_fallthrough() {
+    let (agreed, disagreed) = run(
         "function f(u: string | number) { switch (typeof u) { case \"string\": u; case \"number\": u; } }",
         true,
     );
-    assert!(disagreed > 0);
+    assert_eq!(disagreed, 0);
+    assert!(agreed > 0);
 }
 
 // `a ?? b` reaches `b` only when `a` is nullish, and the whole is `a` when it is not; `a ??= b`

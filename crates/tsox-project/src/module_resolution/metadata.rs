@@ -4,6 +4,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use tsox_base::host::{Host, HostStat};
 use xxhash_rust::xxh3::xxh3_64;
 
 // Coarser than any filesystem timestamp in use (FAT stores two-second ticks).
@@ -34,6 +35,19 @@ impl FileFingerprint {
             modified: metadata.modified().ok(),
         })
     }
+
+    /// The fingerprint a host reports. A host with no clock reports no time, and a fingerprint
+    /// with no time is never trusted on its own (see `FileState::is_unchanged_in`).
+    pub fn from_stat(stat: HostStat) -> Self {
+        Self {
+            len: stat.len,
+            modified: stat.modified,
+        }
+    }
+
+    pub fn of_in(host: &dyn Host, path: &Path) -> io::Result<Self> {
+        host.stat(path).map(Self::from_stat)
+    }
 }
 
 /// XXH3 of the file's bytes. Not a security hash; it only has to tell two versions of
@@ -52,7 +66,7 @@ pub struct FileState {
     // When the file was read. A file modified within `RACY_WINDOW` of this moment may be
     // rewritten again in the same timestamp tick without its fingerprint changing, so the
     // fingerprint alone is not trusted for it (the "racily clean" case of git's index).
-    observed: SystemTime,
+    observed: Option<SystemTime>,
     // The text discovery read, kept so the checker does not read the file again. Only a
     // scannable file whose bytes are valid UTF-8 has one; for any other file this is None
     // and the checker reads the disk itself, as it always did. It is the text the hash
@@ -77,7 +91,18 @@ impl FileState {
         Self {
             fingerprint,
             hash,
-            observed: SystemTime::now(),
+            observed: Some(SystemTime::now()),
+            text: None,
+        }
+    }
+
+    /// The state of a file read through `host`. The moment it was read is the host's clock, if
+    /// it has one; with none, the fingerprint is never trusted and the bytes decide.
+    pub fn new_in(host: &dyn Host, fingerprint: FileFingerprint, hash: u64) -> Self {
+        Self {
+            fingerprint,
+            hash,
+            observed: host.now(),
             text: None,
         }
     }
@@ -103,13 +128,19 @@ impl FileState {
     // An unreadable file is reported as changed. Calling it unchanged would keep stale
     // results for a file that may be gone; calling it changed only costs a re-check.
     pub fn is_unchanged(&self, path: &Path) -> bool {
-        let Ok(current) = FileFingerprint::of(path) else {
+        self.is_unchanged_in(&crate::host::FsHost, path)
+    }
+
+    /// `is_unchanged` against `host`: the same decision, from the host's stat and bytes.
+    pub fn is_unchanged_in(&self, host: &dyn Host, path: &Path) -> bool {
+        let Ok(current) = FileFingerprint::of_in(host, path) else {
             return false;
         };
         if current == self.fingerprint && self.fingerprint_is_trustworthy() {
             return true;
         }
-        fs::read(path).is_ok_and(|bytes| content_hash(&bytes) == self.hash)
+        host.read(path)
+            .is_ok_and(|bytes| content_hash(&bytes) == self.hash)
     }
 
     // A fingerprint that matches proves the file is the same only when the file was already
@@ -118,12 +149,11 @@ impl FileState {
     // within the window before it was read is confirmed by its bytes instead. The cost is a
     // hash of recently edited files, which is what an edit-save-check loop touches anyway.
     fn fingerprint_is_trustworthy(&self) -> bool {
-        match self.fingerprint.modified {
-            Some(modified) => self
-                .observed
+        match (self.fingerprint.modified, self.observed) {
+            (Some(modified), Some(observed)) => observed
                 .duration_since(modified)
                 .is_ok_and(|age| age > RACY_WINDOW),
-            None => false,
+            _ => false,
         }
     }
 }

@@ -80,3 +80,30 @@ fn an_array_subclass_is_not_assignable_to_arrays_of_unrelated_elements() {
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].ends_with("Some(2322)"), "{found:?}");
 }
+
+// An interface that extends an array is the array and what it adds, the same representation as
+// a class's (decision 3 of architecture-next.md): assignable to `T[]`, indexed as one, with its
+// own members, and a library interface of that kind (`RegExpMatchArray`) is no longer reported
+// to lack the array's members.
+#[test]
+fn an_interface_extending_an_array_is_an_array_with_its_own_members() {
+    let source = "interface Row extends Array<string> { tag?: string; 0: string }\n\
+         declare var r: Row;\n\
+         export const a: string[] = r;\n\
+         export const n: number = r.length;\n\
+         export const t: string | undefined = r.tag;\n\
+         declare var m: RegExpMatchArray;\n\
+         export const s: string[] = m;\n\
+         export const i: number | undefined = m.index;\n";
+    assert_eq!(errors("interface-ok", source), Vec::<String>::new());
+}
+
+#[test]
+fn an_interface_extending_an_array_is_not_assignable_to_other_arrays() {
+    let source = "interface Row extends Array<string> { tag?: string }\n\
+         declare var r: Row;\n\
+         export const bad: number[] = r;\n";
+    let found = errors("interface-bad", source);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].ends_with("Some(2322)"), "{found:?}");
+}

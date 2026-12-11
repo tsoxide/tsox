@@ -307,6 +307,33 @@ const WATCHED: &[&str] = &[
     "**/package.json",
 ];
 
+/// A change the watchers report that cannot change a check: anything inside `.git`, and the
+/// sources and build output of installed packages. Their declaration files and
+/// `package.json` do count, because they are what an import resolves to.
+fn is_watch_noise(path: &Path) -> bool {
+    let mut in_packages = false;
+    for component in path.components() {
+        match component.as_os_str().to_str() {
+            Some(".git") => return true,
+            Some("node_modules") => in_packages = true,
+            _ => {}
+        }
+    }
+    if !in_packages {
+        return false;
+    }
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    !(name == "package.json"
+        || name.ends_with(".d.ts")
+        || name.ends_with(".d.mts")
+        || name.ends_with(".d.cts"))
+}
+
+fn is_config_file(path: &Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    (name.starts_with("tsconfig") || name.starts_with("jsconfig")) && name.ends_with(".json")
+}
+
 impl LanguageServer for Backend {
     async fn initialize(&self, params: InitializeParams) -> Result<InitializeResult> {
         let root = workspace_root(&params);
@@ -532,7 +559,17 @@ impl LanguageServer for Backend {
         self.inner.send(Command::Close { path });
     }
 
-    async fn did_change_watched_files(&self, _: DidChangeWatchedFilesParams) {
+    async fn did_change_watched_files(&self, params: DidChangeWatchedFilesParams) {
+        let paths: Vec<PathBuf> = params
+            .changes
+            .iter()
+            .filter_map(|change| uri_to_path(&change.uri))
+            .filter(|path| !is_watch_noise(path))
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        let config = paths.iter().any(|path| is_config_file(path));
         // A changed `tsconfig.json`, `package.json` or added file changes what a specifier
         // names; the resolvers' caches are not to be trusted past it.
         self.inner
@@ -540,6 +577,9 @@ impl LanguageServer for Backend {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+        if config {
+            self.inner.send(Command::ConfigChanged);
+        }
         self.inner.send(Command::FilesChanged);
     }
 
@@ -1061,12 +1101,30 @@ impl Backend {
         position: tower_lsp_server::ls_types::Position,
     ) -> Option<(PathBuf, String, usize, i32)> {
         let path = uri_to_path(uri)?;
-        let (text, version) = self
-            .inner
-            .documents()
-            .get(&path)
-            .map(|open| (open.document.text.clone(), open.document.version))?;
-        let offset = LineMap::new(&text).offset(&text, position);
+        let (text, version, offset) = self.inner.documents().get(&path).map(|open| {
+            let document = &open.document;
+            (
+                document.text.clone(),
+                document.version,
+                document.lines.offset(&document.text, position),
+            )
+        })?;
         Some((path, text, offset, version))
+    }
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use super::*;
+
+    #[test]
+    fn git_and_package_sources_are_noise_but_declarations_are_not() {
+        assert!(is_watch_noise(Path::new("/w/.git/hooks/x.ts")));
+        assert!(is_watch_noise(Path::new("/w/node_modules/a/index.js")));
+        assert!(!is_watch_noise(Path::new("/w/node_modules/a/index.d.ts")));
+        assert!(!is_watch_noise(Path::new("/w/node_modules/a/package.json")));
+        assert!(!is_watch_noise(Path::new("/w/src/a.ts")));
+        assert!(is_config_file(Path::new("/w/tsconfig.build.json")));
+        assert!(!is_config_file(Path::new("/w/package.json")));
     }
 }

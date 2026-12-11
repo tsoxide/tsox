@@ -240,7 +240,21 @@ fn without_private_names(
     ctx: &mut CheckContext<'_, '_>,
     id: crate::arena::TypeId,
 ) -> crate::arena::TypeId {
+    without_private_names_within(ctx, id, 0)
+}
+
+// An intersection can reach itself through a named slot (`class C<T> extends T` where a global
+// `interface T` is declared in two files), so the walk is bounded: past a few levels the type is
+// returned as it is, which only means a `#` member deeper down is not set aside.
+fn without_private_names_within(
+    ctx: &mut CheckContext<'_, '_>,
+    id: crate::arena::TypeId,
+    depth: u32,
+) -> crate::arena::TypeId {
     use crate::types::{ObjectType, Type};
+    if depth > 32 {
+        return id;
+    }
     match ctx.arena.get(id).clone() {
         Type::Object(object) if object.properties.iter().any(|p| p.name.starts_with('#')) => {
             let kept = object
@@ -254,7 +268,7 @@ fn without_private_names(
         Type::Intersection(members) => {
             let stripped = members
                 .iter()
-                .map(|&m| without_private_names(ctx, m))
+                .map(|&m| without_private_names_within(ctx, m, depth + 1))
                 .collect::<Vec<_>>();
             if stripped == members {
                 id
@@ -358,11 +372,23 @@ fn check_interface<'ast>(
         .or_else(|| parts.first())
         .copied();
     let is_anchor = anchor.is_none_or(|part| std::ptr::eq(part, interface));
+    let bases: Vec<crate::arena::TypeId> = interface
+        .extends
+        .iter()
+        .filter_map(|heritage| {
+            crate::type_annotation::resolve_interface_base(
+                heritage,
+                &mut ctx.namespace,
+                &mut ctx.arena,
+            )
+        })
+        .collect();
     check_index_signatures(
         &interface.body.body,
         derived,
         interface.id.span,
         is_anchor,
+        &bases,
         ctx,
     );
     let Some(derived) = derived else {
@@ -470,6 +496,7 @@ fn check_index_signatures<'ast>(
     resolved: Option<crate::arena::TypeId>,
     declaration_span: oxc_span::Span,
     is_anchor: bool,
+    bases: &[crate::arena::TypeId],
     ctx: &mut CheckContext<'ast, '_>,
 ) {
     use oxc_ast::ast::{TSSignature, TSType};
@@ -600,6 +627,85 @@ fn check_index_signatures<'ast>(
                     ),
                     property.key.span(),
                 );
+            }
+        }
+    }
+
+    // A property inherited from a base interface is checked against this declaration's index
+    // signatures as well. tsc reports it at the index signature, not at the inherited member.
+    if let Some(resolved) = resolved
+        && let crate::types::Type::Object(inherited) = ctx.arena.get(resolved).clone()
+    {
+        let declared: std::collections::HashSet<String> = members
+            .iter()
+            .filter_map(|member| match member {
+                TSSignature::TSPropertySignature(property) => {
+                    property.key.static_name().map(|name| name.to_string())
+                }
+                TSSignature::TSMethodSignature(method) => {
+                    method.key.static_name().map(|name| name.to_string())
+                }
+                _ => None,
+            })
+            .collect();
+        for property in inherited.properties.iter() {
+            if declared.contains(&*property.name) {
+                continue;
+            }
+            let numeric = property.name.parse::<f64>().is_ok();
+            for (index, label, number) in [
+                (effective_string_index, "string", false),
+                (effective_number_index.filter(|_| numeric), "number", true),
+            ] {
+                let Some(index) = index else { continue };
+                if !crate::subtyping::is_subtype(&ctx.arena, property.type_id, index) {
+                    // tsc blames the declaration for an inherited member only when no single base
+                    // has both the member and the index (then the base already carries the error).
+                    let own_index = members.iter().any(|member| {
+                        matches!(member, TSSignature::TSIndexSignature(signature)
+                            if matches!(
+                                &signature.parameter.type_annotation.type_annotation,
+                                TSType::TSNumberKeyword(_)
+                            ) == number)
+                    });
+                    let carried_by_a_base = !own_index
+                        && bases.iter().any(|base| {
+                            matches!(ctx.arena.get(*base), crate::types::Type::Object(base)
+                            if base.properties.iter().any(|p| p.name == property.name)
+                                && if number {
+                                    base.number_index.is_some()
+                                } else {
+                                    base.string_index.is_some()
+                                })
+                        });
+                    if carried_by_a_base {
+                        continue;
+                    }
+                    let span = members
+                        .iter()
+                        .find_map(|member| match member {
+                            TSSignature::TSIndexSignature(signature)
+                                if matches!(
+                                    &signature.parameter.type_annotation.type_annotation,
+                                    TSType::TSNumberKeyword(_)
+                                ) == number =>
+                            {
+                                Some(signature.span)
+                            }
+                            _ => None,
+                        })
+                        .unwrap_or(declaration_span);
+                    ctx.error(
+                        crate::diagnostic_messages::messages::property_not_assignable_to_index(
+                            &ctx.arena,
+                            &property.name,
+                            property.type_id,
+                            label,
+                            index,
+                        ),
+                        span,
+                    );
+                }
             }
         }
     }

@@ -128,13 +128,26 @@ pub fn resolve_identifier_type(
         }
     }
 
+    // A destructured binding reads its root's property: a narrowing of `root.prop` holds for it
+    // too, as tsc treats a destructured name as a read of its parent's property.
+    let root_narrowed = ctx
+        .destructured_index
+        .get(&symbol_id)
+        .and_then(|(group, property)| {
+            let root = ctx.destructured_groups.get(*group)?.root?;
+            ctx.narrow.get_path(root, std::slice::from_ref(property))
+        });
     let result = match ctx.narrow.get(symbol_id) {
-        Some(narrowed) => Some(narrowed),
-        None => ctx
-            .symbols
-            .get(symbol_id)
-            // A top-level variable the walk has not reached yet is typed on demand.
-            .or_else(|| super::super::lazy::resolve(symbol_id, scoping, ctx)),
+        Some(narrowed) => Some(match root_narrowed {
+            Some(root) => narrow_to_root(ctx, narrowed, root),
+            None => narrowed,
+        }),
+        None => root_narrowed.or_else(|| {
+            ctx.symbols
+                .get(symbol_id)
+                // A top-level variable the walk has not reached yet is typed on demand.
+                .or_else(|| super::super::lazy::resolve(symbol_id, scoping, ctx))
+        }),
     };
     let result = result.map(|r| super::super::expando::apply(symbol_id, r, ctx));
     if let Some(result) = result {
@@ -313,4 +326,25 @@ pub(in crate::bridge) fn is_ambient_global(name: &str) -> bool {
             | "setInterval"
             | "clearInterval"
     )
+}
+
+// A destructured binding's own narrowing, kept to the members the root's property narrowing also
+// allows: the members of `narrowed` that are subtypes of `root`, or `root` itself when none of
+// them is (the value is then whatever the root's property is).
+fn narrow_to_root(ctx: &mut CheckContext<'_, '_>, narrowed: TypeId, root: TypeId) -> TypeId {
+    if crate::subtyping::is_subtype(&ctx.arena, narrowed, root) {
+        return narrowed;
+    }
+    let members = match ctx.arena.get(narrowed).clone() {
+        crate::types::Type::Union(members) => members,
+        _ => return root,
+    };
+    let kept: Vec<TypeId> = members
+        .into_iter()
+        .filter(|&member| crate::subtyping::is_subtype(&ctx.arena, member, root))
+        .collect();
+    if kept.is_empty() {
+        return root;
+    }
+    ctx.arena.alloc_union(kept)
 }

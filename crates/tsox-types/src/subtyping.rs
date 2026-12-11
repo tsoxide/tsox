@@ -334,6 +334,9 @@ fn is_subtype_uncached(
         return true;
     }
     match (arena.get(sub), arena.get(sup)) {
+        (Type::Conditional(source), Type::Conditional(target)) => {
+            conditional_is_subtype(arena, source, target, seen, binders)
+        }
         (_, Type::Unknown) => true,
 
         // `object` holds every non-primitive value and nothing else.
@@ -402,6 +405,16 @@ fn is_subtype_uncached(
         (Type::StringLiteral(text), Type::Template(template)) => {
             crate::semantic::generics::match_template(arena, template, text).is_some()
         }
+        // Two templates with the same fixed text are related when each placeholder is: the
+        // placeholder types are compared with the type parameters of the two sides matched.
+        (Type::Template(a), Type::Template(b)) => {
+            a.texts == b.texts
+                && a.types.len() == b.types.len()
+                && a.types
+                    .iter()
+                    .zip(&b.types)
+                    .all(|(x, y)| is_subtype_inner(arena, *x, *y, seen, binders))
+        }
         (Type::StringLiteral(text), Type::StringMapping(case, inner)) => {
             crate::semantic::generics::apply_string_case(*case, text) == *text
                 && matches!(arena.get(*inner), Type::String)
@@ -410,6 +423,13 @@ fn is_subtype_uncached(
         (Type::BooleanLiteral(_), Type::Boolean) => true,
 
         (Type::Never, _) => true,
+
+        // Without strictNullChecks `null` and `undefined` belong to every type (not to `never`).
+        (Type::Null | Type::Undefined, sup_type)
+            if arena.nullish_everywhere() && !matches!(sup_type, Type::Never) =>
+        {
+            true
+        }
 
         // undefined satisfies void (an implicit or bare `return;` is fine for a
         // void-returning function) but not the reverse, and nothing else is
@@ -553,6 +573,28 @@ fn is_subtype_uncached(
             .iter()
             .all(|e| is_subtype_inner(arena, e.type_id, *target, seen, binders)),
 
+        // A tuple against an object that names only elements by index (`{ 0: A; 1: B }`): each
+        // named element is the tuple's element at that position. An object naming anything else
+        // (`length`, a method) is left to the arms below.
+        (Type::Tuple(elements), Type::Object(target))
+            if target.string_index.is_none()
+                && target.number_index.is_none()
+                && !target.properties.is_empty()
+                && target.properties.iter().all(|p| {
+                    p.name.parse::<usize>().is_ok_and(|i| {
+                        elements[..elements.len().min(i + 1)]
+                            .iter()
+                            .all(|e| !e.rest)
+                            && i < elements.len()
+                    })
+                }) =>
+        {
+            target.properties.iter().all(|p| {
+                let element = &elements[p.name.parse::<usize>().unwrap_or(0)];
+                is_subtype_inner(arena, element.type_id, p.type_id, seen, binders)
+            })
+        }
+
         (Type::Object(a), Type::Object(b)) => object_is_subtype(arena, a, b, seen, binders),
 
         // A function (or a class's constructor) is an object with the members of `Function`:
@@ -624,6 +666,73 @@ fn is_subtype_uncached(
 // no library to look that body up in, so the wrapper is recognised by the name it is
 // declared under. A user interface that happens to be called `String` is read the same way,
 // as it would be when it merges into the global one.
+// Two deferred conditional types are related when they test the same thing and their branches
+// are related, which is tsc's rule for `T extends U ? X : Y` against `T' extends U' ? X' : Y'.
+// Their `infer` parameters are matched by position and the extends types must be identical
+// under that matching; the check types may be related in either direction; then the true and
+// false branches are compared, with the matching in force. A pair already being compared is
+// assumed to hold (the pair stack), which is what makes structurally identical recursive
+// conditionals (`Unpack1<T>` against `Unpack2<T>`) relate to themselves.
+fn conditional_is_subtype(
+    arena: &TypeArena,
+    source: &crate::types::ConditionalType,
+    target: &crate::types::ConditionalType,
+    seen: &mut PairStack,
+    binders: &[(TypeParameterId, TypeParameterId)],
+) -> bool {
+    if source.infer_params.len() != target.infer_params.len() {
+        return false;
+    }
+    let mut inner = binders.to_vec();
+    inner.extend(
+        source
+            .infer_params
+            .iter()
+            .zip(&target.infer_params)
+            .map(|(s, t)| (*s, *t)),
+    );
+    let identical_extends = is_subtype_inner(
+        arena,
+        source.extends_type,
+        target.extends_type,
+        seen,
+        &inner,
+    ) && is_subtype_inner(
+        arena,
+        target.extends_type,
+        source.extends_type,
+        seen,
+        &inner,
+    );
+    if !identical_extends {
+        return false;
+    }
+    // A distributive conditional keeps its branches in terms of the declared check parameter, so
+    // two instantiations with different check types (`Covariant<A>` against `Covariant<B>`) would
+    // compare equal branches. Those are related only when the check types are the same.
+    let distributive = source.distributive_param.is_some() && target.distributive_param.is_some();
+    let checks_related = if distributive {
+        is_subtype_inner(arena, source.check_type, target.check_type, seen, &inner)
+            && is_subtype_inner(arena, target.check_type, source.check_type, seen, &inner)
+    } else {
+        is_subtype_inner(arena, source.check_type, target.check_type, seen, &inner)
+            || is_subtype_inner(arena, target.check_type, source.check_type, seen, &inner)
+    };
+    if !checks_related {
+        return false;
+    }
+    // The branches name each alias's own declaration of its check parameter; tsc reads both
+    // through the target's, so the two parameters are matched for the branches too.
+    let mut branches = inner;
+    if let (Some(sub_check), Some(sup_check)) =
+        (source.distributive_param, target.distributive_param)
+    {
+        branches.push((sub_check, sup_check));
+    }
+    is_subtype_inner(arena, source.true_type, target.true_type, seen, &branches)
+        && is_subtype_inner(arena, source.false_type, target.false_type, seen, &branches)
+}
+
 fn is_wrapper_of(arena: &TypeArena, sub: TypeId, sup: TypeId) -> bool {
     let wrapper = match arena.get(sub) {
         Type::String | Type::StringLiteral(_) => "String",
@@ -734,7 +843,7 @@ fn function_is_subtype(
     seen: &mut PairStack,
     binders: &[(TypeParameterId, TypeParameterId)],
 ) -> bool {
-    function_is_subtype_with(arena, sub, sup, false, seen, binders)
+    function_is_subtype_with(arena, sub, sup, arena.bivariant_functions(), seen, binders)
 }
 
 // `bivariant_params` is tsc's rule for methods: a parameter position is compatible

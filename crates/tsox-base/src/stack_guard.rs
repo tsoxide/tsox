@@ -17,6 +17,13 @@ use std::sync::Mutex;
 // two walks that overflowed in the fuzz run (infer_expression_type, TypeNamespace::resolve)
 // stop with a diagnostic and an error type instead of recursing.
 
+/// The shadow stack a wasm build gives the module, which the guard is armed against when there
+/// is no thread to give a stack of its own. It is set at link time, with `-zstack-size` in
+/// `.cargo/config.toml` for `wasm32-unknown-unknown`; the two numbers move together. A build
+/// that overrides `RUSTFLAGS` drops the link argument and keeps wasm-ld's 1 MiB default, so
+/// the guard would then count on stack the module does not have.
+pub const WASM_STACK_BYTES: usize = 1024 * 1024;
+
 /// The stack the checker's own threads are given. The project worker pool uses the same
 /// size, so a file discovery could parse is a file a worker can parse. It is address space: the
 /// pages are only backed where a file really recurses deeply. `Budget::bracket_depth` is
@@ -42,6 +49,13 @@ pub struct Budget {
     pub bracket_depth: usize,
 }
 
+/// How deeply a file may nest `(`, `[` and `{` in a wasm build. The module runs on the host's own
+/// stack as well as on its shadow stack, and a browser's or Node's is about a megabyte, where the
+/// native build has 16 MB. Measured under Node 22 (about 984 KB): nested objects, arrays and
+/// calls work at 700 levels and overflow at 1,000. A quarter of that leaves a factor of three
+/// for a host with less stack, and real code nests a few dozen levels.
+pub const WASM_BRACKET_DEPTH: usize = 256;
+
 pub const BUDGET: Budget = Budget {
     instantiation_depth: 100,
     instantiations: 5_000_000,
@@ -49,7 +63,11 @@ pub const BUDGET: Budget = Budget {
     // A sixteenth of a kibibyte of stack per level: 1,024 levels on the 16 MB stack. The worst
     // construct measured (nested objects) aborts a debug build at about 6,000 levels on that
     // stack, so this keeps a factor of about six; it moves with the stack, never apart from it.
-    bracket_depth: BIG_STACK_BYTES / (16 * 1024),
+    bracket_depth: if cfg!(target_family = "wasm") {
+        WASM_BRACKET_DEPTH
+    } else {
+        BIG_STACK_BYTES / (16 * 1024)
+    },
 };
 
 impl Budget {
@@ -71,6 +89,12 @@ impl Budget {
 /// leaves a factor of about six. Real code nests a few dozen levels, so the refusal is for a
 /// file built to be deep, and it is made before the parse so that nothing can abort first.
 pub const MAX_BRACKET_DEPTH: usize = BUDGET.bracket_depth;
+
+/// How many array suffixes (`number[][][]`) may follow one another before a file is refused
+/// without being parsed. The parser builds them without recursion, and the semantic walk then
+/// recurses once per suffix: measured to run at 200,000 and to abort at 500,000 on the 16 MB
+/// stack, so this keeps a factor of two.
+pub const MAX_ARRAY_SUFFIX_CHAIN: usize = 100_000;
 
 thread_local! {
     // How many times a walk that has nowhere to report stopped at a limit, by reason (see
@@ -208,9 +232,33 @@ pub fn on_big_stack<R: Send>(work: impl FnOnce() -> R + Send) -> R {
                 Ok(result) => result,
                 Err(panic) => std::panic::resume_unwind(panic),
             },
-            Err(_) => take()(),
+            // No thread could be made. On wasm that is every call (there are no threads), and the
+            // work runs on the caller's stack, which the build sized (`WASM_STACK_BYTES`): arm
+            // the guard against it, so a deep input is answered with a diagnostic and not a trap.
+            // Elsewhere the caller's stack is unknown and the work runs unguarded, as before.
+            Err(_) => run_on_callers_stack(take()),
         }
     })
+}
+
+#[cfg(target_family = "wasm")]
+fn run_on_callers_stack<R>(work: impl FnOnce() -> R) -> R {
+    // Put the previous floor back when the work ends, so a later entry on this thread starts
+    // from what it had.
+    struct Restore(usize);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            FLOOR.with(|floor| floor.set(self.0));
+        }
+    }
+    let _restore = Restore(FLOOR.with(Cell::get));
+    set_thread_stack(WASM_STACK_BYTES);
+    work()
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn run_on_callers_stack<R>(work: impl FnOnce() -> R) -> R {
+    work()
 }
 
 /// Runs `work` on a thread with a `BIG_STACK_BYTES` stack and the checker's recursion guard armed.

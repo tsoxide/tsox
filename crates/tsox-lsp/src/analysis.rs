@@ -23,8 +23,7 @@ pub fn with_program<R>(
     file_name: &str,
     read: impl FnOnce(&Program<'_>) -> R,
 ) -> Option<R> {
-    if tsox_base::source_depth::max_bracket_depth(text) > tsox_base::stack_guard::MAX_BRACKET_DEPTH
-    {
+    if tsox_base::source_depth::nesting_refusal(text).is_some() {
         return None;
     }
     let source_type = SourceType::from_path(file_name)

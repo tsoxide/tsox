@@ -16,7 +16,11 @@ pub use diagnostic_view::{DiagnosticView, Position, Range};
 pub use diagnostics::{Diagnostic, Severity};
 pub use error::CheckerError;
 pub use tsox_base::check_options::CheckOptions;
+pub use tsox_base::check_options::OptionField;
 pub use tsox_base::compiler_options::{EffectiveCompilerOptions, ScriptTarget};
+#[cfg(feature = "embedded-libs")]
+pub use tsox_base::embedded_libs::EmbeddedLibraries;
+pub use tsox_base::host::{Host, HostStat, MemoryHost, is_absolute_path};
 pub use tsox_base::standard_lib::{
     StandardLibraryError, StandardLibraryFile, StandardLibrarySet, TYPESCRIPT_LIB_VERSION,
 };
@@ -32,6 +36,15 @@ pub use portable::{
 pub use stable_hash::Prim;
 pub use stack_guard::with_deep_stack;
 pub use tsox_checker::bridge::TypeAtOffset;
+#[cfg(feature = "insight")]
+pub use tsox_checker::bridge::effects as insight_effects;
+/// The flow comparison totals, as text, for a front end to print when it has finished.
+pub use tsox_checker::bridge::flow_shadow::take_summary as take_flow_shadow_summary;
+/// What the last file checked on this thread cost the flow walk, for tests of its complexity.
+pub use tsox_checker::bridge::flow_shadow::walk_steps_for_current_thread;
+/// The semantic-intelligence layer: what an item is, what it reads, and what an edit affects.
+#[cfg(feature = "insight")]
+pub use tsox_checker::bridge::item_tree as insight;
 pub use unit::{
     AmbientExports, CancelToken, ReturnRead, UnitContext, UnitError, UnitOutput, Worker,
 };
@@ -155,6 +168,19 @@ impl TypeChecker {
         let diagnostics = bridge::check_program(source, file_name)?;
         Ok(CheckResult { diagnostics })
     }
+
+    /// One-shot check under explicit compiler options. `check_source` is this with the
+    /// historical default options.
+    #[tracing::instrument(skip(self, source), fields(file_name = file_name))]
+    pub fn check_source_with_options(
+        &self,
+        source: &str,
+        file_name: &str,
+        options: CheckOptions,
+    ) -> Result<CheckResult, CheckerError> {
+        let diagnostics = bridge::check_program_with_options(source, file_name, options)?;
+        Ok(CheckResult { diagnostics })
+    }
 }
 
 #[cfg(test)]
@@ -211,6 +237,52 @@ mod tests {
         assert!(
             metrics.arena.type_count >= 10,
             "at least the ten primitives"
+        );
+    }
+}
+
+#[cfg(test)]
+mod options_tests {
+    use super::*;
+
+    // The same snippet under two option sets: the only difference is `noUncheckedIndexedAccess`,
+    // so only the second set should report `a[0]` as possibly undefined.
+    #[test]
+    fn compiler_options_reach_the_one_shot_checker() {
+        let source = "const a: number[] = [1];\nconst x: number = a[0];\n";
+        let checker = TypeChecker::new();
+        let strict = CheckOptions {
+            strict: true,
+            strict_null_checks: true,
+            ..CheckOptions::typescript_defaults()
+        };
+        let unchecked = CheckOptions {
+            no_unchecked_indexed_access: true,
+            ..strict
+        };
+
+        let plain = checker
+            .check_source_with_options(source, "a.ts", strict)
+            .unwrap();
+        let indexed = checker
+            .check_source_with_options(source, "a.ts", unchecked)
+            .unwrap();
+
+        assert!(
+            plain
+                .diagnostics
+                .iter()
+                .all(|d| !matches!(d.severity, Severity::Error)),
+            "{:?}",
+            plain.diagnostics
+        );
+        assert!(
+            indexed
+                .diagnostics
+                .iter()
+                .any(|d| d.message.contains("undefined")),
+            "{:?}",
+            indexed.diagnostics
         );
     }
 }

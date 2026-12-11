@@ -28,6 +28,15 @@ impl DiagnosticMessage {
 /// module guarantees is that code and text are chosen together, in one
 /// place, not that every code maps to exactly one string.
 pub mod messages {
+    // A property name as tsc prints it: an empty string key is shown as `""`.
+    fn quoted_key(name: &str) -> String {
+        if name.is_empty() {
+            "\"\"".to_string()
+        } else {
+            name.to_string()
+        }
+    }
+
     use super::{DiagnosticCode, DiagnosticMessage};
     use crate::arena::{TypeArena, TypeId};
     use crate::explain::{
@@ -130,7 +139,8 @@ pub mod messages {
         DiagnosticMessage::new(
             DiagnosticCode::PropertyNotAssignableToIndex,
             format!(
-                "Property '{property}' of type '{}' is not assignable to '{index_kind}' index type '{}'.",
+                "Property '{}' of type '{}' is not assignable to '{index_kind}' index type '{}'.",
+                quoted_key(property),
                 crate::type_display::display_type_unqualified(arena, property_type),
                 crate::type_display::display_type_unqualified(arena, index_type)
             ),
@@ -282,6 +292,15 @@ pub mod messages {
         DiagnosticMessage::new(
             DiagnosticCode::BigIntPropertyNameInvalid,
             "A 'bigint' literal cannot be used as a property name.",
+        )
+    }
+
+    pub fn static_property_builtin_conflict(name: &str, class: &str) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::StaticPropertyBuiltinConflict,
+            format!(
+                "Static property '{name}' conflicts with built-in property 'Function.{name}' of constructor function '{class}'."
+            ),
         )
     }
 
@@ -478,7 +497,8 @@ pub mod messages {
         DiagnosticMessage::new(
             DiagnosticCode::PropertyNotInitialized,
             format!(
-                "Property '{name}' has no initializer and is not definitely assigned in the constructor."
+                "Property '{}' has no initializer and is not definitely assigned in the constructor.",
+                quoted_key(name)
             ),
         )
     }
@@ -772,10 +792,44 @@ pub mod messages {
         )
     }
 
+    pub fn side_effect_import_not_found(specifier: &str) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::SideEffectImportNotFound,
+            format!(
+                "Cannot find module or type declarations for side-effect import of '{specifier}'."
+            ),
+        )
+    }
+
+    pub fn delete_identifier_in_strict_mode() -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::DeleteIdentifierInStrictMode,
+            "'delete' cannot be called on an identifier in strict mode.".to_string(),
+        )
+    }
+
+    pub fn identifier_of_type_unknown(name: &str) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::IdentifierOfTypeUnknown,
+            format!("'{name}' is of type 'unknown'."),
+        )
+    }
+
     pub fn module_not_found(specifier: &str) -> DiagnosticMessage {
         DiagnosticMessage::new(
             DiagnosticCode::ModuleNotFound,
             format!("Cannot find module '{specifier}' or its corresponding type declarations."),
+        )
+    }
+
+    // tsc's TS2792: the same unresolved import under classic resolution, where it suggests the
+    // NodeNext setting instead of the plain message.
+    pub fn module_not_found_classic_hint(specifier: &str) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::ModuleNotFoundClassicHint,
+            format!(
+                "Cannot find module '{specifier}'. Did you mean to set the 'moduleResolution' option to 'nodenext', or to add aliases to the 'paths' option?"
+            ),
         )
     }
 
@@ -1413,6 +1467,20 @@ pub mod messages {
             format!(
                 "Property '{name}' is protected and only accessible within class '{class}' and its subclasses."
             ),
+        )
+    }
+
+    pub fn no_matching_index_signature(object: &str, index: &str) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::NoMatchingIndexSignature,
+            format!("Type '{object}' has no matching index signature for type '{index}'."),
+        )
+    }
+
+    pub fn set_accessor_initializer() -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::SetAccessorInitializer,
+            "A 'set' accessor parameter cannot have an initializer.".to_string(),
         )
     }
 

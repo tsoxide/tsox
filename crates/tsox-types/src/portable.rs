@@ -313,6 +313,14 @@ impl<'a, R: KeyResolver> Exporter<'a, R> {
                 PNode::Tuple(out.into())
             }
             Type::Object(object) => {
+                // Every field of an object is named here, so a field added to `ObjectType`
+                // does not compile until this encoding says what it does with it (an index
+                // signature was once dropped here without a word).
+                let ObjectType {
+                    properties: _,
+                    string_index: _,
+                    number_index: _,
+                } = object;
                 let mut props: Vec<PProp> = Vec::with_capacity(object.properties.len());
                 for p in object.properties.iter() {
                     props.push(PProp {
@@ -323,6 +331,28 @@ impl<'a, R: KeyResolver> Exporter<'a, R> {
                         ty: self.emit(p.type_id)?,
                         order: p.order,
                     });
+                }
+                // An index signature travels as a member named `[string]key` or `[number]key`, with
+                // the signature's `readonly` in its modifiers: such a name cannot be written as a
+                // plain identifier, and the rest of the encoding (sort, hash, children) already
+                // covers members.
+                for (kind, index) in [
+                    ("string", &object.string_index),
+                    ("number", &object.number_index),
+                ] {
+                    if let Some(index) = index {
+                        props.push(PProp {
+                            name: format!("[{kind}]{}", index.key_name).into(),
+                            optional: false,
+                            is_method: false,
+                            modifiers: crate::types::PropModifiers {
+                                readonly: index.readonly,
+                                ..Default::default()
+                            },
+                            ty: self.emit(index.value)?,
+                            order: Default::default(),
+                        });
+                    }
                 }
                 props.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
                 PNode::Object {
@@ -481,7 +511,11 @@ fn scan_infer_binders(
                 children.extend([c.check_type, c.extends_type, c.true_type, c.false_type])
             }
             Type::Tuple(elements) => children.extend(elements.iter().map(|e| e.type_id)),
-            Type::Object(object) => children.extend(object.properties.iter().map(|p| p.type_id)),
+            Type::Object(object) => {
+                children.extend(object.properties.iter().map(|p| p.type_id));
+                children.extend(object.string_index.iter().map(|i| i.value));
+                children.extend(object.number_index.iter().map(|i| i.value));
+            }
             Type::Function(f) => {
                 children.extend(f.params.iter().map(|p| p.type_id));
                 children.push(f.return_type);
@@ -1120,18 +1154,38 @@ impl Importer {
                     // them in the order they were written.
                     let mut written: Vec<&PProp> = props.iter().collect();
                     written.sort_by_key(|p| p.order.0);
-                    let props = written
-                        .into_iter()
-                        .map(|p| PropertyEntry {
-                            order: Default::default(),
-                            name: Rc::from(&*p.name),
-                            type_id: ids[p.ty as usize],
-                            optional: p.optional,
-                            is_method: p.is_method,
-                            modifiers: p.modifiers.clone(),
-                        })
-                        .collect();
-                    arena.alloc(Type::Object(ObjectType::new(props)))
+                    let mut indexes: [Option<crate::types::IndexSignature>; 2] = [None, None];
+                    let mut members = Vec::new();
+                    for p in written {
+                        let slot = if p.name.starts_with("[string]") {
+                            Some((0, "[string]".len()))
+                        } else if p.name.starts_with("[number]") {
+                            Some((1, "[number]".len()))
+                        } else {
+                            None
+                        };
+                        match slot {
+                            Some((slot, prefix)) => {
+                                indexes[slot] = Some(crate::types::IndexSignature {
+                                    key_name: Rc::from(&p.name[prefix..]),
+                                    value: ids[p.ty as usize],
+                                    readonly: p.modifiers.readonly,
+                                });
+                            }
+                            None => members.push(PropertyEntry {
+                                order: Default::default(),
+                                name: Rc::from(&*p.name),
+                                type_id: ids[p.ty as usize],
+                                optional: p.optional,
+                                is_method: p.is_method,
+                                modifiers: p.modifiers.clone(),
+                            }),
+                        }
+                    }
+                    let [string_index, number_index] = indexes;
+                    arena.alloc(Type::Object(
+                        ObjectType::new(members).with_indexes(string_index, number_index),
+                    ))
                 }
                 PNode::Function {
                     params,
@@ -1411,6 +1465,48 @@ mod tests {
         .expect("exports again");
         assert_eq!(again, f);
         assert_eq!(again.sig, f.sig);
+    }
+
+    // Problem: an index signature was dropped by the export, so across files `r["x"]` was
+    // reported and a wrong assignment through the signature was not.
+    // Now: an object with both signatures comes back from export and import with both.
+    #[test]
+    fn index_signatures_survive_export_and_import() {
+        let mut a = TypeArena::new();
+        let k = key("R", DeclKind::Interface);
+        let (number, string) = (a.number(), a.string());
+        let body = a.alloc(Type::Object(
+            ObjectType::new(vec![prop("fixed", number)]).with_indexes(
+                Some(crate::types::IndexSignature {
+                    key_name: "k".into(),
+                    value: number,
+                    readonly: true,
+                }),
+                Some(crate::types::IndexSignature {
+                    key_name: "i".into(),
+                    value: string,
+                    readonly: false,
+                }),
+            ),
+        ));
+        let keys = Keys::default();
+        let exported = export(&a, &keys, k, "R", DeclKind::Interface, body);
+        let provider = provider_of(&[&exported]);
+
+        let mut b = TypeArena::new();
+        let mut importer = Importer::new();
+        let imported = importer.import_decl(&mut b, &provider, k).expect("imports");
+        let Type::Object(object) = b.get(imported).clone() else {
+            panic!("an object");
+        };
+        let string_index = object.string_index.expect("the string index");
+        assert!(string_index.readonly);
+        assert_eq!(&*string_index.key_name, "k");
+        assert_eq!(b.get(string_index.value), &Type::Number);
+        let number_index = object.number_index.expect("the number index");
+        assert!(!number_index.readonly);
+        assert_eq!(b.get(number_index.value), &Type::String);
+        assert_eq!(object.properties.len(), 1);
     }
 
     #[test]

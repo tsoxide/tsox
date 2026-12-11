@@ -205,7 +205,7 @@ fn target_libraries_and_library_check_flags_are_preserved_in_effective_options()
 fn a_tsconfig_key_reaches_the_checker() {
     let off = r#"{"compilerOptions":{"noUncheckedIndexedAccess":false}}"#;
     assert_eq!(Project::new("indexed-off", off, INDEXED).errors(), 0);
-    let on = r#"{"compilerOptions":{"noUncheckedIndexedAccess":true}}"#;
+    let on = r#"{"compilerOptions":{"noUncheckedIndexedAccess":true,"strictNullChecks":true}}"#;
     assert_eq!(Project::new("indexed-on", on, INDEXED).errors(), 1);
     let allow = r#"{"compilerOptions":{"allowUnreachableCode":true}}"#;
     assert_eq!(Project::new("dead-allowed", allow, UNREACHABLE).errors(), 0);
@@ -223,8 +223,173 @@ fn an_extended_config_key_applies() {
     let project = Project::new("extends", r#"{"extends":"./base.json"}"#, INDEXED);
     fs::write(
         project.root.join("base.json"),
-        r#"{"compilerOptions":{"noUncheckedIndexedAccess":true}}"#,
+        r#"{"compilerOptions":{"noUncheckedIndexedAccess":true,"strictNullChecks":true}}"#,
     )
     .unwrap();
     assert_eq!(project.errors(), 1);
+}
+
+// Problem: `const {a} = record` with `noPropertyAccessFromIndexSignature` was reported (TS4111),
+// but tsc reports only a written `.a`.
+#[test]
+fn a_destructured_name_is_not_a_dot_access_of_an_index_signature() {
+    let options = CheckOptions {
+        no_property_access_from_index_signature: true,
+        ..CheckOptions::default()
+    };
+    let destructured =
+        "declare const o: Record<string, unknown>;\nconst { a } = o;\nexport { a };\n";
+    let dotted = "declare const o: Record<string, unknown>;\nexport const b = o.b;\n";
+    assert_eq!(count(destructured, options), 0);
+    assert_eq!(count(dotted, options), 1);
+}
+
+// Problem: `interface M extends Array<string> { 0: string }` had no numeric index and no array
+// members, so `m[i]` and `m.length` were reported although tsc accepts them.
+#[test]
+fn an_interface_that_extends_an_array_is_indexable_and_has_a_length() {
+    let source = "interface M extends Array<string> { index?: number; 0: string }\n\
+                  declare const m: M;\nexport const a: string = m[1]!;\nexport const n: number = m.length;\n";
+    assert_eq!(count(source, CheckOptions::default()), 0);
+}
+
+// Problem: an index signature did not survive the export of its interface or alias, so across
+// files `r["x"]` on `{ [k: string]: number }` was reported as an implicit any, and a wrong
+// assignment through `[k: number]` was not reported.
+#[test]
+fn an_index_signature_survives_the_export_across_files() {
+    let project = Project::new(
+        "export-index",
+        r#"{"compilerOptions":{"strict":true},"files":["main.ts","a.ts"]}"#,
+        "import { R, T } from \"./a\";\ndeclare const r: R;\ndeclare const t: T;\nexport const s: string = r[\"foo\"];\nexport const n: number = t[1];\n",
+    );
+    fs::write(
+        project.root.join("a.ts"),
+        "export interface R { [k: string]: number }\nexport type T = { [k: number]: string };\n",
+    )
+    .unwrap();
+    // Two assignment errors, and no implicit-any error on the indexing.
+    assert_eq!(project.errors(), 2);
+}
+
+// Problem: `strictNullChecks` was stored and never read, so a project that turned it off still
+// got "Type 'null' is not assignable", "'x' is possibly 'undefined'" and uninitialized-property
+// errors, none of which tsc reports there.
+// Picked: with the option off `null` and `undefined` are subtypes of every type but `never`
+// (an arena flag the checker sets per file, from the option), the possibly-null reports are not
+// made, and `strictPropertyInitialization` needs `strictNullChecks` as in tsc.
+// Now: the tests below pin the three, and that the checks stay on when the option is on.
+
+const NULLISH: &str = "export const s: string = null;\n\
+    declare const m: string | undefined;\n\
+    export const l = m.length;\n\
+    declare const o: { a: string } | null;\n\
+    export const a = o.a;\n\
+    export class C { p: string; }\n";
+
+#[test]
+fn null_checks_are_reported_when_strict_null_checks_is_on() {
+    let on = CheckOptions {
+        strict_null_checks: true,
+        ..CheckOptions::default()
+    };
+    assert_eq!(count(NULLISH, on), 4);
+}
+
+#[test]
+fn null_and_undefined_are_in_every_type_when_strict_null_checks_is_off() {
+    let off = CheckOptions {
+        strict_null_checks: false,
+        ..CheckOptions::default()
+    };
+    assert_eq!(count(NULLISH, off), 0);
+    let never = "declare const n: never;\nexport const x: never = null;\n";
+    assert_eq!(count(never, off), 1, "null is still not a never");
+}
+
+#[test]
+fn property_initialization_needs_strict_null_checks() {
+    let source = "export class C { p: string; }\n";
+    let init_only = CheckOptions {
+        strict_null_checks: false,
+        strict_property_initialization: true,
+        ..CheckOptions::default()
+    };
+    assert_eq!(count(source, init_only), 0);
+    let both = CheckOptions {
+        strict_null_checks: true,
+        strict_property_initialization: true,
+        ..CheckOptions::default()
+    };
+    assert_eq!(count(source, both), 1);
+    let neither = CheckOptions {
+        strict_null_checks: true,
+        strict_property_initialization: false,
+        ..CheckOptions::default()
+    };
+    assert_eq!(count(source, neither), 0);
+}
+
+// Problem: `strictFunctionTypes` was read nowhere, so a project with it off was held to
+// contravariant parameters, which tsc only applies when it is on.
+// Picked: an arena flag set per file from the option; function parameters are compared in either
+// direction when it is off (methods always were).
+const FUNCTION_PARAMS: &str = "declare let wide: (x: string | number) => void;\n\
+    declare let narrow: (x: string) => void;\n\
+    export const a: (x: string) => void = wide;\n\
+    export const b: (x: string | number) => void = narrow;\n";
+
+#[test]
+fn function_parameters_are_contravariant_only_with_strict_function_types() {
+    let on = CheckOptions {
+        strict_function_types: true,
+        ..CheckOptions::default()
+    };
+    assert_eq!(count(FUNCTION_PARAMS, on), 1, "`narrow` is not a `wide`");
+    let off = CheckOptions {
+        strict_function_types: false,
+        ..CheckOptions::default()
+    };
+    assert_eq!(count(FUNCTION_PARAMS, off), 0, "bivariant parameters");
+}
+
+// `noImplicitAny` off: the implicit-any reports (parameters, variables, members) are not made.
+#[test]
+fn implicit_any_is_reported_only_with_no_implicit_any() {
+    let source = "export function f(x) { return x; }\nexport let h;\nexport class K { p; }\n";
+    let on = CheckOptions {
+        no_implicit_any: true,
+        ..CheckOptions::default()
+    };
+    assert_eq!(count(source, on), 3);
+    let off = CheckOptions {
+        no_implicit_any: false,
+        ..CheckOptions::default()
+    };
+    assert_eq!(count(source, off), 0);
+}
+
+// Problem: `class C<T> extends T {}` in a project where a global `interface T` is declared in two
+// other files overflowed the stack (`without_private_names` followed an intersection that reaches
+// itself), found by checking a corpus part as one project.
+// Picked: the walk is bounded.
+// Now: the project below checks and exits normally.
+#[test]
+fn a_class_extending_a_type_parameter_named_like_a_split_global_interface_checks() {
+    let project = Project::new(
+        "split-global-t",
+        r#"{"files":["main.ts","b.ts","c.ts"]}"#,
+        "class C<T> extends T { }\n",
+    );
+    fs::write(
+        project.root.join("b.ts"),
+        "interface T { (x: number): void; }\n",
+    )
+    .unwrap();
+    fs::write(
+        project.root.join("c.ts"),
+        "interface T { f(x: number): void; }\n",
+    )
+    .unwrap();
+    let _ = project.errors();
 }

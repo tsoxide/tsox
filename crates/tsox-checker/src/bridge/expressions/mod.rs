@@ -13,11 +13,12 @@ mod calls;
 mod core;
 pub(in crate::bridge) use core::{is_ambient_global, is_library_type_only};
 mod elaborate;
-mod excess;
+pub(crate) mod excess;
 mod functions;
 mod logical;
 mod members;
 mod objects;
+pub(in crate::bridge) use objects::contains_bigint_key;
 mod spelling;
 mod truthiness;
 
@@ -36,6 +37,7 @@ use functions::{infer_arrow_function_type, infer_function_expression_type};
 use logical::{
     infer_as_expression_type, infer_conditional_expression_type, infer_logical_expression_type,
     infer_non_null_expression_type, infer_satisfies_expression_type,
+    infer_type_assertion_expression_type,
 };
 pub use members::tuple_element_union;
 use members::{
@@ -198,6 +200,19 @@ fn infer_expression_type_inner(
                         member.optional,
                         ctx,
                     );
+                    // A property read on a name of type `unknown` is TS18046 on the name, as tsc
+                    // reports it, not a missing property on `unknown`.
+                    if let Expression::Identifier(ident) = &member.object
+                        && matches!(ctx.arena.get(object_type), crate::types::Type::Unknown)
+                    {
+                        ctx.error(
+                            crate::diagnostic_messages::messages::identifier_of_type_unknown(
+                                &ident.name,
+                            ),
+                            member.object.span(),
+                        );
+                        return ctx.arena.error();
+                    }
                     let property_type = infer_member_access_type_with_optional(
                         object_type,
                         &member.property.name,
@@ -263,6 +278,10 @@ fn infer_expression_type_inner(
         }
 
         Expression::TSAsExpression(as_expr) => infer_as_expression_type(as_expr, scoping, ctx),
+
+        Expression::TSTypeAssertion(assertion) => {
+            infer_type_assertion_expression_type(assertion, scoping, ctx)
+        }
 
         Expression::TSSatisfiesExpression(satisfies) => {
             infer_satisfies_expression_type(satisfies, scoping, ctx)
@@ -437,6 +456,8 @@ fn infer_expression_type_inner(
                     crate::bridge::narrow::apply_call_effects(part, scoping, ctx);
                 }
                 if index < last
+                    && !(ctx.option(crate::check_options::OptionField::AllowUnreachableCode)
+                        && ctx.option(crate::check_options::OptionField::AllowUnreachableCodeSet))
                     && !truthiness::has_side_effects(part)
                     && !ctx.indirect_call_sequences.contains(&sequence.span.start)
                 {

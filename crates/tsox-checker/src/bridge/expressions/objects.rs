@@ -1,4 +1,4 @@
-use oxc_ast::ast::{ObjectPropertyKind, PropertyKey, PropertyKind};
+use oxc_ast::ast::{Expression, ObjectPropertyKind, PropertyKey, PropertyKind};
 use oxc_semantic::Scoping;
 use oxc_span::GetSpan;
 
@@ -63,7 +63,6 @@ pub(super) fn infer_object_expression_type(
         // `key: bigint` is TS2464, not an unsupported-property warning. Inspect it once here
         // and leave all other computed key forms to the existing conservative shape policy.
         if property.computed
-            && matches!(&property.key, PropertyKey::Identifier(_))
             && let Some(key_expression) = property.key.as_expression()
         {
             let key_type = infer_expression_type(key_expression, scoping, ctx);
@@ -117,6 +116,34 @@ pub(super) fn infer_object_expression_type(
             None
         };
         let type_id = infer_expression_type(&property.value, scoping, ctx);
+        // A setter with no contextual type (`{ set x(v) {} }` with nothing declaring `x`) gets
+        // TS7032 on its name and an implicit any on its parameter, as a class setter does. A
+        // declared property types the parameter instead, so nothing is reported then.
+        // A getter of the same name in this literal types the setter parameter too (tsc takes the
+        // getter's return type), and a JavaScript file types it from JSDoc, which is not read here.
+        let getter_declared = object.properties.iter().any(|other| {
+            matches!(other, ObjectPropertyKind::ObjectProperty(other)
+                if other.kind == PropertyKind::Get && other.key.static_name().as_deref() == Some(name.as_str()))
+        });
+        if property.kind == PropertyKind::Set
+            && declared.is_empty()
+            && !getter_declared
+            && !super::super::statements::is_javascript_file_name(ctx.file_name)
+            && let Expression::FunctionExpression(func) = &property.value
+        {
+            if func
+                .params
+                .items
+                .first()
+                .is_some_and(|p| p.type_annotation.is_none())
+            {
+                ctx.error_once(
+                    crate::diagnostic_messages::messages::setter_property_implicitly_any(&name),
+                    property.key.span(),
+                );
+            }
+            super::super::statements::report_implicit_any_params(&func.params, ctx);
+        }
         // `{ get x() { ... } }` has a property x of the type the getter returns, and a setter
         // one of the type it accepts. The function carrying either is not the property.
         // A getter wins over a setter of the same name, whichever comes first.
@@ -158,9 +185,20 @@ pub(super) fn infer_object_expression_type(
     ctx.arena.alloc(Type::Object(ObjectType::new(properties)))
 }
 
-fn contains_bigint_key(arena: &crate::arena::TypeArena, type_id: TypeId) -> bool {
+pub(in crate::bridge) fn contains_bigint_key(
+    arena: &crate::arena::TypeArena,
+    type_id: TypeId,
+) -> bool {
     match arena.get(type_id) {
-        Type::BigInt => true,
+        Type::BigInt
+        | Type::Boolean
+        | Type::BooleanLiteral(_)
+        | Type::Null
+        | Type::Undefined
+        | Type::Void
+        | Type::Array(_)
+        | Type::Tuple(_)
+        | Type::Function(_) => true,
         Type::Union(members) => members
             .iter()
             .any(|member| contains_bigint_key(arena, *member)),
@@ -258,22 +296,48 @@ fn upsert_property(properties: &mut Vec<PropertyEntry>, entry: PropertyEntry) {
 // The tuple an expected type asks for: the type itself, or the one tuple member of a union
 // (`[string, number] | null`). Two tuple members leave the choice open, so no tuple.
 fn tuple_in_context(
-    ctx: &CheckContext<'_, '_>,
+    ctx: &mut CheckContext<'_, '_>,
     expected: TypeId,
 ) -> Option<Vec<crate::types::TupleElement>> {
-    match ctx.arena.get(expected) {
-        Type::Tuple(elements) => Some(elements.clone()),
+    match ctx.arena.get(expected).clone() {
+        Type::Tuple(elements) => Some(elements),
         Type::Union(members) => {
-            let mut found = None;
-            for &member in members {
+            // Several tuple members (`[A, number] | [number, A]`): tsc types each element against
+            // the union of the members' element types at its position. Only fixed-length tuples
+            // merge this way; a rest element keeps the context to a single tuple.
+            let mut tuples = Vec::new();
+            for &member in &members {
                 if let Type::Tuple(elements) = ctx.arena.get(member) {
-                    if found.is_some() {
-                        return None;
-                    }
-                    found = Some(elements.clone());
+                    tuples.push(elements.clone());
                 }
             }
-            found
+            match tuples.len() {
+                0 => None,
+                1 => tuples.pop(),
+                _ => {
+                    if tuples
+                        .iter()
+                        .any(|t| t.iter().any(|e| e.rest || e.optional))
+                    {
+                        return None;
+                    }
+                    let length = tuples.iter().map(Vec::len).max()?;
+                    let mut merged = Vec::with_capacity(length);
+                    for position in 0..length {
+                        let types: Vec<TypeId> = tuples
+                            .iter()
+                            .filter_map(|t| t.get(position).map(|e| e.type_id))
+                            .collect();
+                        let type_id = ctx.arena.alloc_union(types);
+                        merged.push(crate::types::TupleElement {
+                            type_id,
+                            optional: false,
+                            rest: false,
+                        });
+                    }
+                    Some(merged)
+                }
+            }
         }
         _ => None,
     }
@@ -340,6 +404,36 @@ pub(super) fn infer_array_expression_type(
         })
     {
         return infer_tuple_literal(array, &target, scoping, ctx);
+    }
+
+    // A literal of nothing but spread tuples, where the context is tuple-like (an object type with
+    // a member named `0`), is the tuple the spreads add up to: `var t: Pair = [...pair]`.
+    if let Some(expected) = expected
+        && matches!(ctx.arena.get(expected), Type::Object(o) if o.properties.iter().any(|p| &*p.name == "0"))
+        && !array.elements.is_empty()
+        && array
+            .elements
+            .iter()
+            .all(|e| matches!(e, oxc_ast::ast::ArrayExpressionElement::SpreadElement(_)))
+    {
+        let mut elements: Vec<crate::types::TupleElement> = Vec::new();
+        let mut all_tuples = true;
+        for element in &array.elements {
+            let oxc_ast::ast::ArrayExpressionElement::SpreadElement(spread) = element else {
+                continue;
+            };
+            let spread_type = infer_expression_type(&spread.argument, scoping, ctx);
+            match ctx.arena.get(spread_type) {
+                Type::Tuple(parts) => elements.extend(parts.iter().cloned()),
+                _ => {
+                    all_tuples = false;
+                    break;
+                }
+            }
+        }
+        if all_tuples {
+            return ctx.arena.alloc_tuple(elements);
+        }
     }
 
     if ctx.const_context

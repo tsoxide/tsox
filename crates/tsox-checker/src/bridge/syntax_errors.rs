@@ -40,6 +40,14 @@ pub fn translate(source: &str, message: &str, span: Span) -> Option<SyntaxDiagno
     {
         return None;
     }
+    if message.starts_with("Expected a semicolon or an implicit semicolon")
+        && !tsc_agrees_a_semicolon_is_missing(source, span)
+    {
+        return None;
+    }
+    if message == "Unexpected token" && !tsc_says_expression_expected(source, span) {
+        return None;
+    }
     if message == "Empty parenthesized expression" {
         // tsc reports the `)` as the missing expression.
         let start = span.start + 1;
@@ -171,6 +179,10 @@ fn translate_message(message: &str) -> Option<DiagnosticMessage> {
         }
     }
     match message {
+        "Expected a semicolon or an implicit semicolon after a statement, but found none" => {
+            same(Code::TokenExpected, "';' expected.")
+        }
+        "Unexpected token" => same(Code::ExpressionExpected, "Expression expected."),
         "Accessibility modifier already seen." => same(Code::AccessibilityRepeated, message),
         "A parameter cannot have a question mark and an initializer." => same(
             Code::OptionalParameterInitializer,
@@ -416,4 +428,72 @@ fn escape_error(source: &str, at: usize) -> Option<SyntaxDiagnostic> {
         }
         _ => None,
     }
+}
+
+// oxc reports a missing `;` where tsc reports a different thing first: a dangling `.` (an
+// identifier is expected), a declaration keyword with nothing after it, a token run into the one
+// before it (`0e0__0`), or a template that never ends. Each of those was compared with tsc; the
+// plain case, a statement followed by something that cannot continue it, is tsc's TS1005.
+fn tsc_agrees_a_semicolon_is_missing(source: &str, span: Span) -> bool {
+    let at = span.start as usize;
+    let before = source.get(..at).unwrap_or_default();
+    let trimmed = before.trim_end();
+    if trimmed.ends_with('.') {
+        return false;
+    }
+    let word = trimmed
+        .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .next()
+        .unwrap_or_default();
+    if matches!(
+        word,
+        "declare"
+            | "type"
+            | "namespace"
+            | "module"
+            | "abstract"
+            | "interface"
+            | "enum"
+            | "class"
+            | "var"
+            | "let"
+            | "const"
+            | "function"
+    ) {
+        return false;
+    }
+    let bytes = source.as_bytes();
+    let joined = at > 0
+        && at < bytes.len()
+        && (bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_')
+        && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_');
+    if joined {
+        return false;
+    }
+    source.matches('`').count() % 2 == 0
+}
+
+// oxc's "Unexpected token" is tsc's TS1109 when an expression was wanted. Not when the token is
+// the end of the file (tsc places that error on the last line with text, and calls it a missing
+// type after `=` in a type alias), after `[` (an element access wants an argument, TS1011), or
+// `await` (a decorator wants a declaration, TS1146).
+fn tsc_says_expression_expected(source: &str, span: Span) -> bool {
+    let at = span.start as usize;
+    let before = source.get(..at).unwrap_or_default().trim_end();
+    let rest = source.get(at..).unwrap_or_default();
+    // A `*` after `{`, `,`, `;`, `static` or `async` is a generator marker with no name (TS1003).
+    let generator_marker = before.strip_suffix('*').is_some_and(|head| {
+        let head = head.trim_end();
+        head.ends_with(['{', ',', ';']) || head.ends_with("static") || head.ends_with("async")
+    });
+    // After `const`, `let` or `var` tsc wants a declaration (TS1134), not an expression.
+    let word = before
+        .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .next()
+        .unwrap_or_default();
+    !rest.trim().is_empty()
+        && !before.ends_with('[')
+        && !rest.starts_with("await")
+        && !generator_marker
+        && !matches!(word, "const" | "let" | "var")
 }

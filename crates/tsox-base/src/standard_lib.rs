@@ -8,8 +8,10 @@
 
 use std::collections::HashSet;
 use std::fmt;
+#[cfg(not(feature = "embedded-libs"))]
 use std::fs;
 use std::io;
+use std::path::Path;
 use std::path::PathBuf;
 
 use crate::compiler_options::{EffectiveCompilerOptions, ScriptTarget};
@@ -47,7 +49,7 @@ pub struct StandardLibraryFile {
 impl StandardLibraryFile {
     /// Reads this declaration file as UTF-8 source.
     pub fn read_source(&self) -> Result<String, StandardLibraryError> {
-        fs::read_to_string(&self.path).map_err(|source| StandardLibraryError::Read {
+        read_library(&self.path).map_err(|source| StandardLibraryError::Read {
             path: self.path.clone(),
             source,
         })
@@ -263,7 +265,7 @@ fn visit_library(
     }
 
     let path = library_path(&name)?;
-    let source = fs::read_to_string(&path).map_err(|source| StandardLibraryError::Read {
+    let source = read_library(&path).map_err(|source| StandardLibraryError::Read {
         path: path.clone(),
         source,
     })?;
@@ -318,12 +320,41 @@ fn library_path(name: &str) -> Result<PathBuf, StandardLibraryError> {
         return Err(StandardLibraryError::UnknownLibrary(name.to_owned()));
     }
     let file_name = format!("lib.{name}.d.ts");
-    let path = library_directory().join(file_name);
-    if path.is_file() {
+    let path = library_directory().join(&file_name);
+    if library_exists(&path, &file_name) {
         Ok(path)
     } else {
         Err(StandardLibraryError::UnknownLibrary(name.to_owned()))
     }
+}
+
+// With the `embedded-libs` feature the library files are answered from the table compiled into
+// the binary, which the test `the_table_is_the_directory` keeps equal to the directory; without
+// it they are read from the directory. A build with no file system (wasm) needs the first.
+#[cfg(feature = "embedded-libs")]
+fn library_exists(_path: &Path, file_name: &str) -> bool {
+    crate::embedded_libs::library_text(file_name).is_some()
+}
+
+#[cfg(not(feature = "embedded-libs"))]
+fn library_exists(path: &Path, _file_name: &str) -> bool {
+    path.is_file()
+}
+
+#[cfg(feature = "embedded-libs")]
+fn read_library(path: &Path) -> std::io::Result<String> {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .and_then(crate::embedded_libs::library_text)
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::NotFound, path.display().to_string())
+        })
+}
+
+#[cfg(not(feature = "embedded-libs"))]
+fn read_library(path: &Path) -> std::io::Result<String> {
+    fs::read_to_string(path)
 }
 
 fn parse_order_manifest(source: &str) -> Result<Vec<String>, StandardLibraryError> {

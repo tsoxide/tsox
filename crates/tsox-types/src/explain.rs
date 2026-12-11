@@ -328,6 +328,16 @@ fn children(arena: &TypeArena, source: TypeId, target: TypeId, depth: usize) -> 
         // member alone were the target (a plain "not assignable" line, or the missing
         // property it lacks). A union source is left to the arms below, which already
         // explain it member by member.
+        // A named interface that extends an array is `Array<E> & members` inside, but to tsc it is
+        // one declared type, so the parts are not listed beneath it.
+        (_, Type::Intersection(members))
+            if arena.display_name(target).is_some()
+                && members
+                    .iter()
+                    .any(|&m| matches!(arena.get(m), Type::Array(_))) =>
+        {
+            Vec::new()
+        }
         (source_type, Type::Intersection(members)) if !matches!(source_type, Type::Union(_)) => {
             match members
                 .iter()

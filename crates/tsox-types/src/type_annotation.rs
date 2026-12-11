@@ -645,6 +645,12 @@ pub fn resolve_interface_base(
     arena: &mut TypeArena,
 ) -> Option<TypeId> {
     let name = dotted_type_name(&heritage.type_name)?;
+    // `interface M extends Array<string>`: arrays are not declared types in the namespace.
+    if name == "Array" || name == "ReadonlyArray" {
+        let argument = heritage.type_arguments.as_ref()?.params.first()?;
+        let element = resolve_ts_type(argument, namespace, arena)?;
+        return Some(arena.alloc(Type::Array(element)));
+    }
     resolve_named_reference(
         &name,
         heritage.type_arguments.as_deref(),
@@ -1313,6 +1319,15 @@ pub fn resolve_object_members(
     namespace: &mut TypeNamespace,
     arena: &mut TypeArena,
 ) -> Option<TypeId> {
+    resolve_object_members_with(members, namespace, arena, false)
+}
+
+pub fn resolve_object_members_with(
+    members: &[&TSSignature],
+    namespace: &mut TypeNamespace,
+    arena: &mut TypeArena,
+    numeric_names: bool,
+) -> Option<TypeId> {
     let mut properties: Vec<PropertyEntry> = Vec::with_capacity(members.len());
     let mut indexes: Box<[Option<crate::types::IndexSignature>; 2]> = Box::new([None, None]);
     // Call and construct signatures (`(x: number): string`, `new (): T`). A signature is a
@@ -1329,6 +1344,19 @@ pub fn resolve_object_members(
             TSSignature::TSPropertySignature(property) => {
                 let name: std::rc::Rc<str> = match &property.key {
                     PropertyKey::StaticIdentifier(key) => key.name.to_string().into(),
+                    // `0: string` in an interface that extends an array: kept under its decimal
+                    // name for the caller, which drops it when it only repeats the array's
+                    // element type and leaves the interface unresolved when it says more.
+                    // Any integer key (`1: Z`) is a member under its decimal name, as tsc reads it.
+                    // Other numeric keys are not modelled and leave the type unresolvable.
+                    PropertyKey::NumericLiteral(key)
+                        if numeric_names
+                            && key.value >= 0.0
+                            && key.value.fract() == 0.0
+                            && key.value < 1e15 =>
+                    {
+                        format!("{}", key.value as u64).into()
+                    }
                     other => well_known_symbol_key(other)?.into(),
                 };
                 // The library's plain `readonly [Symbol.toStringTag]: string` (on `Set`, `Map`,

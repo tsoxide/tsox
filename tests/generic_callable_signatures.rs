@@ -72,3 +72,14 @@ fn generic_constraint_still_rejects_invalid_inference() {
         "expected a constraint diagnostic, got: {found:?}"
     );
 }
+
+// A generic function passed for a parameter that an earlier argument has already fixed: `T` is
+// `string` from `""`, so `identity` is instantiated at `string` and `U` is `string`. Tsc reports
+// nothing here. Before the fix the argument's unbound `V` leaked into `U` and the call failed.
+#[test]
+fn a_generic_argument_is_instantiated_from_the_parameters_already_fixed() {
+    assert_clean(
+        "declare function map<T, U>(array: T, func: (x: T) => U): U;\ndeclare function identity<V>(y: V): V;\nvar s: string;\ns = map(\"\", identity);\nconst r: string = map(\"\", identity);\nconst n: number = map(1, identity);\n",
+        "t.ts",
+    );
+}

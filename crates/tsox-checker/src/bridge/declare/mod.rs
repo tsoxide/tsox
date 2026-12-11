@@ -675,7 +675,12 @@ fn namespace_properties(
                         type_id,
                         optional: false,
                         is_method: false,
-                        modifiers: Default::default(),
+                        // A `const` namespace member is read-only through its namespace (`M.x = 1`
+                        // is TS2540).
+                        modifiers: crate::types::PropModifiers {
+                            readonly: v.kind == oxc_ast::ast::VariableDeclarationKind::Const,
+                            ..Default::default()
+                        },
                     });
                 }
             }
@@ -809,3 +814,4 @@ mod enums;
 mod functions;
 pub(super) use self::enums::*;
 pub(super) use self::functions::*;
+pub(in crate::bridge) use functions::is_javascript_file;

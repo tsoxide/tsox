@@ -22,6 +22,10 @@ serde = { workspace = true, optional = true }
 # Worker-local bump allocation for scratch data that does not outlive a job.
 scratchpad = ["dep:bumpalo"]
 
+# The standard-library declarations compiled into the binary (3.9 MB), with a host layer that
+# serves the library directory from them. For a build with no file system: the wasm front end.
+embedded-libs = []
+
 # Serialize and Deserialize on the diagnostic types, for the wasm front end.
 wasm = ["dep:serde"]
 

@@ -61,6 +61,9 @@ fn apply_contextual_parameter_types(
     let crate::types::Type::Function(signature) = arena.get(contextual).clone() else {
         return;
     };
+    if !contextual_signature_applies(params, &signature.params) {
+        return;
+    }
 
     for (index, (syntax, resolved)) in params.items.iter().zip(resolved.iter_mut()).enumerate() {
         if syntax.type_annotation.is_some() {
@@ -81,6 +84,125 @@ fn apply_contextual_parameter_types(
             }
         }
     }
+}
+
+// tsc drops a contextual signature that has fewer parameters than the function requires
+// (isAritySmaller): `f((a, b) => {})` against a one-parameter callback gives neither parameter a
+// contextual type. A signature with a rest parameter always fits.
+fn contextual_signature_applies(
+    params: &oxc_ast::ast::FormalParameters,
+    signature_params: &[crate::types::Param],
+) -> bool {
+    if signature_params.iter().any(|parameter| parameter.rest) {
+        return true;
+    }
+    let required = params
+        .items
+        .iter()
+        .filter(|param| param.initializer.is_none() && !param.optional)
+        .count();
+    required <= signature_params.len()
+}
+
+// The implicit-any half of the same rule. A callback parameter with no annotation and no default
+// is an implicit any (TS7006) when the contextual signature does not type it: the signature is
+// dropped, or the parameter sits past its end. A contextual type that is not a function signature
+// (any, a union, nothing) is not judged here, since this checker does not know tsc's contextual
+// type for those positions. Rest parameters and destructured parameters are left alone.
+fn report_callback_params_without_contextual_type(
+    params: &oxc_ast::ast::FormalParameters,
+    contextual: Option<TypeId>,
+    ctx: &mut CheckContext<'_, '_>,
+) {
+    if !ctx.option(crate::check_options::OptionField::NoImplicitAny) {
+        return;
+    }
+    let Some(contextual) = contextual else { return };
+    let Type::Function(signature) = ctx.arena.get(contextual).clone() else {
+        return;
+    };
+    let applies = contextual_signature_applies(params, &signature.params);
+    for (index, param) in params.items.iter().enumerate() {
+        if param.type_annotation.is_some() || param.initializer.is_some() {
+            continue;
+        }
+        let typed_by_signature = applies
+            && (rest_union_element(&mut ctx.arena, &signature.params, index).is_some()
+                || crate::subtyping::param_type_at(&mut ctx.arena, &signature.params, index)
+                    .is_some());
+        if typed_by_signature {
+            continue;
+        }
+        let oxc_ast::ast::BindingPattern::BindingIdentifier(id) = &param.pattern else {
+            continue;
+        };
+        ctx.error_once(
+            crate::diagnostic_messages::messages::parameter_implicitly_any(&id.name),
+            id.span,
+        );
+    }
+}
+
+// Parameters that take the elements of a rest-tuple union, `(...args: [A, number] | [B, string])`,
+// stay tied to each other: a check on one narrows the others, as tsc does (`kind === "A"` makes the
+// second parameter a number). They are recorded as a destructured group, keyed by position.
+fn register_rest_tuple_group(
+    params: &oxc_ast::ast::FormalParameters,
+    contextual: Option<TypeId>,
+    ctx: &mut CheckContext<'_, '_>,
+) {
+    let Some(contextual) = contextual else {
+        return;
+    };
+    let crate::types::Type::Function(signature) = ctx.arena.get(contextual).clone() else {
+        return;
+    };
+    let Some(rest) = signature.params.iter().find(|parameter| parameter.rest) else {
+        return;
+    };
+    // A generic rest parameter (`<T extends [A, n] | [B, m]>(...args: T)`) is read through its
+    // constraint, as the elements it can be are the constraint's.
+    let source = match ctx.arena.get(rest.type_id) {
+        crate::types::Type::GenericParameter(_, _, Some(bound)) => *bound,
+        _ => rest.type_id,
+    };
+    let crate::types::Type::Union(tuples) = ctx.arena.get(source).clone() else {
+        return;
+    };
+    let fixed_tuples = tuples.len() >= 2
+        && tuples.iter().all(|&tuple| {
+            matches!(ctx.arena.get(tuple), crate::types::Type::Tuple(elements)
+                if elements.iter().all(|e| !e.rest && !e.optional))
+        });
+    if !fixed_tuples {
+        return;
+    }
+    let mut members = Vec::new();
+    for (index, parameter) in params.items.iter().enumerate() {
+        if parameter.type_annotation.is_some() {
+            continue;
+        }
+        let oxc_ast::ast::BindingPattern::BindingIdentifier(id) = &parameter.pattern else {
+            continue;
+        };
+        if let Some(symbol) = id.symbol_id.get() {
+            members.push((symbol, index.to_string()));
+        }
+    }
+    if members.len() < 2 {
+        return;
+    }
+    let group = ctx.destructured_groups.len();
+    for (symbol, property) in &members {
+        ctx.destructured_index
+            .insert(*symbol, (group, property.clone()));
+    }
+    ctx.destructured_groups
+        .push(crate::bridge::context::DestructuredGroup {
+            source,
+            members,
+            root: None,
+        });
 }
 
 // What a closure body is allowed to keep of the narrowing where it was written.
@@ -144,6 +266,8 @@ fn infer_arrow_function_type_inner(
     let mut param_types =
         resolve_params_with_any_fallback(&arrow.params, &mut ctx.namespace, &mut ctx.arena);
     apply_contextual_parameter_types(&arrow.params, &mut param_types, contextual, &mut ctx.arena);
+    report_callback_params_without_contextual_type(&arrow.params, contextual, ctx);
+    register_rest_tuple_group(&arrow.params, contextual, ctx);
     bind_params(&arrow.params, &param_types, scoping, ctx);
 
     let declared_return = arrow
@@ -315,6 +439,8 @@ fn infer_function_expression_type_inner(
     let mut param_types =
         resolve_params_with_any_fallback(&func.params, &mut ctx.namespace, &mut ctx.arena);
     apply_contextual_parameter_types(&func.params, &mut param_types, contextual, &mut ctx.arena);
+    report_callback_params_without_contextual_type(&func.params, contextual, ctx);
+    register_rest_tuple_group(&func.params, contextual, ctx);
     bind_params(&func.params, &param_types, scoping, ctx);
 
     let declared_return = func

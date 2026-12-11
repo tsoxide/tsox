@@ -1,5 +1,4 @@
 use std::borrow::Cow;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -154,10 +153,13 @@ impl ModuleGraph {
         overlay: &(dyn Fn(&Path) -> Option<Arc<str>> + Sync),
         pool: Option<&rayon::ThreadPool>,
     ) -> Result<Self, ModuleError> {
+        // Every file the walk reads, and the time it reads it, comes from the resolver's host:
+        // the real file system natively, a file map in a browser or a test.
+        let host = resolver.host();
         // Discovery ids: handed out as files are found, and used only until the walk ends.
         let mut files = ProjectFiles::new();
         for entry in entries {
-            if !entry.is_absolute() {
+            if !tsox_base::host::is_absolute_path(entry) {
                 return Err(ModuleError::RelativeEntry(entry.clone()));
             }
             files.intern(entry.clone());
@@ -183,12 +185,12 @@ impl ModuleGraph {
                 Some(pool) if paths.len() > 1 => pool.install(|| {
                     paths
                         .par_iter()
-                        .map(|path| load_for_discovery(path, overlay))
+                        .map(|path| load_for_discovery(path, overlay, host))
                         .collect()
                 }),
                 _ => paths
                     .iter()
-                    .map(|path| load_for_discovery(path, overlay))
+                    .map(|path| load_for_discovery(path, overlay, host))
                     .collect(),
             };
             // In id order, so the first failure reported is the one a one-file-at-a-time
@@ -415,10 +417,13 @@ impl ModuleGraph {
     pub fn with_config(mut self, config: &ProjectConfig) -> Self {
         let mut files = Vec::new();
         for path in config.sources() {
-            if let (Ok(bytes), Ok(fingerprint)) = (fs::read(path), FileFingerprint::of(path)) {
+            let host = self.host();
+            if let (Ok(bytes), Ok(fingerprint)) =
+                (host.read(path), FileFingerprint::of_in(host, path))
+            {
                 files.push((
                     path.clone(),
-                    FileState::new(fingerprint, content_hash(&bytes)),
+                    FileState::new_in(host, fingerprint, content_hash(&bytes)),
                 ));
             }
         }
@@ -463,7 +468,7 @@ impl ModuleGraph {
             config
                 .files
                 .iter()
-                .any(|(path, state)| !state.is_unchanged(path))
+                .any(|(path, state)| !state.is_unchanged_in(self.host(), path))
         })
     }
 
@@ -663,9 +668,9 @@ impl ModuleGraph {
         (0..self.states.len())
             .map(file_id)
             .filter(|id| {
-                self.files
-                    .path(*id)
-                    .is_none_or(|path| !self.states[index_of(*id)].is_unchanged(path))
+                self.files.path(*id).is_none_or(|path| {
+                    !self.states[index_of(*id)].is_unchanged_in(self.host(), path)
+                })
             })
             .collect()
     }
@@ -778,27 +783,29 @@ struct Loaded {
 fn load_for_discovery(
     path: &Path,
     overlay: &(dyn Fn(&Path) -> Option<Arc<str>> + Sync),
+    host: &dyn tsox_base::host::Host,
 ) -> Result<Loaded, ModuleError> {
     // The fingerprint is taken before the read. If the file changes in between,
     // the recorded fingerprint is the older one and the change is still seen.
     let (fingerprint, bytes) = match overlay(path) {
         Some(text) => (
-            FileFingerprint::of(path).unwrap_or_else(|_| FileFingerprint::absent()),
+            FileFingerprint::of_in(host, path).unwrap_or_else(|_| FileFingerprint::absent()),
             text.as_bytes().to_vec(),
         ),
         None => {
-            let fingerprint = FileFingerprint::of(path).map_err(|source| ModuleError::Read {
-                path: path.to_path_buf(),
-                source,
-            })?;
-            let bytes = fs::read(path).map_err(|source| ModuleError::Read {
+            let fingerprint =
+                FileFingerprint::of_in(host, path).map_err(|source| ModuleError::Read {
+                    path: path.to_path_buf(),
+                    source,
+                })?;
+            let bytes = host.read(path).map_err(|source| ModuleError::Read {
                 path: path.to_path_buf(),
                 source,
             })?;
             (fingerprint, bytes)
         }
     };
-    let state = FileState::new(fingerprint, content_hash(&bytes));
+    let state = FileState::new_in(host, fingerprint, content_hash(&bytes));
     if !is_scannable(path) {
         return Ok(Loaded {
             state,

@@ -551,6 +551,18 @@ pub(crate) fn resolve_assignment_target_type(
         }
         AssignmentTarget::ComputedMemberExpression(member) => {
             let object_type = infer_expression_type(&member.object, scoping, ctx);
+            // `o["x"] = v` writes the property `x` as `o.x = v` does, so a readonly `x` is TS2540.
+            if let oxc_ast::ast::Expression::StringLiteral(key) = &member.expression
+                && super::super::accessibility::check_readonly_write(
+                    ctx,
+                    object_type,
+                    matches!(member.object, oxc_ast::ast::Expression::ThisExpression(_)),
+                    &key.value,
+                    member.expression.span(),
+                )
+            {
+                return None;
+            }
             if ctx.arena.is_readonly_array(object_type) {
                 ctx.error(
                     crate::diagnostic_messages::messages::readonly_index_write(

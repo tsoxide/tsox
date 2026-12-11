@@ -56,6 +56,14 @@ thread_local! {
     static ENABLED: Cell<Option<bool>> = const { Cell::new(None) };
     static EVERY_READ: Cell<bool> = const { Cell::new(false) };
     static OVERLAY_ONLY: Cell<bool> = const { Cell::new(false) };
+    static STEPS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
+}
+
+/// What the last file checked on this thread cost the walk: `(type_at calls, nodes computed)`.
+/// A test asserts on these instead of on a wall clock, so a complexity regression fails it and
+/// machine load does not.
+pub fn walk_steps_for_current_thread() -> (u64, u64) {
+    STEPS.with(|cell| cell.get())
 }
 
 /// Turns the comparison (shadow mode) on or off for checks run on this thread. Tests use this; a
@@ -129,6 +137,87 @@ fn enabled_features() -> u8 {
     })
 }
 
+// What the comparison found, summed over every file this process checked. The library prints
+// nothing: a front end asks for the text with `take_summary` when it is done.
+static SUMMARY: std::sync::Mutex<Option<Summary>> = std::sync::Mutex::new(None);
+
+#[derive(Default)]
+struct Summary {
+    agreed: usize,
+    disagreed: usize,
+    unknown: usize,
+    unreachable: usize,
+    fallback: FallbackCounts,
+}
+
+fn add_to_summary(stats: &ShadowStats) {
+    let mut guard = SUMMARY
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let summary = guard.get_or_insert_with(Summary::default);
+    summary.agreed += stats.agreed as usize;
+    summary.disagreed += stats.disagreed as usize;
+    summary.unknown += stats.unknown as usize;
+    summary.unreachable += stats.unreachable as usize;
+    let (sum, add) = (&mut summary.fallback, &stats.fallback);
+    sum.destructured += add.destructured;
+    sum.assertion_function += add.assertion_function;
+    sum.unsupported_structure += add.unsupported_structure;
+    sum.dead_code += add.dead_code;
+    sum.not_narrowable += add.not_narrowable;
+    sum.walk_inconclusive += add.walk_inconclusive;
+    sum.why_outer_variable += add.why_outer_variable;
+    sum.why_unrecorded_write += add.why_unrecorded_write;
+    sum.why_other += add.why_other;
+}
+
+/// The comparison totals of every shadow-mode file checked so far, as the two lines
+/// `xtask flow-stress` reads, and clears them. `None` when no file was compared.
+pub fn take_summary() -> Option<String> {
+    let summary = SUMMARY
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()?;
+    let mut text = format!(
+        "flow shadow: {} agreed, {} disagreed, {} unknown, {} unreachable",
+        summary.agreed, summary.disagreed, summary.unknown, summary.unreachable
+    );
+    text.push_str(&format!("\nflow shadow fallbacks: {:?}", summary.fallback));
+    Some(text)
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    #[test]
+    fn the_settings_that_change_an_answer_change_the_fingerprint() {
+        let default = settings_fingerprint();
+        use_overlay_only_for_current_thread(true);
+        let overlay = settings_fingerprint();
+        use_overlay_only_for_current_thread(false);
+        enable_for_current_thread(true);
+        let shadow = settings_fingerprint();
+        enable_for_current_thread(false);
+        assert_ne!(default, overlay);
+        assert_ne!(default, shadow);
+        assert_ne!(overlay, shadow);
+    }
+}
+
+/// A number that changes when any setting that changes what a check reports changes: the
+/// comparison mode, the overlay-only switch and the enabled features. A cache keyed on the
+/// options alone would otherwise hand a result made under one setting to a run under another.
+pub fn settings_fingerprint() -> u64 {
+    let mode = match mode() {
+        Mode::Off => 0u64,
+        Mode::Active => 1,
+        Mode::Disagreements => 2,
+        Mode::All => 3,
+    };
+    mode | (u64::from(enabled_features()) << 8) | (u64::from(OVERLAY_ONLY.with(|c| c.get())) << 16)
+}
+
 /// What the walk found for one question.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Found {
@@ -196,6 +285,11 @@ pub struct FlowShadow<'ast> {
     reads: HashMap<u32, (usize, FlowId, u32)>,
     // Node indexes of variable declarators, whose assignment needs no record to be understood.
     declarators: HashSet<u32>,
+    // The right-hand side of each `x = value` to a plain variable, by the assignment's node index,
+    // for a write the forward pass has not typed yet (see `compute`).
+    assign_rights: HashMap<u32, &'ast Expression<'ast>>,
+    // `for (x of xs)` and `for (x in o)` with a variable on the left, by the statement's node index.
+    each_targets: HashSet<u32>,
     // The statement each read sits in (by where it starts), to tell a read in dead code, and which
     // kinds of structure each body has, so each kind can be switched on separately.
     read_statement: HashMap<u32, u32>,
@@ -224,6 +318,12 @@ pub struct FlowShadow<'ast> {
     // unanswerable node along every path asks once, not once per path. Cleared with `scratch`:
     // the answer can change when a loop assumption does or when the next read starts.
     unknown: HashSet<Key>,
+    // Set when a path was cut off by the recursion budget. An `Unknown` found after that is a
+    // property of the path taken, not of the node, so it is not remembered.
+    budget_hit: bool,
+    // Calls to `type_at` and nodes computed, for `walk_steps_for_current_thread`.
+    calls: u64,
+    computed: u64,
     assumptions: HashMap<Key, Found>,
     loop_depth: u32,
     recursion: u32,
@@ -330,6 +430,8 @@ impl<'ast> FlowShadow<'ast> {
         }
         let mut read_statement = HashMap::new();
         let mut declarators = HashSet::new();
+        let mut assign_rights = HashMap::new();
+        let mut each_targets = HashSet::new();
         let mut spans = HashMap::new();
         let mut expressions = HashMap::new();
         let mut switches = HashMap::new();
@@ -337,6 +439,31 @@ impl<'ast> FlowShadow<'ast> {
             let index = node.id().index() as u32;
             if matches!(node.kind(), AstKind::VariableDeclarator(_)) {
                 declarators.insert(index);
+            }
+            if let AstKind::ForOfStatement(f) = node.kind()
+                && matches!(
+                    &f.left,
+                    oxc_ast::ast::ForStatementLeft::AssignmentTargetIdentifier(_)
+                )
+            {
+                each_targets.insert(index);
+            }
+            if let AstKind::ForInStatement(f) = node.kind()
+                && matches!(
+                    &f.left,
+                    oxc_ast::ast::ForStatementLeft::AssignmentTargetIdentifier(_)
+                )
+            {
+                each_targets.insert(index);
+            }
+            if let AstKind::AssignmentExpression(a) = node.kind()
+                && a.operator == oxc_ast::ast::AssignmentOperator::Assign
+                && matches!(
+                    &a.left,
+                    oxc_ast::ast::AssignmentTarget::AssignmentTargetIdentifier(_)
+                )
+            {
+                assign_rights.insert(index, &a.right);
             }
             if reads.contains_key(&index) {
                 // The nearest statement around the read, from the node's ancestors.
@@ -369,6 +496,8 @@ impl<'ast> FlowShadow<'ast> {
             roots,
             reads,
             declarators,
+            assign_rights,
+            each_targets,
             read_statement,
             body_uses,
             nullish_targets,
@@ -381,6 +510,9 @@ impl<'ast> FlowShadow<'ast> {
             cache: HashMap::new(),
             scratch: HashMap::new(),
             unknown: HashSet::new(),
+            budget_hit: false,
+            calls: 0,
+            computed: 0,
             assumptions: HashMap::new(),
             loop_depth: 0,
             recursion: 0,
@@ -418,6 +550,18 @@ impl<'ast> FlowShadow<'ast> {
     // The walk's type for a read, now, or `None` when the overlay should answer. Only a declared
     // type that narrowing changes is asked about; anything else reads as itself either way. What
     // earlier reads found is reused (see `type_at`).
+    // What every answer starts from, whether the walk answers the read (`resolve_now`) or only
+    // compares with the overlay (`resolve_read`): no leftovers from the last read. The two used to
+    // prepare differently, so a comparison could inherit an `Unknown` the answering path would
+    // have asked again. Returns where the diagnostics stood, so the caller can drop anything the
+    // walk emitted while it typed an initializer.
+    fn begin_read(&mut self, ctx: &mut CheckContext<'ast, '_>) -> usize {
+        self.scratch.clear();
+        self.unknown.clear();
+        self.budget_hit = false;
+        ctx.diagnostics.len()
+    }
+
     fn resolve_now(
         &mut self,
         ctx: &mut CheckContext<'ast, '_>,
@@ -429,36 +573,41 @@ impl<'ast> FlowShadow<'ast> {
         if read_symbol as usize != symbol.index() {
             return None;
         }
-        // A test on one binding of a destructuring narrows the others (`const { kind, value } = x`),
-        // which a walk that holds one variable at a time cannot see, so a variable in a
-        // destructuring group stays with the overlay.
-        if ctx.destructured_index.contains_key(&symbol) {
-            self.stats.fallback.destructured += 1;
-            return None;
-        }
         // A body with a kind of structure the walk is not switched on for stays with the overlay.
         if self.body_uses[body] & !self.features != 0 {
             self.stats.fallback.unsupported_structure += 1;
             return None;
         }
-        // A read in code that cannot run: tsc gives it the declared type, which the overlay does.
+        let declared = ctx.symbols.get(symbol)?;
+        // A read in code that cannot run: tsc gives it the declared type.
         if self
             .read_statement
             .get(&node_index)
             .is_some_and(|start| ctx.flow.is_dead(*start))
         {
-            self.stats.fallback.dead_code += 1;
-            return None;
+            return Some(declared);
         }
-        let declared = ctx.symbols.get(symbol)?;
         if !matches!(ctx.arena.get(declared), Type::Union(_) | Type::Unknown) {
             self.stats.fallback.not_narrowable += 1;
             return None;
         }
-        self.scratch.clear();
-        self.unknown.clear();
-        let diagnostics_before = ctx.diagnostics.len();
+        let diagnostics_before = self.begin_read(ctx);
         let found = self.type_at(ctx, scoping, body, flow, symbol.index() as u32, declared);
+        // A test on one binding of a destructuring narrows the others (`const { kind, value } =
+        // x`): each sibling is walked to the same point and the group's rule (`sibling_view`,
+        // the overlay's own) says what that makes this binding.
+        let found = match found {
+            Found::Ty(own) if ctx.destructured_index.contains_key(&symbol) => {
+                match self.group_type(ctx, scoping, body, flow, symbol, own) {
+                    Some(ty) => Found::Ty(ty),
+                    None => {
+                        self.stats.fallback.destructured += 1;
+                        Found::Unknown
+                    }
+                }
+            }
+            other => other,
+        };
         ctx.diagnostics.truncate(diagnostics_before);
         match found {
             Found::Ty(ty) => Some(ty),
@@ -506,7 +655,7 @@ impl<'ast> FlowShadow<'ast> {
         let Some(declared) = ctx.symbols.get(read.symbol) else {
             return;
         };
-        let diagnostics_before = ctx.diagnostics.len();
+        let diagnostics_before = self.begin_read(ctx);
         let found = self.type_at(
             ctx,
             scoping,
@@ -549,14 +698,13 @@ impl<'ast> FlowShadow<'ast> {
         for read in std::mem::take(&mut self.pending) {
             self.resolve_read(ctx, scoping, read);
         }
-        if self.mode == Mode::All {
-            eprintln!(
-                "flow shadow: {} agreed, {} disagreed, {} unknown, {} unreachable",
-                self.stats.agreed, self.stats.disagreed, self.stats.unknown, self.stats.unreachable
-            );
-        }
-        if self.mode == Mode::All {
-            eprintln!("flow shadow fallbacks: {:?}", self.stats.fallback);
+        STEPS.with(|cell| cell.set((self.calls, self.computed)));
+        // `TSOX_FLOW_FALLBACKS=1` adds the active mode's fallbacks to the totals, which is how
+        // the remaining reads the overlay answers are counted by reason.
+        if self.mode == Mode::All
+            || (self.mode == Mode::Active && std::env::var_os("TSOX_FLOW_FALLBACKS").is_some())
+        {
+            add_to_summary(&self.stats);
         }
         self.observations.sort_by_key(|o| o.span.start);
         for observation in &self.observations {
@@ -578,6 +726,54 @@ impl<'ast> FlowShadow<'ast> {
 
     // ---- the walk -------------------------------------------------------------------------
 
+    // The type of a binding of a destructuring group at a read: what the walk found for the binding
+    // itself (`own`), narrowed by each sibling the walk finds narrowed at the same point. `None`
+    // when a sibling gives no answer, so the read stays with the overlay.
+    fn group_type(
+        &mut self,
+        ctx: &mut CheckContext<'ast, '_>,
+        scoping: &Scoping,
+        body: usize,
+        flow: FlowId,
+        symbol: SymbolId,
+        own: TypeId,
+    ) -> Option<TypeId> {
+        let (group, _) = ctx.destructured_index.get(&symbol).cloned()?;
+        let source = ctx.destructured_groups[group].source;
+        let members = ctx.destructured_groups[group].members.clone();
+        let name = members.iter().find(|(s, _)| *s == symbol)?.1.clone();
+        let mut result = own;
+        for (other, other_property) in members {
+            if other == symbol {
+                continue;
+            }
+            let other_declared = ctx.symbols.get(other)?;
+            let Found::Ty(other_type) = self.type_at(
+                ctx,
+                scoping,
+                body,
+                flow,
+                other.index() as u32,
+                other_declared,
+            ) else {
+                return None;
+            };
+            if other_type == other_declared {
+                continue;
+            }
+            result = crate::bridge::narrow::destructure::sibling_view(
+                &mut ctx.arena,
+                source,
+                &other_property,
+                other_type,
+                &name,
+                Some(own),
+            )
+            .unwrap_or(result);
+        }
+        Some(result)
+    }
+
     fn type_at(
         &mut self,
         ctx: &mut CheckContext<'ast, '_>,
@@ -594,9 +790,14 @@ impl<'ast> FlowShadow<'ast> {
         if let Some(&found) = self.cache.get(&key).or_else(|| self.scratch.get(&key)) {
             return found;
         }
-        if self.unknown.contains(&key) || self.recursion > 3000 {
+        if self.unknown.contains(&key) {
             return Found::Unknown;
         }
+        if self.recursion > 3000 {
+            self.budget_hit = true;
+            return Found::Unknown;
+        }
+        self.calls += 1;
         self.recursion += 1;
         let found = self.compute(ctx, scoping, body, flow, symbol, declared);
         self.recursion -= 1;
@@ -604,7 +805,11 @@ impl<'ast> FlowShadow<'ast> {
         // pass has not reached yet (later in a loop's body) turns an unknown into a known type, so
         // it is asked again, while a type or an unreachable result can only be the same later.
         if found == Found::Unknown {
-            self.unknown.insert(key);
+            // Only an answer that is the node's own is remembered; one that came from running out
+            // of budget somewhere below it would hide a node that a shorter path can answer.
+            if !self.budget_hit {
+                self.unknown.insert(key);
+            }
         } else {
             if self.loop_depth == 0 {
                 self.cache.insert(key, found);
@@ -624,6 +829,7 @@ impl<'ast> FlowShadow<'ast> {
         symbol: u32,
         declared: TypeId,
     ) -> Found {
+        self.computed += 1;
         let node = self.graph.bodies[body].nodes[flow as usize].clone();
         let root = self.roots[body];
         match &node.kind {
@@ -685,7 +891,48 @@ impl<'ast> FlowShadow<'ast> {
                     // other write it did not record (`x += 1`, a destructuring) is not modelled.
                     None if self.declarators.contains(&at) => Found::Ty(declared),
                     None => {
+                        // A write later in a loop than the read being answered (a `do ... while
+                        // (x = x.length)` test) has not been typed by the forward pass yet. Type
+                        // its value here, as tsc does on demand: with this variable at its type
+                        // before the write, and the shadow out of the way so the value's own
+                        // reads use that state.
+                        if let Some(&right) = self.assign_rights.get(&at) {
+                            return match self.before(ctx, scoping, body, &node, symbol, declared) {
+                                Found::Ty(base) => {
+                                    let symbol_id = SymbolId::new(symbol as usize);
+                                    let saved = std::mem::replace(
+                                        &mut ctx.narrow,
+                                        NarrowState::single(symbol_id, base),
+                                    );
+                                    let before = ctx.diagnostics.len();
+                                    let value = super::expressions::infer_expression_type(
+                                        right, scoping, ctx,
+                                    );
+                                    ctx.diagnostics.truncate(before);
+                                    ctx.narrow = saved;
+                                    Found::Ty(assigned_narrowed_type(ctx, declared, value))
+                                }
+                                other => other,
+                            };
+                        }
+                        // The forward pass gives a `for (x of xs)` target back its declared type
+                        // (whatever was known of it ends), and so does the walk.
+                        if self.each_targets.contains(&at) {
+                            return Found::Ty(declared);
+                        }
                         self.stats.fallback.why_unrecorded_write += 1;
+                        if std::env::var_os("TSOX_FLOW_TRACE").is_some()
+                            && let Some(span) = self.spans.get(&at)
+                        {
+                            let text = ctx
+                                .source_text
+                                .get(
+                                    span.start as usize
+                                        ..(span.end as usize).min(span.start as usize + 60),
+                                )
+                                .unwrap_or("");
+                            eprintln!("FLOWTRACE unrecorded write: {}", text.replace('\n', " "));
+                        }
                         Found::Unknown
                     }
                 }

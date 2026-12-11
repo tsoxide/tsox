@@ -20,7 +20,7 @@ use crate::probe_log::{FingerprintMemo, ProbeRecord, all_hold};
 use crate::unit::{AmbientExports, ReturnRead, UnitOutput};
 
 /// Bump this when the fields below, or the meaning of one, change.
-pub const SNAPSHOT_FORMAT: u32 = 4;
+pub const SNAPSHOT_FORMAT: u32 = 7;
 
 /// Bytes a snapshot may take when decoded. A library file's output is a few hundred kilobytes;
 /// the bound only stops a damaged length prefix from asking for a huge allocation.
@@ -140,6 +140,10 @@ fn options() -> impl Options {
 /// A stored unit output and the questions whose answers it depends on.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Variant {
+    /// The options the unit read (`OptionReads` bits) and the values it saw for them. The key
+    /// leaves the options out, so one entry serves every project whose options agree on these.
+    pub options_read: u32,
+    pub option_values: u32,
     pub probes: Vec<ProbeRecord>,
     pub snapshot: UnitSnapshot,
 }
@@ -156,7 +160,7 @@ pub struct CacheEntry {
 }
 
 /// How many outputs one entry keeps.
-const MAX_VARIANTS: usize = 6;
+const MAX_VARIANTS: usize = 12;
 
 impl CacheEntry {
     pub fn new() -> Self {
@@ -176,16 +180,14 @@ impl CacheEntry {
         &self,
         source: &dyn ImportSource,
         memo: Option<&FingerprintMemo>,
+        options: &crate::check_options::CheckOptions,
     ) -> Option<(UnitOutput, Vec<DeclKey>)> {
-        let variant = self
-            .variants
-            .iter()
-            .rev()
-            .find(|variant| all_hold(&variant.probes, source, memo))?;
-        Some((
-            variant.snapshot.clone().into_output(),
-            crate::probe_log::declarations_read(&variant.probes),
-        ))
+        let variant = self.variants.iter().rev().find(|variant| {
+            options_hold(variant, options) && all_hold(&variant.probes, source, memo)
+        })?;
+        let mut output = variant.snapshot.clone().into_output();
+        output.options_read = crate::check_options::OptionReads::from_bits(variant.options_read);
+        Some((output, crate::probe_log::declarations_read(&variant.probes)))
     }
 
     /// Like [`Self::lookup`], but the matching variant is removed from the entry and its output
@@ -195,20 +197,26 @@ impl CacheEntry {
         &mut self,
         source: &dyn ImportSource,
         memo: Option<&FingerprintMemo>,
+        options: &crate::check_options::CheckOptions,
     ) -> Option<(UnitOutput, Vec<DeclKey>)> {
-        let index = self
-            .variants
-            .iter()
-            .rposition(|variant| all_hold(&variant.probes, source, memo))?;
+        let index = self.variants.iter().rposition(|variant| {
+            options_hold(variant, options) && all_hold(&variant.probes, source, memo)
+        })?;
         let variant = self.variants.remove(index);
         let reads = crate::probe_log::declarations_read(&variant.probes);
-        Some((variant.snapshot.into_output(), reads))
+        let mut output = variant.snapshot.into_output();
+        output.options_read = crate::check_options::OptionReads::from_bits(variant.options_read);
+        Some((output, reads))
     }
 
     /// Adds an output, replacing one made under the same answers, and drops the oldest past
     /// the limit.
     pub fn push(&mut self, variant: Variant) {
-        self.variants.retain(|kept| kept.probes != variant.probes);
+        self.variants.retain(|kept| {
+            kept.probes != variant.probes
+                || kept.options_read != variant.options_read
+                || kept.option_values != variant.option_values
+        });
         self.variants.push(variant);
         if self.variants.len() > MAX_VARIANTS {
             self.variants.remove(0);
@@ -236,4 +244,10 @@ impl CacheEntry {
             .deserialize(bytes)
             .map_err(|error| SnapshotError::Damaged(error.to_string()))
     }
+}
+
+/// Whether the options a variant read have the values it saw.
+fn options_hold(variant: &Variant, options: &crate::check_options::CheckOptions) -> bool {
+    crate::check_options::OptionReads::from_bits(variant.options_read).values(options)
+        == variant.option_values
 }

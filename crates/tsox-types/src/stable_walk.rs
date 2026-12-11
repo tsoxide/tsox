@@ -179,11 +179,17 @@ impl<'a, R: KeyResolver> StableHasher<'a, R> {
                 return Some(hash_node(&NodeIn::Tuple(&parts)));
             }
             Type::Object(object) => {
+                // Every field is named, so a new one cannot be left out of the hash unseen.
+                let crate::types::ObjectType {
+                    properties: _,
+                    string_index: _,
+                    number_index: _,
+                } = object;
                 let mut hs = Vec::with_capacity(object.properties.len());
                 for p in object.properties.iter() {
                     hs.push(self.hash(p.type_id)?);
                 }
-                let props: Vec<PropIn<'_>> = object
+                let mut props: Vec<PropIn<'_>> = object
                     .properties
                     .iter()
                     .zip(hs)
@@ -195,6 +201,22 @@ impl<'a, R: KeyResolver> StableHasher<'a, R> {
                         ty,
                     })
                     .collect();
+                // An index signature is hashed as a member named `[string]` or `[number]`, so a
+                // changed signature changes the hash (the key's own name does not).
+                for (name, index) in [
+                    ("[string]", &object.string_index),
+                    ("[number]", &object.number_index),
+                ] {
+                    if let Some(index) = index {
+                        props.push(PropIn {
+                            name,
+                            optional: false,
+                            is_method: false,
+                            modifiers: u64::from(index.readonly),
+                            ty: self.hash(index.value)?,
+                        });
+                    }
+                }
                 return Some(hash_node(&NodeIn::Object {
                     flags: 0,
                     props: &props,

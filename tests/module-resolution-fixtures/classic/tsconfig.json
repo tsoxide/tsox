@@ -1,0 +1,4 @@
+{
+  "compilerOptions": { "module": "amd", "moduleResolution": "classic" },
+  "include": ["src/**/*.ts"]
+}

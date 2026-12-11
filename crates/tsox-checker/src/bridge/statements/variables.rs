@@ -178,23 +178,35 @@ fn check_identifier_declarator(
                     instantiated,
                     declared,
                 );
-                report_mismatch(
-                    declarator.init.as_ref(),
-                    actual,
-                    declared,
-                    whole,
-                    // tsc reports a declaration's mismatch on its name, so a multi-line
-                    // initializer does not move the error to the line it starts on. A literal
-                    // is the exception: tsc descends into its members, which sit in the literal.
-                    match &declarator.init {
-                        Some(
-                            init @ (Expression::ObjectExpression(_)
-                            | Expression::ArrayExpression(_)),
-                        ) => init.span(),
-                        _ => id.span,
-                    },
-                    ctx,
-                );
+                // An excess name is tsc's report for a fresh literal against a union or a generic
+                // mapped type; the assignability error is not repeated on top of it.
+                let excess = match &declarator.init {
+                    Some(Expression::ObjectExpression(object)) => {
+                        crate::bridge::expressions::excess::check_known_excess(
+                            object, declared, ctx,
+                        )
+                    }
+                    _ => false,
+                };
+                if !excess {
+                    report_mismatch(
+                        declarator.init.as_ref(),
+                        actual,
+                        declared,
+                        whole,
+                        // tsc reports a declaration's mismatch on its name, so a multi-line
+                        // initializer does not move the error to the line it starts on. A literal
+                        // is the exception: tsc descends into its members, which sit in the literal.
+                        match &declarator.init {
+                            Some(
+                                init @ (Expression::ObjectExpression(_)
+                                | Expression::ArrayExpression(_)),
+                            ) => init.span(),
+                            _ => id.span,
+                        },
+                        ctx,
+                    );
+                }
             } else if let Some(init) = &declarator.init {
                 check_excess_properties(init, declared, ctx);
             }
@@ -276,6 +288,7 @@ fn check_identifier_declarator(
             // flow to infer a type from: TS7005.
             if decl_kind != VariableDeclarationKind::Const
                 && (decl.declare || ctx.in_export_declaration)
+                && ctx.option(crate::check_options::OptionField::NoImplicitAny)
             {
                 ctx.error(
                     crate::diagnostic_messages::messages::variable_implicitly_any(&id.name),
@@ -477,7 +490,15 @@ fn check_destructured_declarator(
     if decl_kind == VariableDeclarationKind::Const
         && let BindingPattern::ObjectPattern(object) = &declarator.id
     {
-        crate::bridge::narrow::register_destructured_group(object, source_type, ctx);
+        // The variable the pattern takes its value from, when the initializer is a plain name:
+        // a narrowing of its property narrows the destructured bindings that read it.
+        let root = match &declarator.init {
+            Some(oxc_ast::ast::Expression::Identifier(ident)) => {
+                crate::bridge::narrow::resolve_symbol_id(ident, scoping)
+            }
+            _ => None,
+        };
+        crate::bridge::narrow::register_destructured_group(object, source_type, root, ctx);
     }
 }
 

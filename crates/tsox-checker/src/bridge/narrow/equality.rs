@@ -175,8 +175,9 @@ fn typeof_tag<'a, 'b>(
     if !is_known_typeof_tag(&tag) {
         return Some(empty_pair());
     }
+    let function = global_function_type(ctx, &tag);
     Some(by_symbol(ctx, symbol_id, |arena, current, want_true| {
-        narrow_by_typeof(arena, current, &tag, want_true != negated)
+        narrow_by_typeof(arena, current, &tag, want_true != negated, function)
     }))
 }
 
@@ -204,12 +205,26 @@ fn literal<'a, 'b>(
     scoping: &Scoping,
     ctx: &mut CheckContext<'b, '_>,
 ) -> Option<(NarrowState, NarrowState)> {
-    if test.loose {
-        return None;
-    }
     let negated = test.negated;
     let (symbol_id, literal) = literal_check(&bin.left, &bin.right, scoping, &mut ctx.arena)
         .or_else(|| literal_check(&bin.right, &bin.left, scoping, &mut ctx.arena))?;
+    // `x == "a"` narrows as `x === "a"` does when nothing it can hold is coerced to a string: a
+    // number or a boolean member would be, so the loose form narrows nothing then.
+    if test.loose {
+        if !matches!(ctx.arena.get(literal), Type::StringLiteral(_)) {
+            return None;
+        }
+        let current = current_type(ctx, symbol_id)?;
+        let members = union_members(&ctx.arena, current).unwrap_or_else(|| vec![current]);
+        if members.iter().any(|&member| {
+            matches!(
+                ctx.arena.get(member),
+                Type::Number | Type::NumberLiteral(_) | Type::Boolean | Type::BooleanLiteral(_)
+            )
+        }) {
+            return None;
+        }
+    }
     let mut pair = by_symbol(ctx, symbol_id, move |arena, current, want_true| {
         narrow_by_literal(arena, current, literal, want_true != negated)
     });

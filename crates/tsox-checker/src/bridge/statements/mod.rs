@@ -16,7 +16,9 @@ mod variables;
 pub(super) use patterns::{bind_params, bind_pattern};
 pub(super) use support::statement_leaves_flow;
 pub(super) use support::statement_leaves_flow_with;
-pub(in crate::bridge) use support::{implicit_any_bindings, report_implicit_any_params};
+pub(in crate::bridge) use support::{
+    implicit_any_bindings, is_javascript_file_name, report_implicit_any_params,
+};
 
 use classes::check_class_declaration;
 pub(in crate::bridge) use classes::report_class_surface;
@@ -118,6 +120,17 @@ pub(super) fn check_expression_statement(
     ctx: &mut CheckContext<'_, '_>,
 ) {
     infer_expression_type(&expr_stmt.expression, scoping, ctx);
+    // A function written as a bare statement (`async ({ a, b }) => a(await b);`) has no
+    // contextual type, so every unannotated parameter is an implicit any, as for a declaration.
+    match expr_stmt.expression.without_parentheses() {
+        Expression::ArrowFunctionExpression(arrow) => {
+            report_implicit_any_params(&arrow.params, ctx);
+        }
+        Expression::FunctionExpression(func) => {
+            report_implicit_any_params(&func.params, ctx);
+        }
+        _ => {}
+    }
     // `assertFoo(x);` leaves `x` narrowed for the rest of the block.
     crate::bridge::narrow::apply_call_effects(&expr_stmt.expression, scoping, ctx);
 }
@@ -269,9 +282,11 @@ pub fn check_statement(stmt: &Statement, scoping: &Scoping, ctx: &mut CheckConte
         // `export = value`: the value is an ordinary expression to check (an unknown name in
         // it is reported); the export table takes it from the export collector.
         Statement::TSExportAssignment(assign) => {
-            // TS1203: an ECMAScript module format has no `module.exports`.
+            // TS1203: an ECMAScript module format has no `module.exports`. An ambient block
+            // (`declare module "m" { export = x }`) is a declaration, so the rule does not reach it.
             if ctx.option(crate::check_options::OptionField::ModuleIsEs)
                 && !is_declaration_file(ctx.file_name)
+                && ctx.ambient_depth == 0
             {
                 ctx.error(
                     crate::diagnostic_messages::messages::export_assignment_in_es_modules(),

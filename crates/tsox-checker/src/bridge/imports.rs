@@ -215,7 +215,10 @@ fn bind_project_globals<'ast>(
             let member_keys = source.global_decls(&member);
             bind_global_name(ctx, source, &member, &member_keys);
         }
-        if keys.is_empty() {
+        // A name the table lists is not bound from the parts that survive when one was dropped.
+        let partial_is_unmodelled = tsox_base::library_table::unmodelled_when_partial(&name)
+            && source.global_name_unmodelled(&name);
+        if keys.is_empty() || partial_is_unmodelled {
             if source.global_name_unmodelled(&name) {
                 ctx.namespace.mark_unmodelled_global(&name);
                 if source.global_type_only_unmodelled(&name) {
@@ -686,21 +689,33 @@ fn report_standalone_imports<'ast>(program: &'ast Program<'ast>, ctx: &mut Check
             None => pattern == specifier,
         })
     };
-    let mut report = |specifier: &str, span: Span| {
+    let mut report = |specifier: &str, span: Span, side_effect: bool| {
         if !declared(specifier) {
-            ctx.error(messages::module_not_found(specifier), span);
+            let classic = ctx.option(crate::check_options::OptionField::ClassicModuleResolution);
+            ctx.error(
+                if side_effect {
+                    messages::side_effect_import_not_found(specifier)
+                } else if classic {
+                    messages::module_not_found_classic_hint(specifier)
+                } else {
+                    messages::module_not_found(specifier)
+                },
+                span,
+            );
         }
     };
     for stmt in &program.body {
         match stmt {
-            Statement::ImportDeclaration(decl) => {
-                report(decl.source.value.as_str(), decl.source.span)
-            }
+            Statement::ImportDeclaration(decl) => report(
+                decl.source.value.as_str(),
+                decl.source.span,
+                decl.specifiers.is_none(),
+            ),
             Statement::ExportFromDeclaration(from) => {
-                report(from.source.value.as_str(), from.source.span)
+                report(from.source.value.as_str(), from.source.span, false)
             }
             Statement::ExportAllDeclaration(all) => {
-                report(all.source.value.as_str(), all.source.span)
+                report(all.source.value.as_str(), all.source.span, false)
             }
             Statement::TSImportEqualsDeclaration(decl) => {
                 if let TSModuleReference::ExternalModuleReference(reference) =
@@ -709,6 +724,7 @@ fn report_standalone_imports<'ast>(program: &'ast Program<'ast>, ctx: &mut Check
                     report(
                         reference.expression.value.as_str(),
                         reference.expression.span,
+                        false,
                     )
                 }
             }
@@ -725,7 +741,15 @@ fn report_missing_module<'ast>(
     ctx: &mut CheckContext<'ast, '_>,
 ) {
     if source.module_exports(specifier) == ModuleExports::Unresolved {
-        ctx.error(messages::module_not_found(specifier), span);
+        let classic = ctx.option(crate::check_options::OptionField::ClassicModuleResolution);
+        ctx.error(
+            if classic {
+                messages::module_not_found_classic_hint(specifier)
+            } else {
+                messages::module_not_found(specifier)
+            },
+            span,
+        );
     }
 }
 
@@ -1112,6 +1136,53 @@ fn merge_imported_object_shapes(
     original: crate::arena::TypeId,
     addition: crate::arena::TypeId,
 ) -> Option<crate::arena::TypeId> {
+    // An interface with an array base is `Array<E>` beside its object: the objects merge and the
+    // array is kept, once (two parts that extend `Array<string>` name the same array).
+    let (mut array_bases, original) = split_array_bases(arena, original);
+    let (added_arrays, addition) = split_array_bases(arena, addition);
+    for array in added_arrays {
+        if !array_bases.contains(&array) {
+            array_bases.push(array);
+        }
+    }
+    let merged = merge_object_parts(arena, original, addition)?;
+    if array_bases.is_empty() {
+        return Some(merged);
+    }
+    array_bases.push(merged);
+    arena.alloc_intersection(array_bases).ok().or(Some(merged))
+}
+
+// The array members of an intersection, apart from the rest of it.
+fn split_array_bases(
+    arena: &mut crate::arena::TypeArena,
+    shape: crate::arena::TypeId,
+) -> (Vec<crate::arena::TypeId>, crate::arena::TypeId) {
+    let crate::types::Type::Intersection(members) = arena.get(shape).clone() else {
+        return (Vec::new(), shape);
+    };
+    let (arrays, rest): (Vec<_>, Vec<_>) = members
+        .iter()
+        .copied()
+        .partition(|&m| matches!(arena.get(m), crate::types::Type::Array(_)));
+    if arrays.is_empty() {
+        return (arrays, shape);
+    }
+    let rest = match rest.len() {
+        0 => arena.alloc(crate::types::Type::Object(crate::types::ObjectType::new(
+            Vec::new(),
+        ))),
+        1 => rest[0],
+        _ => arena.alloc_intersection(rest.clone()).unwrap_or(rest[0]),
+    };
+    (arrays, rest)
+}
+
+fn merge_object_parts(
+    arena: &mut crate::arena::TypeArena,
+    original: crate::arena::TypeId,
+    addition: crate::arena::TypeId,
+) -> Option<crate::arena::TypeId> {
     // A shape with call or construct signatures is those functions beside its object (see
     // `split_signatures`): the objects merge as before and the signatures are kept.
     let (mut signatures, original) = crate::namespace::split_signatures(arena, original);
@@ -1296,6 +1367,15 @@ fn bind_key_as<'ast>(
                                 {
                                     ctx.arena.resolve_ref(reference, merged);
                                 }
+                            }
+                            // The merged interface keeps the name of its first part in messages
+                            // (`RegExpMatchArray`, not the members of every part).
+                            if let Some(first) = previous_keys.first()
+                                && let Some(reference) =
+                                    ctx.importer.import_decl(&mut ctx.arena, provider, *first)
+                                && let Some(slot) = ctx.arena.slot_of(reference)
+                            {
+                                binding_type = ctx.arena.alloc_named(slot, merged);
                             }
                         }
                         if let Some(previous) = previous_generic {

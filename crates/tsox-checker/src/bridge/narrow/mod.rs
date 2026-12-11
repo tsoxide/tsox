@@ -44,7 +44,7 @@ pub use self::inferred_guards::{
 mod method_guards;
 use self::method_guards::method_guard_pair;
 pub use self::method_guards::{MethodGuard, collect_method_guards};
-mod destructure;
+pub(crate) mod destructure;
 pub use self::destructure::*;
 mod effects;
 pub use self::effects::apply_call_effects;
