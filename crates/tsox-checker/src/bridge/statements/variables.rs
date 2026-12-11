@@ -490,7 +490,15 @@ fn check_destructured_declarator(
     if decl_kind == VariableDeclarationKind::Const
         && let BindingPattern::ObjectPattern(object) = &declarator.id
     {
-        crate::bridge::narrow::register_destructured_group(object, source_type, ctx);
+        // The variable the pattern takes its value from, when the initializer is a plain name:
+        // a narrowing of its property narrows the destructured bindings that read it.
+        let root = match &declarator.init {
+            Some(oxc_ast::ast::Expression::Identifier(ident)) => {
+                crate::bridge::narrow::resolve_symbol_id(ident, scoping)
+            }
+            _ => None,
+        };
+        crate::bridge::narrow::register_destructured_group(object, source_type, root, ctx);
     }
 }
 

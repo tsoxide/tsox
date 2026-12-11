@@ -28,6 +28,7 @@ pub(super) fn infer_logical_expression_type(
     match logical.operator {
         LogicalOperator::And => {
             let left_type = infer_expression_type(&logical.left, scoping, ctx);
+            super::truthiness::check_logical_left(&logical.left, left_type, ctx);
 
             let (truthy_overrides, _) = narrow_condition(&logical.left, scoping, ctx);
             let outer_narrow = ctx.narrow.clone();
@@ -42,6 +43,7 @@ pub(super) fn infer_logical_expression_type(
 
         LogicalOperator::Or => {
             let left_type = infer_expression_type(&logical.left, scoping, ctx);
+            super::truthiness::check_logical_left(&logical.left, left_type, ctx);
 
             let (_, falsy_overrides) = narrow_condition(&logical.left, scoping, ctx);
             let outer_narrow = ctx.narrow.clone();

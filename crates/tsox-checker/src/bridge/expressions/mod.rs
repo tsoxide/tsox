@@ -200,6 +200,19 @@ fn infer_expression_type_inner(
                         member.optional,
                         ctx,
                     );
+                    // A property read on a name of type `unknown` is TS18046 on the name, as tsc
+                    // reports it, not a missing property on `unknown`.
+                    if let Expression::Identifier(ident) = &member.object
+                        && matches!(ctx.arena.get(object_type), crate::types::Type::Unknown)
+                    {
+                        ctx.error(
+                            crate::diagnostic_messages::messages::identifier_of_type_unknown(
+                                &ident.name,
+                            ),
+                            member.object.span(),
+                        );
+                        return ctx.arena.error();
+                    }
                     let property_type = infer_member_access_type_with_optional(
                         object_type,
                         &member.property.name,

@@ -590,6 +590,11 @@ pub enum Access {
 pub struct PropModifiers {
     pub readonly: bool,
     pub access: Access,
+    /// Declared by a class body (a method, accessor or field). An object rest or spread leaves out
+    /// a class's methods and accessors, though it keeps an object literal's, as tsc does.
+    pub class_member: bool,
+    /// Declared with `get` or `set` in a class body.
+    pub accessor: bool,
     /// Identity and name of the class that declared a `private` or `protected` member, so
     /// "inside the declaring class" can be told from "inside another class". A subclass keeps the
     /// declaring class of what it inherits. `None` for a public member.

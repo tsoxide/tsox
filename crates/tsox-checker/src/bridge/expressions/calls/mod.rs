@@ -479,6 +479,50 @@ pub(super) fn infer_new_expression_type(
 // The signature a call on a union of plain function types goes through, or None when the type
 // is not such a union (a member that is generic, overloaded, has a rest parameter, or is a
 // different kind of signature is left to the existing handling).
+// Whether a type is a union of two or more fixed-length tuples, each without a rest or optional
+// element: the shape a rest parameter takes when its arguments are one of several tuples.
+fn is_fixed_tuple_union(arena: &crate::arena::TypeArena, id: TypeId) -> bool {
+    let Type::Union(members) = arena.get(id) else {
+        return false;
+    };
+    members.len() >= 2
+        && members.iter().all(|&member| {
+            matches!(arena.get(member), Type::Tuple(elements)
+                if elements.iter().all(|e| !e.rest && !e.optional))
+        })
+}
+
+// The element at each position across a union of fixed-length tuples, as one tuple: the union of
+// the members' types there. `None` when a member is not a fixed tuple.
+fn merged_fixed_tuples(
+    arena: &mut crate::arena::TypeArena,
+    members: &[TypeId],
+) -> Option<Vec<crate::types::TupleElement>> {
+    let mut tuples = Vec::with_capacity(members.len());
+    for &member in members {
+        match arena.get(member) {
+            Type::Tuple(elements) if elements.iter().all(|e| !e.rest && !e.optional) => {
+                tuples.push(elements.clone())
+            }
+            _ => return None,
+        }
+    }
+    let length = tuples.iter().map(Vec::len).max()?;
+    let mut merged = Vec::with_capacity(length);
+    for position in 0..length {
+        let types: Vec<TypeId> = tuples
+            .iter()
+            .filter_map(|tuple| tuple.get(position).map(|element| element.type_id))
+            .collect();
+        merged.push(crate::types::TupleElement {
+            type_id: arena.alloc_union(types),
+            optional: false,
+            rest: false,
+        });
+    }
+    Some(merged)
+}
+
 // The signatures one union member offers: a single function, or the overloads of an
 // intersection of functions. `None` when a member is anything else.
 fn member_signatures(
@@ -1053,10 +1097,10 @@ fn check_callable(
     // matched against them one by one.
     let tuple_rest_index = function_type.params.iter().position(|p| {
         p.rest
-            && matches!(
+            && (matches!(
                 ctx.arena.get(p.type_id),
                 Type::GenericParameter(..) | Type::Variadic(..)
-            )
+            ) || is_fixed_tuple_union(&ctx.arena, p.type_id))
     });
     let mut inference = GenericInferenceSession::new(bindings, locked);
     let mut deferred: Vec<usize> = Vec::new();
@@ -1345,6 +1389,10 @@ fn check_callable(
                 );
                 match ctx.arena.get(substituted).clone() {
                     Type::Tuple(elements) => Some((rest, elements)),
+                    // A union of fixed tuples: each argument is checked against the union of the
+                    // members' types at its place, so a call that fits some member is accepted.
+                    Type::Union(members) => merged_fixed_tuples(&mut ctx.arena, &members)
+                        .map(|elements| (rest, elements)),
                     _ => None,
                 }
             }

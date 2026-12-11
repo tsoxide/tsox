@@ -47,3 +47,16 @@ fn a_class_computed_name_must_be_string_number_symbol_or_any() {
     );
     assert!(found.iter().all(|(l, _)| *l == 2), "{found:?}");
 }
+
+#[test]
+fn the_left_of_a_logical_operator_can_be_always_truthy() {
+    let found = errors(
+        "var a = 5 || {};\nvar b = [[]] || [];\nvar c = 1 || 2;\nvar d = (class {}) && null;\nvar e = true && 1;\n",
+    );
+    let lines: Vec<usize> = found
+        .iter()
+        .filter(|(_, c)| *c == DiagnosticCode::AlwaysTruthyExpression)
+        .map(|(l, _)| *l)
+        .collect();
+    assert_eq!(lines, vec![1, 2, 4], "{found:?}");
+}

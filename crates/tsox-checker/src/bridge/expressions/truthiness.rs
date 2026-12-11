@@ -49,6 +49,33 @@ pub(in crate::bridge) fn check_truthiness(
     }
 }
 
+// The syntactic rule alone, for the left operand of `&&` and `||`: tsc flags `5 || x` and
+// `({}) && x` there as it does in a condition, though the type rule does not apply.
+pub(in crate::bridge) fn check_logical_left(
+    expr: &Expression,
+    ty: crate::arena::TypeId,
+    ctx: &mut CheckContext<'_, '_>,
+) {
+    if matches!(ctx.arena.get(ty), crate::types::Type::Void) {
+        ctx.error(
+            crate::diagnostic_messages::messages::void_truthiness(),
+            expr.span(),
+        );
+        return;
+    }
+    match syntactic_truthiness(expr) {
+        Truthiness::Always => ctx.error(
+            crate::diagnostic_messages::messages::always_truthy_expression(),
+            expr.span(),
+        ),
+        Truthiness::Never => ctx.error(
+            crate::diagnostic_messages::messages::always_falsy_expression(),
+            expr.span(),
+        ),
+        Truthiness::Sometimes => {}
+    }
+}
+
 fn syntactic_truthiness(expr: &Expression) -> Truthiness {
     match expr {
         // tsc leaves 0 and 1 alone as deliberately-constant conditions, by value: the
@@ -220,6 +247,23 @@ pub(super) fn check_delete_operand(
                 infer_expression_of(expr, scoping, ctx);
             }
         },
+        // A plain name is never a property reference (TS2703), and in strict code (a class body
+        // or `alwaysStrict`) tsc also reports the grammar error TS1102 on it.
+        Expression::Identifier(ident) => {
+            infer_expression_of(expr, scoping, ctx);
+            if ctx.option(crate::check_options::OptionField::AlwaysStrict)
+                || !ctx.current_class_ids.is_empty()
+            {
+                ctx.error(
+                    crate::diagnostic_messages::messages::delete_identifier_in_strict_mode(),
+                    ident.span,
+                );
+            }
+            ctx.error(
+                crate::diagnostic_messages::messages::delete_operand_not_property(),
+                ident.span,
+            );
+        }
         // The operand's own errors (an undeclared name, say) are reported on the way
         // to the grammar diagnostic, as tsc reports both.
         other => {

@@ -689,11 +689,13 @@ fn report_standalone_imports<'ast>(program: &'ast Program<'ast>, ctx: &mut Check
             None => pattern == specifier,
         })
     };
-    let mut report = |specifier: &str, span: Span| {
+    let mut report = |specifier: &str, span: Span, side_effect: bool| {
         if !declared(specifier) {
             let classic = ctx.option(crate::check_options::OptionField::ClassicModuleResolution);
             ctx.error(
-                if classic {
+                if side_effect {
+                    messages::side_effect_import_not_found(specifier)
+                } else if classic {
                     messages::module_not_found_classic_hint(specifier)
                 } else {
                     messages::module_not_found(specifier)
@@ -704,14 +706,16 @@ fn report_standalone_imports<'ast>(program: &'ast Program<'ast>, ctx: &mut Check
     };
     for stmt in &program.body {
         match stmt {
-            Statement::ImportDeclaration(decl) => {
-                report(decl.source.value.as_str(), decl.source.span)
-            }
+            Statement::ImportDeclaration(decl) => report(
+                decl.source.value.as_str(),
+                decl.source.span,
+                decl.specifiers.is_none(),
+            ),
             Statement::ExportFromDeclaration(from) => {
-                report(from.source.value.as_str(), from.source.span)
+                report(from.source.value.as_str(), from.source.span, false)
             }
             Statement::ExportAllDeclaration(all) => {
-                report(all.source.value.as_str(), all.source.span)
+                report(all.source.value.as_str(), all.source.span, false)
             }
             Statement::TSImportEqualsDeclaration(decl) => {
                 if let TSModuleReference::ExternalModuleReference(reference) =
@@ -720,6 +724,7 @@ fn report_standalone_imports<'ast>(program: &'ast Program<'ast>, ctx: &mut Check
                     report(
                         reference.expression.value.as_str(),
                         reference.expression.span,
+                        false,
                     )
                 }
             }

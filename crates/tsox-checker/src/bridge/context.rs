@@ -25,6 +25,9 @@ use super::narrow::{JumpFrame, NarrowState, WriteMap};
 pub struct DestructuredGroup {
     pub source: TypeId,
     pub members: Vec<(oxc_semantic::SymbolId, String)>,
+    /// The variable the group was destructured from, when it is a plain name. Its property
+    /// narrowing (`if (root.payload)`) narrows each member that reads that property.
+    pub root: Option<oxc_semantic::SymbolId>,
 }
 
 #[derive(Clone, Copy)]
@@ -750,6 +753,20 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
             );
         }
         self.arena.error()
+    }
+
+    // Reports the same code at the same start only once. For a check that inference can reach
+    // more than once for one node (a callback inferred again for each overload, say).
+    pub fn error_once(&mut self, message: DiagnosticMessage, span: Span) {
+        let code = message.code;
+        if self
+            .diagnostics
+            .iter()
+            .any(|d| d.code == code && d.start == span.start)
+        {
+            return;
+        }
+        self.error(message, span);
     }
 
     pub fn error(&mut self, mut message: DiagnosticMessage, span: Span) {
