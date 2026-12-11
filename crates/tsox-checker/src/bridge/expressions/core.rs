@@ -153,7 +153,14 @@ pub fn resolve_identifier_type(
     if let Some(result) = result {
         // The backward flow walk, when it is on, answers the read if it can; otherwise this is
         // the forward overlay's answer, noted for the comparison in shadow mode.
-        if let Some(mut flow) = ctx.shadow.take() {
+        // A read whose root property narrowing applies is answered here: the walk does not follow
+        // a destructured name back to its root's property, so it would give the declared type.
+        let walk = if root_narrowed.is_none() {
+            ctx.shadow.take()
+        } else {
+            None
+        };
+        if let Some(mut flow) = walk {
             let walked = flow.on_read(
                 ctx,
                 scoping,

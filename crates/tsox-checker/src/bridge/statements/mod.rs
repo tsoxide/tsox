@@ -153,9 +153,10 @@ pub fn check_statement(stmt: &Statement, scoping: &Scoping, ctx: &mut CheckConte
         return;
     }
     match stmt {
-        Statement::TSTypeAliasDeclaration(_)
-        | Statement::TSInterfaceDeclaration(_)
-        | Statement::TSEnumDeclaration(_) => {}
+        Statement::TSEnumDeclaration(decl) => {
+            crate::bridge::declare::report_enum_member_property_access(decl, ctx);
+        }
+        Statement::TSTypeAliasDeclaration(_) | Statement::TSInterfaceDeclaration(_) => {}
         Statement::TSNamespaceDeclaration(ns) => check_namespace(ns, scoping, ctx),
         // `declare global { ... }` is ambient, and its members were declared at the top
         // level, so they are checked in place with no scope of their own.
@@ -370,9 +371,10 @@ fn check_declaration(declaration: &Declaration, scoping: &Scoping, ctx: &mut Che
         }
         Declaration::FunctionDeclaration(func) => check_function_declaration(func, scoping, ctx),
         Declaration::ClassDeclaration(class) => check_class_declaration(class, scoping, ctx),
-        Declaration::TSTypeAliasDeclaration(_)
-        | Declaration::TSInterfaceDeclaration(_)
-        | Declaration::TSEnumDeclaration(_) => {}
+        Declaration::TSEnumDeclaration(decl) => {
+            crate::bridge::declare::report_enum_member_property_access(decl, ctx);
+        }
+        Declaration::TSTypeAliasDeclaration(_) | Declaration::TSInterfaceDeclaration(_) => {}
         Declaration::TSNamespaceDeclaration(ns) => check_namespace(ns, scoping, ctx),
         other => ctx.warning(
             crate::diagnostic_messages::messages::unimplemented_statement_kind("Other"),

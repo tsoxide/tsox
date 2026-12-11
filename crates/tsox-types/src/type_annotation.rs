@@ -1590,11 +1590,13 @@ pub fn well_known_symbol_key(key: &PropertyKey) -> Option<String> {
     };
     // Include the iteration keys and toStringTag. The latter is structurally significant for
     // typed arrays: without it, every numeric typed-array interface has the same visible shape
-    // and unrelated typed arrays become assignable to one another.
+    // and unrelated typed arrays become assignable to one another. `species` is the static on the
+    // built-in constructors (`readonly [Symbol.species]: ArrayConstructor`). Without it that member
+    // makes its whole merged interface unresolvable, and `Array` and `Map` then read as unknown.
     (object.name == "Symbol"
         && matches!(
             &*member.property.name,
-            "iterator" | "asyncIterator" | "toStringTag"
+            "iterator" | "asyncIterator" | "toStringTag" | "species"
         ))
     .then(|| format!("@@{}", member.property.name))
 }

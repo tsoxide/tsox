@@ -1094,6 +1094,17 @@ pub mod messages {
         )
     }
 
+    // The same TS2339 for an object whose type is known only by the name tsc would print for it.
+    pub fn property_does_not_exist_named(
+        property_name: &str,
+        object_name: &str,
+    ) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::PropertyDoesNotExist,
+            format!("Property '{property_name}' does not exist on type '{object_name}'."),
+        )
+    }
+
     pub fn property_needs_newer_lib(
         arena: &TypeArena,
         property_name: &str,

@@ -70,6 +70,9 @@ pub struct CheckContext<'ast, 'src> {
     /// Reads the backward flow walk narrowed: (variable name, type), in the order they were read.
     pub flow_reads: Vec<(Box<str>, crate::arena::TypeId)>,
     pub enum_values: Vec<(Box<str>, Box<str>, tsox_model::ConstValue)>,
+    /// Every member name of every enum declared so far, as written, whether or not its members
+    /// evaluate: an enum with one member that does not evaluate still names its other members.
+    pub enum_member_names: Vec<(Box<str>, Box<str>)>,
 
     pub narrow: NarrowState,
 
@@ -610,6 +613,7 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
             options_read: std::cell::Cell::new(crate::check_options::OptionReads::none()),
             flow_reads: Vec::new(),
             enum_values: Vec::new(),
+            enum_member_names: Vec::new(),
             narrow: NarrowState::new(),
             flow: crate::reachability::Reachability::default(),
             never_functions: std::collections::HashSet::new(),

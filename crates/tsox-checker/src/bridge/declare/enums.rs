@@ -8,6 +8,17 @@ pub(in crate::bridge) fn declare_enum(
     let Some(symbol_id) = decl.id.symbol_id.get() else {
         return;
     };
+    // Every member name is recorded before the values are evaluated, since an enum with one member
+    // that does not evaluate is still an enum, and its other members are still named by `Foo.a`.
+    for member in &decl.body.members {
+        let name = match &member.id {
+            oxc_ast::ast::TSEnumMemberName::Identifier(id) => id.name.to_string(),
+            oxc_ast::ast::TSEnumMemberName::String(s) => s.value.to_string(),
+            _ => continue,
+        };
+        ctx.enum_member_names
+            .push((decl.id.name.as_str().into(), name.as_str().into()));
+    }
     // Members of an earlier block of this enum can be named by a later one
     // (`W = Enum1.A0`), so their values seed the evaluation.
     let prior: Vec<(String, f64)> = match ctx.symbols.get(symbol_id) {
@@ -268,4 +279,108 @@ pub(in crate::bridge) fn to_uint32(n: f64) -> u32 {
 
 pub(in crate::bridge) fn to_int32(n: f64) -> i32 {
     to_uint32(n) as i32
+}
+
+// The methods a number has, so `Foo.a.valueOf()` is fine and `Foo.a.b` is not. An enum member is a
+// number literal, and tsc reads a property on it through the apparent type, Number.
+const NUMBER_MEMBERS: [&str; 6] = [
+    "toString",
+    "toFixed",
+    "toExponential",
+    "toPrecision",
+    "valueOf",
+    "toLocaleString",
+];
+
+// TS2339 for a property read on an enum member inside an enum initializer: `x = a.b` where `a` is a
+// member of the same enum, or `d = Foo.a.a` where `Foo.a` is a member of an enum declared before.
+// tsc names the object by its member (`Foo.a`), so that text comes from the source here.
+pub(in crate::bridge) fn report_enum_member_property_access(
+    decl: &oxc_ast::ast::TSEnumDeclaration,
+    ctx: &mut CheckContext<'_, '_>,
+) {
+    use oxc_ast::ast::TSEnumMemberName;
+    let enum_name = decl.id.name.as_str();
+    let siblings: Vec<String> = decl
+        .body
+        .members
+        .iter()
+        .filter_map(|member| match &member.id {
+            TSEnumMemberName::Identifier(id) => Some(id.name.to_string()),
+            TSEnumMemberName::String(s) => Some(s.value.to_string()),
+            _ => None,
+        })
+        .collect();
+    for member in &decl.body.members {
+        if let Some(initializer) = &member.initializer {
+            report_in_enum_expression(initializer, enum_name, &siblings, ctx);
+        }
+    }
+}
+
+fn report_in_enum_expression(
+    expression: &oxc_ast::ast::Expression,
+    enum_name: &str,
+    siblings: &[String],
+    ctx: &mut CheckContext<'_, '_>,
+) {
+    use oxc_ast::ast::Expression;
+    match expression {
+        Expression::ParenthesizedExpression(parens) => {
+            report_in_enum_expression(&parens.expression, enum_name, siblings, ctx);
+        }
+        Expression::UnaryExpression(unary) => {
+            report_in_enum_expression(&unary.argument, enum_name, siblings, ctx);
+        }
+        Expression::BinaryExpression(binary) => {
+            report_in_enum_expression(&binary.left, enum_name, siblings, ctx);
+            report_in_enum_expression(&binary.right, enum_name, siblings, ctx);
+        }
+        Expression::CallExpression(call) => {
+            report_in_enum_expression(&call.callee, enum_name, siblings, ctx);
+        }
+        Expression::StaticMemberExpression(member) => {
+            if let Some(object_name) =
+                enum_member_object_name(&member.object, enum_name, siblings, ctx)
+                && !NUMBER_MEMBERS.contains(&member.property.name.as_str())
+            {
+                ctx.error(
+                    crate::diagnostic_messages::messages::property_does_not_exist_named(
+                        member.property.name.as_str(),
+                        &object_name,
+                    ),
+                    member.property.span,
+                );
+            }
+            report_in_enum_expression(&member.object, enum_name, siblings, ctx);
+        }
+        _ => {}
+    }
+}
+
+// The name tsc gives an enum member read as an object, when the expression is one.
+fn enum_member_object_name(
+    object: &oxc_ast::ast::Expression,
+    enum_name: &str,
+    siblings: &[String],
+    ctx: &CheckContext<'_, '_>,
+) -> Option<String> {
+    use oxc_ast::ast::Expression;
+    match object {
+        Expression::Identifier(id) if siblings.iter().any(|s| s == id.name.as_str()) => {
+            Some(format!("{enum_name}.{}", id.name))
+        }
+        Expression::StaticMemberExpression(member) => {
+            let Expression::Identifier(owner) = &member.object else {
+                return None;
+            };
+            let property = member.property.name.as_str();
+            let known = ctx
+                .enum_member_names
+                .iter()
+                .any(|(enum_, name)| &**enum_ == owner.name.as_str() && &**name == property);
+            known.then(|| format!("{}.{property}", owner.name))
+        }
+        _ => None,
+    }
 }

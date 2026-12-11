@@ -814,4 +814,5 @@ mod enums;
 mod functions;
 pub(super) use self::enums::*;
 pub(super) use self::functions::*;
+pub(in crate::bridge) use enums::report_enum_member_property_access;
 pub(in crate::bridge) use functions::is_javascript_file;

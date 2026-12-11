@@ -47,7 +47,7 @@ the message function that builds it, and the code areas that call that function 
 | TSR1105 | `SpreadArgumentNotTupleOrRest` | TS2556 | `spread_argument_needs_tuple_or_rest` | `tsox-checker/bridge/expressions` |
 | TSR1106 | `NoOverloadMatches` | TS2769 | `no_overload_matches` | `tsox-checker/bridge/expressions` |
 | TSR1201 | `UnresolvedIdentifier` | TS2304 | `unresolved_identifier` | `tsox-checker/bridge/expressions`, `tsox-checker/bridge/unresolved_names` |
-| TSR1202 | `PropertyDoesNotExist` | TS2339 | `property_does_not_exist` | `tsox-checker/bridge/expressions` |
+| TSR1202 | `PropertyDoesNotExist` | TS2339 | `property_does_not_exist`, `property_does_not_exist_named` | `tsox-checker/bridge/declare`, `tsox-checker/bridge/expressions` |
 | TSR1203 | `ModuleNotFound` | TS2307 | `module_not_found` | `tsox-checker/bridge/imports` |
 | TSR1204 | `NoExportedMember` | TS2305 | `no_exported_member` | `tsox-checker/bridge/imports` |
 | TSR1205 | `NoDefaultExport` | TS1192 | `no_default_export` | `tsox-checker/bridge/imports` |

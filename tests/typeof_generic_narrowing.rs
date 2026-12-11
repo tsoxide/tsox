@@ -63,3 +63,21 @@ fn a_check_on_a_rest_tuple_parameter_narrows_its_sibling() {
     let found = errors(source);
     assert!(found.is_empty(), "{found:?}");
 }
+
+// A destructured name reads its root's property, so a truthiness check on `root.prop` holds for
+// the name too, as tsc treats it.
+#[test]
+fn a_truthiness_check_on_a_property_holds_for_a_name_destructured_from_its_root() {
+    let source = "type Action = { kind: 'A', payload: number | undefined } | { kind: 'B', payload: string | undefined };\nfunction f(action: Action) {\n    if (action.payload) {\n        const { kind, payload } = action;\n        payload.valueOf();\n    }\n}\n";
+    let found = errors(source);
+    assert!(found.is_empty(), "{found:?}");
+}
+
+// A destructuring default runs only when the value is undefined, so a default that throws does not
+// make the code after the pattern unreachable.
+#[test]
+fn a_throwing_destructuring_default_does_not_make_the_code_after_it_unreachable() {
+    let source = "const data = { param: 'value' };\nconst { param = (() => { throw new Error('x'); })() } = data;\nconsole.log(param);\n";
+    let found = errors(source);
+    assert!(found.is_empty(), "{found:?}");
+}

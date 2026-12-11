@@ -318,13 +318,55 @@ fn member_truthiness(
         return Some(empty_pair());
     };
     let property = member.property.name.to_string();
-    Some(by_symbol(
-        ctx,
-        symbol_id,
-        move |arena, current, want_truthy| {
-            narrow_by_property_truthiness(arena, current, &property, want_truthy)
-        },
-    ))
+    let (mut truthy, falsy) = by_symbol(ctx, symbol_id, move |arena, current, want_truthy| {
+        narrow_by_property_truthiness(arena, current, &property, want_truthy)
+    });
+    // The truthy edge also narrows the property read itself (`a.b`), which a destructured name
+    // of `a` reads: its type is the property's over the members `a` still has, without null and
+    // undefined.
+    let property = member.property.name.to_string();
+    if let Some(narrowed) = truthy_property_type(ctx, symbol_id, &property) {
+        truthy.insert_path(symbol_id, vec![property], narrowed);
+    }
+    Some((truthy, falsy))
+}
+
+// The type of `root.property` over the members `root` currently has, without null and undefined.
+// `None` when `root` is not an object union or the property is on none of them.
+fn truthy_property_type(
+    ctx: &mut CheckContext<'_, '_>,
+    symbol_id: oxc_semantic::SymbolId,
+    property: &str,
+) -> Option<TypeId> {
+    let current = current_type(ctx, symbol_id)?;
+    let members = match ctx.arena.get(current).clone() {
+        Type::Union(members) => members,
+        _ => vec![current],
+    };
+    let mut found = Vec::new();
+    for member in members {
+        let Type::Object(object) = ctx.arena.get(member).clone() else {
+            return None;
+        };
+        let type_id = object
+            .properties
+            .iter()
+            .find(|p| &*p.name == property)
+            .map(|p| p.type_id)?;
+        found.push(type_id);
+    }
+    let kept: Vec<TypeId> = found
+        .into_iter()
+        .flat_map(|id| match ctx.arena.get(id).clone() {
+            Type::Union(parts) => parts,
+            _ => vec![id],
+        })
+        .filter(|&id| !matches!(ctx.arena.get(id), Type::Undefined | Type::Null))
+        .collect();
+    if kept.is_empty() {
+        return None;
+    }
+    Some(ctx.arena.alloc_union(kept))
 }
 
 #[cfg(test)]
