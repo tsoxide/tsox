@@ -215,6 +215,7 @@ the message function that builds it, and the code areas that call that function 
 | TSR3111 | `DeleteIdentifierInStrictMode` | TS1102 | `delete_identifier_in_strict_mode` | `tsox-checker/bridge/expressions` |
 | TSR3112 | `SideEffectImportNotFound` | TS2882 | `side_effect_import_not_found` | `tsox-checker/bridge/imports` |
 | TSR3113 | `IdentifierOfTypeUnknown` | TS18046 | `identifier_of_type_unknown` | `tsox-checker/bridge/expressions` |
+| TSR3114 | `FunctionImplementationMissing` | TS2391 | `function_implementation_missing` | `tsox-checker/bridge/implicit_any` |
 | TSR3300 | `ParameterPropertyOutsideConstructor` | TS2369 | `parameter_property_outside_constructor` | `tsox-checker/bridge/parameter_properties` |
 | TSR9001 | `UnimplementedCallExpressionKind` | - | `unimplemented_call_expression_kind` | `tsox-checker/bridge/expressions` |
 | TSR9002 | `UnimplementedNewExpressionTarget` | - | `unimplemented_new_expression_target` | `tsox-checker/bridge/expressions` |

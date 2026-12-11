@@ -2,8 +2,9 @@
 
 # tsox
 
-**A TypeScript type checker written in Rust, built on [Oxc](https://oxc.rs/).**
-One engine as a command line tool, a language server, and WebAssembly.
+**A TypeScript compiler front end written in Rust, built on [Oxc](https://oxc.rs/).**
+One incremental engine checks types for the command line, the language server and the browser,
+and it answers questions about a codebase.
 
 [![CI](https://github.com/tsoxide/tsox/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/tsoxide/tsox/actions/workflows/ci.yml)
 [![Docs](https://github.com/tsoxide/tsox/actions/workflows/docs.yml/badge.svg)](https://tsoxide.github.io/tsox/)
@@ -17,9 +18,46 @@ One engine as a command line tool, a language server, and WebAssembly.
 [Contributing](https://tsoxide.github.io/tsox/contributing) ·
 [Report a problem](https://github.com/tsoxide/tsox/issues)
 
-`typescript` · `type-checker` · `rust` · `oxc` · `language-server` · `wasm` · `compiler`
+`typescript` · `type-checker` · `compiler` · `rust` · `oxc` · `incremental` · `language-server` · `wasm` · `typescript-tools`
 
 </div>
+
+## What it does
+
+One engine sits under every front end:
+
+| Front end | What you get | Crate |
+| --- | --- | --- |
+| Command line | `tsox --project tsconfig.json` checks a project and prints diagnostics. `--incremental` and `--watch` keep it in memory (build with `--features incremental`). | `tsox-cli` |
+| Language server | Diagnostics, hover, completion, signature help, go to definition, references, rename, outline, folding, workspace symbols. | `tsox-lsp` |
+| WebAssembly | The same checker in JavaScript, for the browser or Node. | `tsox-wasm` (`@tsox/wasm`) |
+| Emit (library) | Strips types from TypeScript and prints JavaScript with Oxc's code generator. | `tsox-emit` |
+
+Under them:
+
+- **The checker** (`tsox-checker`, `tsox-types`): a type arena with interning, structural assignability,
+  generic inference and substitution, control-flow narrowing, classes and intersections.
+- **The project layer** (`tsox-project`): module resolution from `tsconfig.json` (`paths`, `baseUrl`,
+  `extends`, `references`), the module graph, a scheduler, and partial results when a file cannot be
+  fully checked.
+- **The incremental query layer** (`tsox-db`, behind the `incremental` feature): re-checks only what an
+  edit can affect. The language server and the WebAssembly build use it.
+
+Each layer depends only on the ones before it in the list of crates under [How it is built](#how-it-is-built).
+
+## Experiments
+
+These are behind Cargo features and off by default. They do not change what the checker reports.
+
+- **Insight** (`--features insight`, `tsox insight ...`). Questions about a file's items and what an edit affects:
+  - `tsox insight outline <file>`: items with their kinds and hashes.
+  - `tsox insight deps <file> <item>`: what an item reads, and what reads it, transitively.
+  - `tsox insight effects <file>`: what each function does beyond returning a value: I/O, throws, async.
+  - `tsox insight diff <old> <new>`: what an edit changes, and what has to be checked again.
+  - `tsox insight impact <old> <new> <files...>`: which of the other files an edit affects.
+
+  The design is in [semantic intelligence](docs/architecture/semantic-intelligence.md). Promotion to the
+  default build waits on the criteria in that document.
 
 ## Status
 
@@ -68,12 +106,10 @@ In JavaScript, the WebAssembly build: `npm install @tsox/wasm`.
 tsox --project path/to/tsconfig.json
 ```
 
-It reads the config, checks the files it selects, follows imports with `paths`, `baseUrl`, `extends`
-and `references`, and prints diagnostics. `--incremental` and `--watch` keep the project in memory.
+It reads the config, checks the files it selects, follows imports, and prints diagnostics.
 `tsox --help` lists everything.
 
-**Editors.** `tsox-lsp` provides diagnostics, hover, completion, signature help, go to definition,
-references, rename, outline, folding and workspace symbols. A [VS Code extension](editors/vscode) and
+**Editors.** `tsox-lsp` serves the features listed above. A [VS Code extension](editors/vscode) and
 a [Zed extension](editors/zed) start it for you; any editor that can launch `tsox-lsp --stdio` works.
 
 **JavaScript and the browser**
@@ -93,16 +129,12 @@ More in the [guide](https://tsoxide.github.io/tsox/guide/install).
 Oxc supplies the parser, AST and scopes. tsox is the part that makes TypeScript mean something:
 
 ```text
-TypeScript source ─► Oxc (parse, scopes) ─► bridge ─► semantic core ─► diagnostics
-                                                      types · relations · generics · flow
+TypeScript source ─► Oxc (parse, scopes) ─► checker ─► project layer ─► incremental layer
+                                                                    └► diagnostics to CLI, LSP, WASM
 ```
 
-- a type arena with `TypeId` interning, structural assignability, generic inference and substitution,
-  control-flow narrowing, classes, intersections, stable keys for types that cross files;
-- a project layer: module resolution, a dependency graph, a scheduler, partial results when a file
-  cannot be fully checked, and an incremental query layer that re-checks only what an edit can affect;
-- rules as tables (passes, narrowers, call effects, repairs), so a new rule is a new row;
-- one semantic model per file for tools that come after the checker (emit, tooling).
+- Rules are tables (passes, narrowers, call effects, repairs), so a new rule is a new row.
+- One semantic model per file serves the tools that come after the checker (emit, insight).
 
 The crates, in dependency order: `tsox-base` · `tsox-types` · `tsox-model` · `tsox-checker` ·
 `tsox-project` · `tsox-db` · `tsox` (facade) · `tsox-ir` · `tsox-cli` · `tsox-emit` · `tsox-lsp` ·

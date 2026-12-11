@@ -808,6 +808,14 @@ pub mod messages {
         )
     }
 
+    pub fn function_implementation_missing() -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::FunctionImplementationMissing,
+            "Function implementation is missing or not immediately following the declaration."
+                .to_string(),
+        )
+    }
+
     pub fn identifier_of_type_unknown(name: &str) -> DiagnosticMessage {
         DiagnosticMessage::new(
             DiagnosticCode::IdentifierOfTypeUnknown,
