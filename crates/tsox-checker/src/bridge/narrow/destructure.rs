@@ -8,6 +8,7 @@ use super::*;
 pub fn register_destructured_group(
     object: &oxc_ast::ast::ObjectPattern,
     source: TypeId,
+    root: Option<oxc_semantic::SymbolId>,
     ctx: &mut CheckContext<'_, '_>,
 ) {
     let source = match ctx.arena.get(source) {
@@ -38,7 +39,11 @@ pub fn register_destructured_group(
             .insert(*symbol, (group, property.clone()));
     }
     ctx.destructured_groups
-        .push(crate::bridge::context::DestructuredGroup { source, members });
+        .push(crate::bridge::context::DestructuredGroup {
+            source,
+            members,
+            root,
+        });
 }
 
 // What a sibling binding holds once the binding named `property` is narrowed to `narrowed`: the

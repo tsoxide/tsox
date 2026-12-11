@@ -71,11 +71,11 @@ the message function that builds it, and the code areas that call that function 
 | TSR1236 | `VariableImplicitAnyCircular` | TS7022 | `variable_implicitly_any_circular` | `tsox-checker/bridge/lazy`, `tsox-checker/bridge/use_before_declaration` |
 | TSR1300 | `ModuleNotFoundClassicHint` | TS2792 | `module_not_found_classic_hint` | `tsox-checker/bridge/imports` |
 | TSR1301 | `ArrayDestructuringRequiresArray` | TS2488 | `array_destructuring_requires_array` | `tsox-checker/bridge/statements` |
-| TSR1401 | `ImplicitAnyParameter` | TS7006 | `parameter_implicitly_any` | `tsox-checker/bridge/implicit_any`, `tsox-checker/bridge/mod`, `tsox-checker/bridge/statements` |
+| TSR1401 | `ImplicitAnyParameter` | TS7006 | `parameter_implicitly_any` | `tsox-checker/bridge/expressions`, `tsox-checker/bridge/implicit_any`, `tsox-checker/bridge/mod`, `tsox-checker/bridge/statements` |
 | TSR1402 | `ImplicitAnyElement` | TS7053 | `element_implicitly_any` | `tsox-checker/bridge/expressions` |
 | TSR1403 | `ImplicitAnyThis` | TS2683 | `this_implicitly_any` | `tsox-checker/bridge/expressions`, `tsox-checker/bridge/statements` |
 | TSR1404 | `ImplicitAnyReturn` | TS7023 | `return_implicitly_any` | `tsox-checker/bridge/lazy`, `tsox-checker/bridge/statements`, `tsox-project/module_resolution/check` |
-| TSR1405 | `ImplicitAnySetter` | TS7032 | `setter_property_implicitly_any` | `tsox-checker/bridge/statements` |
+| TSR1405 | `ImplicitAnySetter` | TS7032 | `setter_property_implicitly_any` | `tsox-checker/bridge/expressions`, `tsox-checker/bridge/statements` |
 | TSR1406 | `ImplicitAnyMember` | TS7008 | `member_implicitly_any` | `tsox-checker/bridge/implicit_any` |
 | TSR1407 | `ImplicitAnyFunctionReturn` | TS7010 | `function_lacks_return_annotation` | `tsox-checker/bridge/implicit_any` |
 | TSR1408 | `ImplicitAnyConstructSignature` | TS7013 | `construct_signature_lacks_return_annotation` | `tsox-checker/bridge/implicit_any` |
@@ -142,6 +142,8 @@ the message function that builds it, and the code areas that call that function 
 | TSR1954 | `AlwaysFalsyExpression` | TS2873 | `always_falsy_expression` | `tsox-checker/bridge/expressions` |
 | TSR1955 | `DeleteOperandNotProperty` | TS2703 | `delete_operand_not_property` | `tsox-checker/bridge/expressions` |
 | TSR1956 | `DeleteOperandRequired` | TS2790 | `delete_operand_required` | `tsox-checker/bridge/expressions` |
+| TSR1990 | `NoMatchingIndexSignature` | TS2537 | `no_matching_index_signature` | `tsox-checker/bridge/statements` |
+| TSR1991 | `SetAccessorInitializer` | TS1052 | `set_accessor_initializer` | `tsox-checker/bridge/statements` |
 | TSR3000 | `UnaryBeforeExponent` | TS17006 | - | `tsox-checker/bridge/syntax_errors` |
 | TSR3001 | `ModifierOrder` | TS1029 | - | `tsox-checker/bridge/syntax_errors` |
 | TSR3002 | `ModifierRepeated` | TS1030 | - | `tsox-checker/bridge/syntax_errors` |
@@ -210,6 +212,9 @@ the message function that builds it, and the code areas that call that function 
 | TSR3105 | `InvalidEscapeSequence` | TS1488 | - | `tsox-checker/bridge/octal_escapes` |
 | TSR3106 | `OctalLiteral` | TS1121 | - | `tsox-checker/bridge/octal_escapes` |
 | TSR3110 | `StaticPropertyBuiltinConflict` | TS2699 | `static_property_builtin_conflict` | `tsox-checker/bridge/statements` |
+| TSR3111 | `DeleteIdentifierInStrictMode` | TS1102 | `delete_identifier_in_strict_mode` | `tsox-checker/bridge/expressions` |
+| TSR3112 | `SideEffectImportNotFound` | TS2882 | `side_effect_import_not_found` | `tsox-checker/bridge/imports` |
+| TSR3113 | `IdentifierOfTypeUnknown` | TS18046 | `identifier_of_type_unknown` | `tsox-checker/bridge/expressions` |
 | TSR3300 | `ParameterPropertyOutsideConstructor` | TS2369 | `parameter_property_outside_constructor` | `tsox-checker/bridge/parameter_properties` |
 | TSR9001 | `UnimplementedCallExpressionKind` | - | `unimplemented_call_expression_kind` | `tsox-checker/bridge/expressions` |
 | TSR9002 | `UnimplementedNewExpressionTarget` | - | `unimplemented_new_expression_target` | `tsox-checker/bridge/expressions` |

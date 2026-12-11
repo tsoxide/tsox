@@ -1,4 +1,4 @@
-use oxc_ast::ast::{ObjectPropertyKind, PropertyKey, PropertyKind};
+use oxc_ast::ast::{Expression, ObjectPropertyKind, PropertyKey, PropertyKind};
 use oxc_semantic::Scoping;
 use oxc_span::GetSpan;
 
@@ -116,6 +116,34 @@ pub(super) fn infer_object_expression_type(
             None
         };
         let type_id = infer_expression_type(&property.value, scoping, ctx);
+        // A setter with no contextual type (`{ set x(v) {} }` with nothing declaring `x`) gets
+        // TS7032 on its name and an implicit any on its parameter, as a class setter does. A
+        // declared property types the parameter instead, so nothing is reported then.
+        // A getter of the same name in this literal types the setter parameter too (tsc takes the
+        // getter's return type), and a JavaScript file types it from JSDoc, which is not read here.
+        let getter_declared = object.properties.iter().any(|other| {
+            matches!(other, ObjectPropertyKind::ObjectProperty(other)
+                if other.kind == PropertyKind::Get && other.key.static_name().as_deref() == Some(name.as_str()))
+        });
+        if property.kind == PropertyKind::Set
+            && declared.is_empty()
+            && !getter_declared
+            && !super::super::statements::is_javascript_file_name(ctx.file_name)
+            && let Expression::FunctionExpression(func) = &property.value
+        {
+            if func
+                .params
+                .items
+                .first()
+                .is_some_and(|p| p.type_annotation.is_none())
+            {
+                ctx.error_once(
+                    crate::diagnostic_messages::messages::setter_property_implicitly_any(&name),
+                    property.key.span(),
+                );
+            }
+            super::super::statements::report_implicit_any_params(&func.params, ctx);
+        }
         // `{ get x() { ... } }` has a property x of the type the getter returns, and a setter
         // one of the type it accepts. The function carrying either is not the property.
         // A getter wins over a setter of the same name, whichever comes first.

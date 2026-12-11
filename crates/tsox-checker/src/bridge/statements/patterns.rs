@@ -144,6 +144,12 @@ fn bind_object_pattern(
     register_destructured_group(object, type_id, scoping, ctx);
     for property in &object.properties {
         let PropertyKey::StaticIdentifier(key) = &property.key else {
+            // `let { [k]: v } = obj` with a `string` or `number` key reads an index of `obj`. Without a
+            // matching index signature tsc reports TS2537 at the key, and `v` is then an error type.
+            if report_missing_index_signature(property, type_id, scoping, ctx) {
+                bind_pattern(&property.value, ctx.arena.error(), scoping, ctx);
+                continue;
+            }
             ctx.warning(
                 crate::diagnostic_messages::messages::unimplemented_destructuring_key(),
                 property.span(),
@@ -167,6 +173,22 @@ fn bind_object_pattern(
     }
 
     if let Some(rest) = &object.rest {
+        // The rest of a plain object source is the source minus the properties already
+        // destructured, and minus the members a spread drops (class methods and accessors,
+        // private and protected members). A source this does not read as a plain object keeps
+        // the older behaviour: bound to Error, with a warning, so the binding does not cascade.
+        let taken: Vec<String> = object
+            .properties
+            .iter()
+            .filter_map(|property| match &property.key {
+                PropertyKey::StaticIdentifier(key) => Some(key.name.to_string()),
+                _ => None,
+            })
+            .collect();
+        if let Some(rest_type) = object_rest_type(type_id, &taken, ctx) {
+            bind_pattern(&rest.argument, rest_type, scoping, ctx);
+            return;
+        }
         // Unlike array rest below, object rest has no precise type here: the real
         // type would be the source object minus whatever properties were already
         // destructured, which this checker does not compute. Bound to Error
@@ -230,6 +252,7 @@ fn register_destructured_group(
         .push(crate::bridge::context::DestructuredGroup {
             source: type_id,
             members,
+            root: None,
         });
 }
 
@@ -360,7 +383,11 @@ fn register_tuple_group(
             .insert(*symbol, (group, property.clone()));
     }
     ctx.destructured_groups
-        .push(crate::bridge::context::DestructuredGroup { source, members });
+        .push(crate::bridge::context::DestructuredGroup {
+            source,
+            members,
+            root: None,
+        });
 }
 
 fn bind_array_pattern(
@@ -485,4 +512,77 @@ fn bind_array_pattern(
         let rest_type = ctx.arena.alloc(Type::Array(element_type));
         bind_pattern(&rest.argument, rest_type, scoping, ctx);
     }
+}
+
+// The type of `...rest` in `{ a, ...rest } = source`, for a source that is a plain object
+// (no index signature). Members a spread does not copy are left out: those named in the pattern,
+// the methods and accessors a class declares, and its private and protected members.
+fn object_rest_type(
+    source: TypeId,
+    taken: &[String],
+    ctx: &mut CheckContext<'_, '_>,
+) -> Option<TypeId> {
+    let Type::Object(object) = ctx.arena.get(source).clone() else {
+        return None;
+    };
+    if object.string_index.is_some() || object.number_index.is_some() {
+        return None;
+    }
+    let kept: Vec<crate::types::PropertyEntry> = object
+        .properties
+        .iter()
+        .filter(|property| {
+            !taken
+                .iter()
+                .any(|name| name.as_str() == property.name.as_ref())
+        })
+        .filter(|property| {
+            !(property.modifiers.class_member
+                && (property.is_method || property.modifiers.accessor))
+        })
+        .filter(|property| property.modifiers.access == crate::types::Access::Public)
+        .cloned()
+        .collect();
+    Some(
+        ctx.arena
+            .alloc(Type::Object(crate::types::ObjectType::new(kept))),
+    )
+}
+
+// TS2537 for a computed destructuring key that is a plain `string` or `number` (not a literal) read
+// from an object type with no index signature that covers it. A number key is covered by a string
+// index too. Reports and returns true only for that case, so other computed keys keep the warning.
+fn report_missing_index_signature(
+    property: &oxc_ast::ast::BindingProperty,
+    object_type: TypeId,
+    scoping: &Scoping,
+    ctx: &mut CheckContext<'_, '_>,
+) -> bool {
+    if !property.computed {
+        return false;
+    }
+    let Some(key_expression) = property.key.as_expression() else {
+        return false;
+    };
+    let Type::Object(object) = ctx.arena.get(object_type).clone() else {
+        return false;
+    };
+    let index_type = infer_expression_type(key_expression, scoping, ctx);
+    let (index_name, covered) = match ctx.arena.get(index_type) {
+        Type::String => ("string", object.string_index.is_some()),
+        Type::Number => (
+            "number",
+            object.number_index.is_some() || object.string_index.is_some(),
+        ),
+        _ => return false,
+    };
+    if covered {
+        return false;
+    }
+    let object_name = crate::type_display::display_type(&ctx.arena, object_type);
+    ctx.error(
+        crate::diagnostic_messages::messages::no_matching_index_signature(&object_name, index_name),
+        key_expression.span(),
+    );
+    true
 }

@@ -177,7 +177,7 @@ pub(in crate::bridge) fn report_implicit_any_params(
             }
             continue;
         };
-        ctx.error(
+        ctx.error_once(
             crate::diagnostic_messages::messages::parameter_implicitly_any(&id.name),
             id.span,
         );
@@ -191,9 +191,10 @@ pub(in crate::bridge) fn report_implicit_any_params(
         }
         match &rest.rest.argument {
             BindingPattern::BindingIdentifier(id) => {
+                // tsc reports the rest parameter as a whole, starting at its `...`.
                 ctx.error(
                     crate::diagnostic_messages::messages::rest_parameter_implicitly_any(&id.name),
-                    id.span,
+                    rest.span,
                 );
             }
             pattern => {
@@ -223,9 +224,7 @@ pub(in crate::bridge) fn implicit_any_bindings(
             for property in &object.properties {
                 implicit_any_bindings(&property.value, out);
             }
-            if let Some(rest) = &object.rest {
-                implicit_any_bindings(&rest.argument, out);
-            }
+            // An object rest (`{ a, ...rest }`) is not reported: tsc gives it no implicit any.
         }
         BindingPattern::ArrayPattern(array) => {
             for element in array.elements.iter().flatten() {
@@ -324,4 +323,10 @@ pub(super) fn find_unresolved_type_name(
             }),
         _ => None,
     }
+}
+
+// JavaScript files are not judged for implicit any here: their types can come from JSDoc, which
+// this checker does not read.
+pub(in crate::bridge) fn is_javascript_file_name(file_name: &str) -> bool {
+    crate::bridge::declare::is_javascript_file(file_name)
 }

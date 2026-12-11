@@ -2041,6 +2041,17 @@ impl<'a> TypeNamespace<'a> {
             .enumerate()
             .map(|(at, p)| (p.name.to_string(), at))
             .collect();
+        // A standard-library constructor interface (`SetConstructor`, `DateConstructor`, ...) is the
+        // value side of a `declare var`, and its construct signatures are what `new Set(...)` reads.
+        // Only `Set` and `Map`: the constructors no other library file augments and whose partial
+        // status the pinned library table does not record. `DateConstructor`, `WeakMapConstructor`
+        // and `WeakSetConstructor` are pinned there as partial, so they stay as they were.
+        let lib_constructor = !self.signatures_enabled
+            && parts.len() == 1
+            && matches!(
+                parts[0].id.name.as_str(),
+                "SetConstructor" | "MapConstructor"
+            );
         for part in parts {
             let part_spans: FxHashMap<String, Span> = {
                 let mut spans = FxHashMap::default();
@@ -2050,8 +2061,12 @@ impl<'a> TypeNamespace<'a> {
                 spans
             };
             let members: Vec<&TSSignature> = part.body.body.iter().collect();
+            let saved_signatures = self.signatures_enabled;
+            self.signatures_enabled |= lib_constructor;
             let own =
-                crate::type_annotation::resolve_object_members_with(&members, self, arena, true)?;
+                crate::type_annotation::resolve_object_members_with(&members, self, arena, true);
+            self.signatures_enabled = saved_signatures;
+            let own = own?;
             let (own_signatures, own) = split_signatures(arena, own);
             signatures.extend(own_signatures);
             let bases: Vec<&oxc_ast::ast::TSInterfaceHeritage> = part.extends.iter().collect();
@@ -2363,7 +2378,15 @@ impl<'a> TypeNamespace<'a> {
                         type_id,
                         false,
                         false,
-                        member_modifiers(class, self.file_id, method.accessibility, !has_setter),
+                        crate::types::PropModifiers {
+                            accessor: true,
+                            ..member_modifiers(
+                                class,
+                                self.file_id,
+                                method.accessibility,
+                                !has_setter,
+                            )
+                        },
                     );
                 }
                 ClassElement::MethodDefinition(method)
@@ -2392,7 +2415,10 @@ impl<'a> TypeNamespace<'a> {
                             type_id,
                             false,
                             false,
-                            member_modifiers(class, self.file_id, method.accessibility, false),
+                            crate::types::PropModifiers {
+                                accessor: true,
+                                ..member_modifiers(class, self.file_id, method.accessibility, false)
+                            },
                         );
                     }
                 }
@@ -2640,17 +2666,30 @@ fn member_modifiers(
         _ => Access::Public,
     };
     let declaring_class = (access != Access::Public).then(|| {
-        let name: std::sync::Arc<str> = class
+        // tsc names a generic class with its parameters: `class 'D<T>'`.
+        let base = class
             .id
             .as_ref()
-            .map_or("(Anonymous class)", |id| id.name.as_str())
-            .into();
+            .map_or("(Anonymous class)", |id| id.name.as_str());
+        let name: std::sync::Arc<str> = match &class.type_parameters {
+            Some(parameters) if !parameters.params.is_empty() => {
+                let names: Vec<&str> = parameters
+                    .params
+                    .iter()
+                    .map(|p| p.name.name.as_str())
+                    .collect();
+                format!("{base}<{}>", names.join(", ")).into()
+            }
+            _ => base.into(),
+        };
         (class_identity(file, class), name)
     });
     crate::types::PropModifiers {
         readonly,
         access,
         declaring_class,
+        class_member: true,
+        accessor: false,
     }
 }
 
