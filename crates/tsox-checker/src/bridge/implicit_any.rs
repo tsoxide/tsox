@@ -21,6 +21,7 @@ use crate::diagnostic_messages::messages;
 use super::context::CheckContext;
 
 pub fn report_implicit_any<'ast>(program: &Program<'ast>, ctx: &mut CheckContext<'ast, '_>) {
+    report_missing_implementations(program, ctx);
     // Every report of this pass is "implicitly has an 'any' type": nothing without the option.
     if !ctx.option(crate::check_options::OptionField::NoImplicitAny) {
         return;
@@ -37,6 +38,55 @@ pub fn report_implicit_any<'ast>(program: &Program<'ast>, ctx: &mut CheckContext
         yield_parent: YieldParent::Unknown,
     };
     walker.visit_program(program);
+}
+
+// TS2391: a run of body-less function declarations (overload signatures) that nothing
+// implements: the statement after the run is not a function. Reported on the run's last signature.
+// An ambient `declare` function is not checked.
+fn report_missing_implementations(program: &Program<'_>, ctx: &mut CheckContext<'_, '_>) {
+    use oxc_ast::ast::Statement;
+    let body = &program.body;
+    let mut index = 0;
+    while index < body.len() {
+        let Statement::FunctionDeclaration(func) = &body[index] else {
+            index += 1;
+            continue;
+        };
+        let (Some(id), false) = (&func.id, func.declare) else {
+            index += 1;
+            continue;
+        };
+        if func.body.is_some() {
+            index += 1;
+            continue;
+        }
+        // The run of body-less declarations of this name, starting here.
+        let mut last = index;
+        while let Some(Statement::FunctionDeclaration(next)) = body.get(last + 1)
+            && next.body.is_none()
+            && !next.declare
+            && next.id.as_ref().is_some_and(|n| n.name == id.name)
+        {
+            last += 1;
+        }
+        // A following function declaration of any name is either the implementation (tsc's
+        // TS2389 when the name differs) or the start of another run, so only a run followed by
+        // something else, or by nothing, is a missing implementation.
+        let followed_by_function =
+            matches!(body.get(last + 1), Some(Statement::FunctionDeclaration(_)));
+        if !followed_by_function {
+            let Statement::FunctionDeclaration(tail) = &body[last] else {
+                unreachable!("the run is made of function declarations")
+            };
+            if let Some(tail_id) = &tail.id {
+                ctx.error(
+                    crate::diagnostic_messages::messages::function_implementation_missing(),
+                    tail_id.span,
+                );
+            }
+        }
+        index = last + 1;
+    }
 }
 
 struct Walker<'c, 'ast, 'src> {
