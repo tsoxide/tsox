@@ -113,7 +113,9 @@ incremental = ["dep:tsox-db", "module-resolution", "tsox-project/incremental"]
 scratchpad = ["tsox-base/scratchpad"]
 
 # Item identity, what an edit affects, and the `tsox insight` command (docs/architecture/semantic-intelligence.md).
+inspect = ["tsox-checker/inspect"]
 insight = ["tsox-checker/insight"]
+features = ["inspect", "insight"]
 
 # (The `mimalloc` allocator feature belongs to the binary now: `-p tsox-cli --features mimalloc`.)
 

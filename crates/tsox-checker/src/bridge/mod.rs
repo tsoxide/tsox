@@ -17,7 +17,7 @@ pub mod flow;
 pub mod flow_shadow;
 mod implicit_any;
 mod imports;
-#[cfg(feature = "insight")]
+#[cfg(feature = "inspect")]
 pub mod item_tree;
 pub(crate) mod lazy;
 mod lib_declarations;

@@ -1,12 +1,12 @@
 //! The cross-file plan against the project checker: after a signature edit in one file, every
 //! diagnostic that appears or disappears in another file lies in an item `impacted` names.
-#![cfg(all(feature = "module-resolution", feature = "insight"))]
+#![cfg(all(feature = "module-resolution", feature = "inspect"))]
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use tsox::insight;
+use tsox::inspect as insight;
 use tsox::{FileOutcome, LineIndex, ModuleGraph, ModuleResolver, ProjectConfig, check_project};
 
 const A_OLD: &str = "export function f(x: number): number { return x; }\nexport function g(x: number): number { return x; }\n";

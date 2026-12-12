@@ -32,6 +32,10 @@ xxhash-rust = { workspace = true, optional = true }
 
 [features]
 # Item identity and what an edit affects (`bridge/item_tree`, the `tsox insight` command). Off by default.
-insight = ["dep:oxc_codegen"]
+inspect = ["dep:oxc_codegen"]
+# Side effects, through the insight feature (bridge/effects).
+insight = ["inspect"]
+# Umbrella: both analyses on.
+features = ["inspect", "insight"]
 # A byte form for what a unit hands back (`unit_snapshot`), for caching checked library files.
 snapshot = ["dep:serde", "dep:bincode", "dep:xxhash-rust", "tsox-base/snapshot", "tsox-types/snapshot"]

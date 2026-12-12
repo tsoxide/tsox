@@ -1,6 +1,6 @@
 mod cache_build;
 mod cache_dir;
-#[cfg(feature = "insight")]
+#[cfg(feature = "inspect")]
 mod insight;
 mod report;
 
@@ -139,12 +139,12 @@ fn main_inner() -> ExitCode {
         return cache_build::run(&args[1..]);
     }
 
-    if args.first().is_some_and(|arg| arg == "insight") {
-        #[cfg(feature = "insight")]
+    if args.first().is_some_and(|arg| arg == "inspect") {
+        #[cfg(feature = "inspect")]
         return insight::run(&args[1..]);
-        #[cfg(not(feature = "insight"))]
+        #[cfg(not(feature = "inspect"))]
         {
-            eprintln!("error: this build has no `insight` command (build with --features insight)");
+            eprintln!("error: this build has no `inspect` command (build with --features inspect)");
             return ExitCode::from(2);
         }
     }

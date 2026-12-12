@@ -46,8 +46,10 @@ snapshot = ["module-resolution", "tsox/snapshot"]
 # and `--incremental` says so and stops.
 incremental = ["module-resolution", "tsox/incremental"]
 
-# `tsox insight`: outline, deps and diff over the semantic-intelligence layer. Off by default.
+# `tsox inspect`: outline, deps and diff over the semantic-intelligence layer. Off by default.
+inspect = ["tsox/inspect"]
 insight = ["tsox/insight"]
+features = ["inspect", "insight"]
 
 # mimalloc as the global allocator of this binary. Off by default so the binary CI builds and
 # compares against tsc does not change; release builds opt in with

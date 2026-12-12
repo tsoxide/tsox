@@ -44,8 +44,8 @@ pub use tsox_checker::bridge::flow_shadow::take_summary as take_flow_shadow_summ
 /// What the last file checked on this thread cost the flow walk, for tests of its complexity.
 pub use tsox_checker::bridge::flow_shadow::walk_steps_for_current_thread;
 /// The semantic-intelligence layer: what an item is, what it reads, and what an edit affects.
-#[cfg(feature = "insight")]
-pub use tsox_checker::bridge::item_tree as insight;
+#[cfg(feature = "inspect")]
+pub use tsox_checker::bridge::item_tree as inspect;
 pub use unit::{
     AmbientExports, CancelToken, ReturnRead, UnitContext, UnitError, UnitOutput, Worker,
 };

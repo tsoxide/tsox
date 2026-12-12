@@ -1,17 +1,18 @@
-// `tsox insight`: questions about what a file's items are and what an edit affects. It reads the
-// item tree (`tsox::insight`) and decides nothing about what the checker reports.
+// `tsox inspect`: questions about what a file's items are and what an edit affects. It reads the
+// item tree (`tsox::inspect`) and decides nothing about what the checker reports.
 //
-//   tsox insight outline <file>             items with kind and hashes
-//   tsox insight deps <file> <item>         what <item> reads, and what reads it (transitively)
-//   tsox insight effects <file>             what each function does beyond returning: I/O, throws, async
-//   tsox insight diff <old-file> <new-file> what an edit changes, and what must be checked again
+//   tsox inspect outline <file>             items with kind and hashes
+//   tsox inspect deps <file> <item>         what <item> reads, and what reads it (transitively)
+//   tsox inspect effects <file>             what each function does beyond returning: I/O, throws, async
+//   tsox inspect diff <old-file> <new-file> what an edit changes, and what must be checked again
 
 use std::fs;
 use std::process::ExitCode;
 
-use tsox::insight::{self, Item, ItemKind};
+use tsox::inspect as insight;
+use tsox::inspect::{Item, ItemKind};
 
-const USAGE: &str = "usage:\n  tsox insight outline <file> [--hashes]\n  tsox insight deps <file> <item>\n  tsox insight effects <file>\n  tsox insight diff <old-file> <new-file>\n  tsox insight impact <old-file> <new-file> <other-file>...\n";
+const USAGE: &str = "usage:\n  tsox inspect outline <file> [--hashes]\n  tsox inspect deps <file> <item>\n  tsox inspect effects <file>\n  tsox inspect diff <old-file> <new-file>\n  tsox inspect impact <old-file> <new-file> <other-file>...\n";
 
 pub fn run(args: &[String]) -> ExitCode {
     let result = match args
