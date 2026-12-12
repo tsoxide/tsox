@@ -132,6 +132,9 @@ pub fn check_file(
         probe,
     } = env;
     arena.clear();
+    // The flow settings come from this file's options, so a thread that checks many files never
+    // runs one file with another's settings.
+    flow_shadow::configure_for_current_thread(options.flow);
     // A cut recorded by an earlier unit on this thread is not this unit's.
     crate::stack_guard::take_cut();
     if cancel.is_some_and(CancelToken::is_cancelled) {

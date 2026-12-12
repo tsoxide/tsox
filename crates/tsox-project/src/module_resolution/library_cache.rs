@@ -70,6 +70,7 @@ pub(super) fn key(
     file_name: &str,
     source: &str,
     module: Option<u128>,
+    flow: tsox_base::check_options::FlowOptions,
 ) -> u128 {
     let mut hasher = Xxh3::new();
     hasher.update(&cache.fingerprint().to_le_bytes());
@@ -81,7 +82,7 @@ pub(super) fn key(
     hasher.update(TYPESCRIPT_LIB_VERSION.as_bytes());
     hasher.update(&module.unwrap_or(0).to_le_bytes());
     // Settings that are not options but change the answer (the flow engine's mode).
-    hasher.update(&tsox_checker::bridge::flow_shadow::settings_fingerprint().to_le_bytes());
+    hasher.update(&tsox_checker::bridge::flow_shadow::settings_fingerprint(flow).to_le_bytes());
     hasher.update(&(file_name.len() as u64).to_le_bytes());
     hasher.update(file_name.as_bytes());
     hasher.update(&(source.len() as u64).to_le_bytes());

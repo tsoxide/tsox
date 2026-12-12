@@ -40,6 +40,8 @@ struct Options {
     // Check a cycle from the start on every edit to it, instead of only the files that changed.
     #[cfg_attr(not(feature = "incremental"), allow(dead_code))]
     no_cycle_recheck: bool,
+    // The backward flow settings, read from the environment once in `main_inner`.
+    flow: tsox::FlowOptions,
 }
 
 // Set once from `--tsc-codes`: print each diagnostic under the tsc code it maps to.
@@ -128,10 +130,17 @@ fn main_inner() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let Some(options) = parse_options(&args) else {
+    let Some(mut options) = parse_options(&args) else {
         eprintln!("error: expected --project <path-to-tsconfig.json>");
         print_help();
         return ExitCode::from(2);
+    };
+    options.flow = match flow_from_env() {
+        Ok(flow) => flow,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::from(2);
+        }
     };
 
     TSC_CODES.store(
@@ -366,7 +375,7 @@ fn run(
     config: Option<&tsox::ProjectConfig>,
 ) -> Result<Tally, String> {
     if options.flat {
-        return Ok(tsox::with_deep_stack(|| check_flat(files)));
+        return Ok(tsox::with_deep_stack(|| check_flat(files, options.flow)));
     }
     if options.incremental {
         return check_incremental(options, config);
@@ -389,6 +398,7 @@ fn check_incremental(
 ) -> Result<Tally, String> {
     let config = config.ok_or("--incremental needs a tsconfig.json")?;
     let mut project = tsox::IncrementalProject::open(config.config_file())?;
+    project.set_flow(options.flow)?;
     project.set_cycle_recheck(!options.no_cycle_recheck);
     let report = project.check()?;
     let bundle = project.graph();
@@ -447,13 +457,13 @@ fn check_incremental(
 }
 
 #[cfg(not(feature = "module-resolution"))]
-fn run(files: &[PathBuf], _options: &Options) -> Result<Tally, String> {
-    Ok(tsox::with_deep_stack(|| check_flat(files)))
+fn run(files: &[PathBuf], options: &Options) -> Result<Tally, String> {
+    Ok(tsox::with_deep_stack(|| check_flat(files, options.flow)))
 }
 
 // One file at a time with no knowledge of the others, which is what every build did
 // before the module graph and is all a build without `module-resolution` can do.
-fn check_flat(files: &[PathBuf]) -> Tally {
+fn check_flat(files: &[PathBuf], flow: tsox::FlowOptions) -> Tally {
     let checker = TypeChecker::new();
     let mut tally = Tally {
         files: files.len(),
@@ -473,7 +483,11 @@ fn check_flat(files: &[PathBuf]) -> Tally {
         };
 
         let file_name = file_path.to_string_lossy().into_owned();
-        match checker.check_source(&source, &file_name) {
+        let options = tsox::CheckOptions {
+            flow,
+            ..tsox::CheckOptions::default()
+        };
+        match checker.check_source_with_options(&source, &file_name, options) {
             Ok(result) => tally.print(&result.diagnostics, &source),
             Err(parse_err) => tally.fail(&format!("{file_name}: {parse_err}")),
         }
@@ -548,6 +562,7 @@ fn check_with_modules(
             graph = graph.with_type_entries_loaded();
         }
     }
+    graph = graph.with_flow(options.flow);
     let report = check_project(&graph);
     Ok(report_project(&graph, &report, options))
 }
@@ -687,6 +702,46 @@ fn parse_options(args: &[String]) -> Option<Options> {
             .any(|arg| arg == "--incremental" || arg == "--watch"),
         watch: args.iter().any(|arg| arg == "--watch"),
         no_cycle_recheck: args.iter().any(|arg| arg == "--no-cycle-recheck"),
+        flow: tsox::FlowOptions::DEFAULT,
+    })
+}
+
+// The flow settings the environment asks for. The library takes them as options and never reads
+// the environment itself; this is the one place the variables are read.
+//   TSOX_FLOW=overlay           the forward overlay alone
+//   TSOX_FLOW_SHADOW=1|all      compare the walk with the overlay (`all`: at every read)
+//   TSOX_FLOW_FEATURES=...      which of `switch`, `loop` the walk answers for (default `all`)
+//   TSOX_FLOW_FALLBACKS, TSOX_FLOW_TRACE   set (to anything) to turn these on
+fn flow_from_env() -> Result<tsox::FlowOptions, String> {
+    let mode = match env::var("TSOX_FLOW_SHADOW").as_deref() {
+        Ok("all") => tsox::FlowMode::All,
+        Ok("0") | Ok("") | Err(_) => match env::var("TSOX_FLOW").as_deref() {
+            Ok("overlay") => tsox::FlowMode::Overlay,
+            _ => tsox::FlowMode::Active,
+        },
+        Ok(_) => tsox::FlowMode::Disagreements,
+    };
+    let features = env::var("TSOX_FLOW_FEATURES").unwrap_or_else(|_| "all".to_string());
+    let (mut switch, mut loops) = (false, false);
+    for name in features.split(',') {
+        match name.trim() {
+            "all" => (switch, loops) = (true, true),
+            "switch" => switch = true,
+            "loop" => loops = true,
+            "none" => {}
+            other => {
+                return Err(format!(
+                    "TSOX_FLOW_FEATURES: unknown feature `{other}` (expected all, switch, loop or none)"
+                ));
+            }
+        }
+    }
+    Ok(tsox::FlowOptions {
+        mode,
+        switch,
+        loops,
+        fallbacks: env::var_os("TSOX_FLOW_FALLBACKS").is_some(),
+        trace: env::var_os("TSOX_FLOW_TRACE").is_some(),
     })
 }
 

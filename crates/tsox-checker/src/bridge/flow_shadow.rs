@@ -51,8 +51,10 @@ use crate::flow::{
     Assignment, Assume, EdgeKind, FileFlow, FlowId, FlowKind, FlowNode, build_with_roots,
 };
 use crate::types::Type;
+use crate::check_options::{FlowMode, FlowOptions};
 
 thread_local! {
+    static FLOW: Cell<FlowOptions> = const { Cell::new(FlowOptions::DEFAULT) };
     static ENABLED: Cell<Option<bool>> = const { Cell::new(None) };
     static EVERY_READ: Cell<bool> = const { Cell::new(false) };
     static OVERLAY_ONLY: Cell<bool> = const { Cell::new(false) };
@@ -83,9 +85,13 @@ pub fn use_overlay_only_for_current_thread(on: bool) {
     OVERLAY_ONLY.with(|cell| cell.set(on));
 }
 
-// Which role the walk plays. A thread-local setting wins over the environment: shadow comparison
-// first, then overlay-only, then the default, which is for the walk to answer.
+// Which role the walk plays. A thread-local override wins over the options: shadow comparison
+// first, then overlay-only. Without an override the options of the file being checked decide.
 fn mode() -> Mode {
+    mode_with_overrides(FLOW.with(|cell| cell.get()))
+}
+
+fn mode_with_overrides(flow: FlowOptions) -> Mode {
     if let Some(on) = ENABLED.with(|cell| cell.get()) {
         return match (on, EVERY_READ.with(|cell| cell.get())) {
             (false, _) => Mode::Off,
@@ -96,14 +102,11 @@ fn mode() -> Mode {
     if OVERLAY_ONLY.with(|cell| cell.get()) {
         return Mode::Off;
     }
-    match std::env::var("TSOX_FLOW_SHADOW").as_deref() {
-        Ok("all") => return Mode::All,
-        Ok("0") | Ok("") | Err(_) => {}
-        Ok(_) => return Mode::Disagreements,
-    }
-    match std::env::var("TSOX_FLOW").as_deref() {
-        Ok("overlay") => Mode::Off,
-        _ => Mode::Active,
+    match flow.mode {
+        FlowMode::Overlay => Mode::Off,
+        FlowMode::Active => Mode::Active,
+        FlowMode::Disagreements => Mode::Disagreements,
+        FlowMode::All => Mode::All,
     }
 }
 
@@ -122,19 +125,20 @@ enum Mode {
 const SWITCH: u8 = 1;
 const LOOP: u8 = 2;
 
-// Which of them the walk answers for: `TSOX_FLOW_FEATURES`, a comma-separated list of `switch` and
-// `loop`, with `all` (the default) and `none`.
+// Which of them the walk answers for, from the options of the file being checked.
 fn enabled_features() -> u8 {
-    let value = std::env::var("TSOX_FLOW_FEATURES").unwrap_or_else(|_| "all".to_string());
-    value.split(',').fold(0, |features, name| {
-        features
-            | match name.trim() {
-                "all" => SWITCH | LOOP,
-                "switch" => SWITCH,
-                "loop" => LOOP,
-                _ => 0,
-            }
-    })
+    features_of(FLOW.with(|cell| cell.get()))
+}
+
+fn features_of(flow: FlowOptions) -> u8 {
+    (if flow.switch { SWITCH } else { 0 }) | (if flow.loops { LOOP } else { 0 })
+}
+
+// Sets the flow settings for the checks that follow on this thread. The checker calls this at the
+// start of each file with that file's options, so a worker thread that checks many files always
+// uses the options of the file in front of it.
+pub fn configure_for_current_thread(flow: FlowOptions) {
+    FLOW.with(|cell| cell.set(flow));
 }
 
 // What the comparison found, summed over every file this process checked. The library prints
@@ -208,14 +212,14 @@ mod settings_tests {
 /// A number that changes when any setting that changes what a check reports changes: the
 /// comparison mode, the overlay-only switch and the enabled features. A cache keyed on the
 /// options alone would otherwise hand a result made under one setting to a run under another.
-pub fn settings_fingerprint() -> u64 {
-    let mode = match mode() {
+pub fn settings_fingerprint(flow: FlowOptions) -> u64 {
+    let mode = match mode_with_overrides(flow) {
         Mode::Off => 0u64,
         Mode::Active => 1,
         Mode::Disagreements => 2,
         Mode::All => 3,
     };
-    mode | (u64::from(enabled_features()) << 8) | (u64::from(OVERLAY_ONLY.with(|c| c.get())) << 16)
+    mode | (u64::from(features_of(flow)) << 8) | (u64::from(OVERLAY_ONLY.with(|c| c.get())) << 16)
 }
 
 /// What the walk found for one question.
@@ -699,11 +703,10 @@ impl<'ast> FlowShadow<'ast> {
             self.resolve_read(ctx, scoping, read);
         }
         STEPS.with(|cell| cell.set((self.calls, self.computed)));
-        // `TSOX_FLOW_FALLBACKS=1` adds the active mode's fallbacks to the totals, which is how
-        // the remaining reads the overlay answers are counted by reason.
-        if self.mode == Mode::All
-            || (self.mode == Mode::Active && std::env::var_os("TSOX_FLOW_FALLBACKS").is_some())
-        {
+        // With the fallbacks option, the active mode's fallbacks join the totals, which is how the
+        // remaining reads the overlay answers are counted by reason.
+        let fallbacks = FLOW.with(|cell| cell.get().fallbacks);
+        if self.mode == Mode::All || (self.mode == Mode::Active && fallbacks) {
             add_to_summary(&self.stats);
         }
         self.observations.sort_by_key(|o| o.span.start);
@@ -921,7 +924,7 @@ impl<'ast> FlowShadow<'ast> {
                             return Found::Ty(declared);
                         }
                         self.stats.fallback.why_unrecorded_write += 1;
-                        if std::env::var_os("TSOX_FLOW_TRACE").is_some()
+                        if FLOW.with(|cell| cell.get().trace)
                             && let Some(span) = self.spans.get(&at)
                         {
                             let text = ctx

@@ -6,6 +6,8 @@
 /// and then apply the options from `tsconfig.json`; it must not use this compatibility default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CheckOptions {
+    /// The backward flow resolver's settings (see [`FlowOptions`]).
+    pub flow: FlowOptions,
     /// TypeScript's umbrella strictness switch.
     pub strict: bool,
     /// `noImplicitAny`, enabled by `strict` unless explicitly overridden.
@@ -68,6 +70,7 @@ impl CheckOptions {
     /// comparison-harness profile for direct/single-file callers.
     pub const fn typescript_defaults() -> Self {
         Self {
+            flow: FlowOptions::DEFAULT,
             strict: false,
             no_implicit_any: false,
             no_implicit_this: false,
@@ -97,6 +100,7 @@ impl CheckOptions {
     /// deliberately compare against `tsc` with the project's additional strict flags.
     pub const fn comparison_harness_defaults() -> Self {
         Self {
+            flow: FlowOptions::DEFAULT,
             // The null and initialization checks this profile has always run. They were not
             // options until they were read, so the profile did not say so; it does now.
             no_implicit_any: true,
@@ -333,5 +337,51 @@ mod read_tests {
         assert!(reads.agree(&a, &b));
         reads.insert(OptionField::NoImplicitOverride);
         assert!(!reads.agree(&a, &b));
+    }
+}
+
+/// How the backward flow resolver takes part in a check. Set by the caller (the CLI reads
+/// `TSOX_FLOW` and `TSOX_FLOW_SHADOW` once and passes the result down); the checker never reads
+/// the environment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlowMode {
+    /// The forward overlay alone (`TSOX_FLOW=overlay`).
+    Overlay,
+    /// The resolver answers where it can and the overlay answers where it cannot.
+    Active,
+    /// The resolver is compared with the overlay, reporting only the reads they disagree on.
+    Disagreements,
+    /// The resolver is compared with the overlay at every read it can answer.
+    All,
+}
+
+/// The flow settings of a check. Both feature switches default on, which is the behaviour the
+/// checker has always had.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FlowOptions {
+    pub mode: FlowMode,
+    /// The resolver answers for `switch` statements.
+    pub switch: bool,
+    /// The resolver answers for loops.
+    pub loops: bool,
+    /// Adds the active mode's fallbacks (the reads the overlay answers, by reason) to the totals.
+    pub fallbacks: bool,
+    /// Prints each unrecorded write the comparison could not explain, to stderr.
+    pub trace: bool,
+}
+
+impl FlowOptions {
+    pub const DEFAULT: Self = Self {
+        mode: FlowMode::Active,
+        switch: true,
+        loops: true,
+        fallbacks: false,
+        trace: false,
+    };
+}
+
+impl Default for FlowOptions {
+    fn default() -> Self {
+        Self::DEFAULT
     }
 }

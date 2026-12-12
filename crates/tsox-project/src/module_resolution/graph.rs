@@ -87,6 +87,9 @@ pub struct ModuleGraph {
     // The configuration the graph was built under, once a caller attaches it with
     // `with_config`: an input of the graph like the root.
     config: Option<ConfigInput>,
+    // The backward flow resolver's settings for every file of the graph. The caller sets them
+    // (the CLI from its environment); the default is what the checker does without a setting.
+    flow: tsox_base::check_options::FlowOptions,
 }
 
 // The config files read for a project, as they were when attached, and whether the
@@ -386,7 +389,14 @@ impl ModuleGraph {
             tsconfig_applied: false,
             type_entries_loaded: false,
             config: None,
+            flow: tsox_base::check_options::FlowOptions::DEFAULT,
         }
+    }
+
+    /// Sets the flow settings the files of this graph are checked under.
+    pub fn with_flow(mut self, flow: tsox_base::check_options::FlowOptions) -> Self {
+        self.flow = flow;
+        self
     }
 
     /// Sets the project root that module keys are made relative to. It is an input of
@@ -457,7 +467,10 @@ impl ModuleGraph {
 
     /// The compiler options consumed by the current checker passes.
     pub fn check_options(&self) -> crate::CheckOptions {
-        self.compiler_options().check
+        crate::CheckOptions {
+            flow: self.flow,
+            ..self.compiler_options().check
+        }
     }
 
     /// Whether any config file recorded by `with_config` has changed or gone since. False

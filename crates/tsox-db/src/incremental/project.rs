@@ -37,6 +37,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use salsa::Setter;
+
+use tsox_base::check_options::FlowOptions;
 use tsox_base::host::Host;
 use tsox_project::host::FsHost;
 
@@ -1290,6 +1292,8 @@ pub struct IncrementalProject {
     config: Option<ProjectConfig>,
     entries: Vec<PathBuf>,
     project: ProjectInput,
+    // The flow settings every graph this project builds carries.
+    flow: tsox_base::check_options::FlowOptions,
     epoch: u64,
     generation: u64,
     states: BTreeMap<PathBuf, FileState>,
@@ -1499,7 +1503,13 @@ impl IncrementalProject {
         let mut db = Database::new();
         let no_buffers = BTreeMap::new();
         let walk = WalkWatch::new(&*host, config.as_ref());
-        let (graph, entries) = Self::graph_for(&host, config.as_ref(), &entries, &no_buffers)?;
+        let (graph, entries) = Self::graph_for(
+            &host,
+            config.as_ref(),
+            &entries,
+            &no_buffers,
+            FlowOptions::DEFAULT,
+        )?;
         let (bundle, states, headers, unreadable, missing) =
             Self::bundle_for(&host, &mut db, graph, &no_buffers)?;
         let cache_capacity = unit_cache_capacity_for(bundle.sccs.len());
@@ -1513,6 +1523,7 @@ impl IncrementalProject {
             config,
             entries,
             project,
+            flow: FlowOptions::DEFAULT,
             epoch: 0,
             generation: 0,
             states,
@@ -1540,6 +1551,7 @@ impl IncrementalProject {
         config: Option<&ProjectConfig>,
         fixed: &[PathBuf],
         buffers: &BTreeMap<PathBuf, Arc<str>>,
+        flow: FlowOptions,
     ) -> Result<(ModuleGraph, Vec<PathBuf>), String> {
         let (resolver, root) = match config {
             Some(config) => (
@@ -1564,7 +1576,8 @@ impl IncrementalProject {
         let overlay = |path: &Path| buffers.get(path).cloned();
         let mut graph = ModuleGraph::build_with_overlay(&entries, &resolver, &overlay)
             .map_err(|e| e.to_string())?
-            .with_host(Arc::clone(host));
+            .with_host(Arc::clone(host))
+            .with_flow(flow);
         if let (Some(config), Some(root)) = (config, root) {
             graph = graph
                 .with_root(root)
@@ -1776,6 +1789,15 @@ impl IncrementalProject {
         })
     }
 
+    /// Sets the flow settings and rebuilds, so no result from the old settings is reused.
+    pub fn set_flow(&mut self, flow: FlowOptions) -> Result<(), String> {
+        if self.flow == flow {
+            return Ok(());
+        }
+        self.flow = flow;
+        self.rebuild()
+    }
+
     /// Builds the graph again from disk and moves the epoch. For a watcher that saw a file
     /// appear or disappear, or a config change `refresh` cannot see.
     pub fn rebuild(&mut self) -> Result<(), String> {
@@ -1789,6 +1811,7 @@ impl IncrementalProject {
             self.config.as_ref(),
             &self.entries,
             &self.buffers,
+            self.flow,
         )?;
         self.entries = entries;
         self.walk = Mutex::new(WalkWatch::new(&*self.host, self.config.as_ref()));
