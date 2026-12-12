@@ -92,7 +92,7 @@ fn outline(source: &str, items: &[Item], hashes: bool) -> String {
             format!("lines {first}-{last}")
         };
         let scope = if item.exported { "exported" } else { "local" };
-        let heading = if item.label() == "<statement>" {
+        let heading = if item.label().starts_with("<statement>") {
             "top-level statement".to_string()
         } else {
             format!("{} {}", kind(item.kind), item.label())
@@ -122,7 +122,7 @@ fn outline(source: &str, items: &[Item], hashes: bool) -> String {
 /// The name shown for an item. Unnamed top-level statements are stored as `<statement>`; in
 /// a message they read as "a top-level statement".
 fn shown(name: &str) -> String {
-    if name == "<statement>" {
+    if name.starts_with("<statement>") {
         "a top-level statement".to_string()
     } else {
         name.to_string()
