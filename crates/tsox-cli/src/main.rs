@@ -398,15 +398,24 @@ fn check_incremental(
     }
     print_summary(&tally);
     eprintln!("watching for changes (Ctrl-C to stop)");
+    // Polls fast while edits are arriving and backs off while the project is idle: 50 ms after a
+    // change, doubling on each empty poll up to 500 ms.
+    const POLL_MIN: std::time::Duration = std::time::Duration::from_millis(50);
+    const POLL_MAX: std::time::Duration = std::time::Duration::from_millis(500);
+    let mut interval = POLL_MIN;
     loop {
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        if project.entries_changed() {
+        std::thread::sleep(interval);
+        let entries_changed = project.entries_changed();
+        if !entries_changed && !project.files_changed() {
+            interval = (interval * 2).min(POLL_MAX);
+            continue;
+        }
+        interval = POLL_MIN;
+        if entries_changed {
             if let Err(message) = project.rebuild() {
                 eprintln!("error: {message}");
                 continue;
             }
-        } else if !project.files_changed() {
-            continue;
         }
         let report = match project.check() {
             Ok(report) => report,

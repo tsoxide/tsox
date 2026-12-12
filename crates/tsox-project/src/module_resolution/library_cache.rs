@@ -177,20 +177,51 @@ impl DiskLibraryUnitCache {
     }
 }
 
+/// A digest of an entry's bytes, written in front of them. A reader compares it before trusting
+/// the entry, so a damaged file that still deserializes is treated as a miss.
+fn body_digest(bytes: &[u8]) -> [u8; 8] {
+    // FNV-1a, 64 bits: stable across builds and toolchains, unlike the std hasher.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash.to_le_bytes()
+}
+
+/// The entry with its digest, or None when the digest does not match.
+fn verified(bytes: Vec<u8>) -> Option<Vec<u8>> {
+    let (digest, body) = bytes.split_first_chunk::<8>()?;
+    (*digest == body_digest(body)).then(|| body.to_vec())
+}
+
+// Every store gets a name of its own, so two threads storing the same key never share a
+// temporary file, even within one process.
+static TEMPORARY_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 impl LibraryUnitCache for DiskLibraryUnitCache {
     fn load(&self, key: u128) -> Option<Vec<u8>> {
-        fs::read(self.path(key)).ok().or_else(|| {
-            let prebuilt = self.prebuilt.as_ref()?;
-            fs::read(prebuilt.join(format!("{key:032x}.unit"))).ok()
-        })
+        fs::read(self.path(key))
+            .ok()
+            .and_then(verified)
+            .or_else(|| {
+                let prebuilt = self.prebuilt.as_ref()?;
+                fs::read(prebuilt.join(format!("{key:032x}.unit")))
+                    .ok()
+                    .and_then(verified)
+            })
     }
 
     fn store(&self, key: u128, bytes: &[u8]) {
         // Written beside the final name and renamed into place, so a reader on another
         // thread or in another process sees all of an entry or none of it.
         let path = self.path(key);
-        let temporary = path.with_extension(format!("tmp{}", std::process::id()));
-        let written = fs::File::create(&temporary).and_then(|mut file| file.write_all(bytes));
+        let serial = TEMPORARY_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temporary = path.with_extension(format!("tmp{}-{serial}", std::process::id()));
+        let written = fs::File::create(&temporary).and_then(|mut file| {
+            file.write_all(&body_digest(bytes))?;
+            file.write_all(bytes)
+        });
         if written.is_ok() && fs::rename(&temporary, &path).is_ok() {
             return;
         }

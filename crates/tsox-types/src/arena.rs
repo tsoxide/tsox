@@ -1553,6 +1553,9 @@ impl TypeArena {
         // Two unfinished declarations compare equal (both read as empty objects), and
         // that answer stops being true the moment either one is resolved.
         self.equality_cache.clear();
+        // A variance computed while this declaration was unresolved may be `None` (unreliable),
+        // and that answer is stale once its body is known, so it is recomputed.
+        self.variance_cache.get_mut().clear();
         self.empty_intersections.get_mut().clear();
     }
 
