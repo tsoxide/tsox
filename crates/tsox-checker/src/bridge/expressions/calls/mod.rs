@@ -351,6 +351,15 @@ fn settled_result(
         .alloc(Type::Object(crate::types::ObjectType::new(properties)))
 }
 
+// The value a context expects of a promise: the `T` of a `Promise<T>` context, or the context itself
+// when it is not one.
+fn return_context_promise_value(
+    ctx: &CheckContext<'_, '_>,
+    context: Option<crate::arena::TypeId>,
+) -> Option<crate::arena::TypeId> {
+    context.map(|context| ctx.arena.promise_value_type(context).unwrap_or(context))
+}
+
 pub(super) fn infer_new_expression_type(
     new_expr: &oxc_ast::ast::NewExpression,
     scoping: &Scoping,
@@ -375,6 +384,24 @@ pub(super) fn infer_new_expression_type(
     let explicit_type_args =
         resolve_explicit_type_arguments(new_expr.type_arguments.as_deref(), ctx);
 
+    // A class whose constructor is private, or protected, outside that class: tsc reports the
+    // access (TS2673 or TS2674) and nothing about the arguments' fit, so the arguments are only
+    // checked as expressions.
+    if let Expression::Identifier(callee_ident) = &new_expr.callee
+        && crate::bridge::accessibility::check_constructor_access(
+            ctx,
+            callee_ident.name.as_str(),
+            new_expr.span,
+        )
+    {
+        for argument in &new_expr.arguments {
+            if let Some(expression) = argument.as_expression() {
+                infer_expression_type(expression, scoping, ctx);
+            }
+        }
+        return ctx.arena.any();
+    }
+
     // `new Promise<T>(executor)` on the global Promise: the library's constructor is not
     // modelled, so the result is `Promise<T>`, or `Promise<unknown>` when no `T` is written, as tsc
     // gives when nothing is inferred. The executor is still checked as an expression.
@@ -382,9 +409,12 @@ pub(super) fn infer_new_expression_type(
         && callee_ident.name == "Promise"
         && resolve_symbol_id(callee_ident, scoping).is_none()
     {
+        // Without a written `T`, the context the `new` is in names it: `return new Promise(...)`
+        // in a `Promise<Obj>` function is a `Promise<Obj>`, as tsc infers it from the return type.
+        let context = return_context_promise_value(ctx, return_context);
         let value = match explicit_type_args.as_slice() {
             [only] => Some(*only),
-            _ => None,
+            _ => context,
         };
         for (index, argument) in new_expr.arguments.iter().enumerate() {
             if let Some(expression) = argument.as_expression() {

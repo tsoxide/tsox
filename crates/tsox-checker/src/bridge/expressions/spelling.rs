@@ -5,111 +5,8 @@
 
 use crate::arena::TypeArena;
 use crate::arena::TypeId;
+use crate::namespace::Resolution;
 use crate::types::Type;
-
-const OBJECT_MEMBERS: &[&str] = &[
-    "constructor",
-    "hasOwnProperty",
-    "isPrototypeOf",
-    "propertyIsEnumerable",
-    "toLocaleString",
-    "toString",
-    "valueOf",
-];
-
-const STRING_MEMBERS: &[&str] = &[
-    "length",
-    "charAt",
-    "charCodeAt",
-    "concat",
-    "indexOf",
-    "lastIndexOf",
-    "localeCompare",
-    "match",
-    "replace",
-    "search",
-    "slice",
-    "split",
-    "substring",
-    "toLowerCase",
-    "toLocaleLowerCase",
-    "toUpperCase",
-    "toLocaleUpperCase",
-    "trim",
-    "substr",
-    "codePointAt",
-    "includes",
-    "endsWith",
-    "normalize",
-    "repeat",
-    "startsWith",
-    "anchor",
-    "big",
-    "blink",
-    "bold",
-    "fixed",
-    "fontcolor",
-    "fontsize",
-    "italics",
-    "link",
-    "small",
-    "strike",
-    "sub",
-    "sup",
-    "padStart",
-    "padEnd",
-    "trimEnd",
-    "trimStart",
-    "trimLeft",
-    "trimRight",
-    "matchAll",
-    "replaceAll",
-    "at",
-    "isWellFormed",
-    "toWellFormed",
-];
-
-const NUMBER_MEMBERS: &[&str] = &["toFixed", "toExponential", "toPrecision"];
-
-const ARRAY_MEMBERS: &[&str] = &[
-    "length",
-    "pop",
-    "push",
-    "concat",
-    "join",
-    "reverse",
-    "shift",
-    "slice",
-    "sort",
-    "splice",
-    "unshift",
-    "indexOf",
-    "lastIndexOf",
-    "every",
-    "some",
-    "forEach",
-    "map",
-    "filter",
-    "reduce",
-    "reduceRight",
-    "find",
-    "findIndex",
-    "fill",
-    "copyWithin",
-    "entries",
-    "keys",
-    "values",
-    "includes",
-    "flatMap",
-    "flat",
-    "at",
-    "findLast",
-    "findLastIndex",
-    "toReversed",
-    "toSorted",
-    "toSpliced",
-    "with",
-];
 
 fn levenshtein_with_max(left: &[char], right: &[char], max: f64) -> Option<f64> {
     let big = max + 0.01;
@@ -171,21 +68,55 @@ pub fn suggest<'a>(name: &str, candidates: impl IntoIterator<Item = &'a str>) ->
     best
 }
 
+/// The member names of a library interface, as the program's library declares them. Empty when
+/// the library does not declare the interface (a unit checked without one).
+pub(in crate::bridge) fn interface_member_names(
+    ctx: &mut super::super::context::CheckContext<'_, '_>,
+    interface: &str,
+) -> Vec<String> {
+    let Resolution::Resolved(type_id) = ctx.namespace.resolve(interface, &mut ctx.arena) else {
+        return Vec::new();
+    };
+    let body = ctx
+        .arena
+        .decl_parts(type_id)
+        .map_or(type_id, |(_, body)| body);
+    properties_of(&ctx.arena, body)
+}
+
+fn properties_of(arena: &TypeArena, type_id: TypeId) -> Vec<String> {
+    match arena.get(type_id) {
+        Type::Object(object) => object
+            .properties
+            .iter()
+            .map(|p| p.name.to_string())
+            .collect(),
+        Type::Intersection(members) => members
+            .iter()
+            .flat_map(|&member| properties_of(arena, member))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The names a property of `type_id` could have been meant to be, or none when the type's
 /// members are not all known here.
-pub fn member_names(arena: &TypeArena, type_id: TypeId) -> Vec<String> {
-    let mut names: Vec<String> = Vec::new();
-    let builtin: &[&str] = match arena.get(type_id) {
-        Type::String | Type::StringLiteral(_) => STRING_MEMBERS,
-        Type::Number | Type::NumberLiteral(_) => NUMBER_MEMBERS,
-        Type::Array(_) | Type::Tuple(_) => ARRAY_MEMBERS,
-        Type::Object(object) => {
-            names.extend(object.properties.iter().map(|p| p.name.to_string()));
-            &[]
-        }
+pub fn member_names(
+    ctx: &mut super::super::context::CheckContext<'_, '_>,
+    type_id: TypeId,
+) -> Vec<String> {
+    let interface = match ctx.arena.get(type_id) {
+        Type::String | Type::StringLiteral(_) => "String",
+        Type::Number | Type::NumberLiteral(_) => "Number",
+        Type::Array(_) | Type::Tuple(_) => "Array",
+        Type::Object(_) => "Object",
         _ => return Vec::new(),
     };
-    names.extend(builtin.iter().map(|name| name.to_string()));
-    names.extend(OBJECT_MEMBERS.iter().map(|name| name.to_string()));
+    let mut names = match ctx.arena.get(type_id) {
+        Type::Object(_) => properties_of(&ctx.arena, type_id),
+        _ => Vec::new(),
+    };
+    names.extend(interface_member_names(ctx, interface));
+    names.extend(interface_member_names(ctx, "Object"));
     names
 }

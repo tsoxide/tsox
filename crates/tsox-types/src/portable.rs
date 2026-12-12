@@ -231,6 +231,10 @@ struct Exporter<'a, R: KeyResolver> {
     memo: FxHashMap<u128, u32>,
     // The declaration being written out.
     own: Option<DeclKey>,
+    // An interface keeps its other members when one cannot be written out: that member is
+    // exported as `any`, as the resolver does. Dropping the whole interface would silence every
+    // read of it (a library's `Promise` lost `then` and `catch` that way).
+    any_members: bool,
 }
 
 impl<'a, R: KeyResolver> Exporter<'a, R> {
@@ -328,7 +332,11 @@ impl<'a, R: KeyResolver> Exporter<'a, R> {
                         optional: p.optional,
                         is_method: p.is_method,
                         modifiers: p.modifiers.clone(),
-                        ty: self.emit(p.type_id)?,
+                        ty: match self.emit(p.type_id) {
+                            Some(ty) => ty,
+                            None if self.any_members => self.emit(self.arena.any())?,
+                            None => return None,
+                        },
                         order: p.order,
                     });
                 }
@@ -668,6 +676,7 @@ pub fn export_decl<R: KeyResolver>(
     let mut ex = Exporter {
         arena,
         resolver,
+        any_members: matches!(input.kind, DeclKind::Interface),
         ident,
         full: match own {
             Some(own) => StableHasher::with_names(arena, resolver).for_declaration(own),

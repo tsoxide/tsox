@@ -1,4 +1,5 @@
 mod accessibility;
+mod lib_declarations;
 mod ambient_checks;
 mod bigint_checks;
 mod class_implements;
@@ -330,6 +331,7 @@ fn declare_phase<'ast>(
     // Imports first: a local declaration, a signature or an annotation may name any of
     // them, and the declare pass resolves in source order only within itself.
     imports::bind_imports(program, scoping, ctx);
+    accessibility::record_constructor_access(&program.body, ctx);
     declare::declare_top_level(program, ctx);
 }
 
@@ -436,6 +438,11 @@ fn publish(ctx: &mut CheckContext<'_, '_>) -> (Vec<Diagnostic>, CheckMetrics) {
 
     for issue in ctx.namespace.take_type_argument_issues() {
         let name = issue.name.as_str();
+        // A JavaScript file may leave a generic untyped (`class W extends WeakSet {}`); tsc
+        // types it from the defaults, not as an error. A wrong non-zero count is still reported.
+        if issue.given == 0 && declare::is_javascript_file(ctx.file_name) {
+            continue;
+        }
         if issue.expected == 0 {
             ctx.error(
                 crate::diagnostic_messages::messages::type_is_not_generic(name),

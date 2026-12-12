@@ -92,6 +92,19 @@ impl StandardLibrarySet {
     }
 }
 
+/// The names of the ESNext library set, dependency-first, as the vendored manifest lists them
+/// (`es2015.core`, `es2015`, …). A name's version is the part before its first dot.
+pub fn esnext_library_names() -> Vec<String> {
+    ESNEXT_ORDER
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .split(',')
+        .map(|name| name.trim().trim_matches('"').to_string())
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
 /// Library names that only declare browser and host globals: `lib.dom.d.ts` and the files that
 /// extend or accompany it. They are 84% of the bytes of the default ES2020 set and nothing in
 /// the ES libraries refers to them.

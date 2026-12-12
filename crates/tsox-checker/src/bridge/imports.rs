@@ -153,6 +153,15 @@ fn bind_project_globals<'ast>(
         .keys()
         .map(|name| name.to_string())
         .collect();
+    // Member lookup reads these interfaces without the program naming them: `string[]` and
+    // `"a".length` reference no `Array` or `String` identifier, so they are bound here too.
+    for name in [
+        "Array", "String", "Number", "Boolean", "BigInt", "Object", "Function",
+    ] {
+        if !names.iter().any(|n| n == name) {
+            names.push(name.to_string());
+        }
+    }
     names.sort();
     let own = super::declare::own_global_block_names(program);
     let own_interfaces = super::declare::own_global_interface_names(program);
@@ -206,6 +215,9 @@ fn bind_project_globals<'ast>(
                     bind_key_as(ctx, source, key, &hidden, None, true);
                 }
             }
+            // The program declares only the type side, so the library's value (`var Array`,
+            // the constructor) is still the name's value.
+            bind_global_value_name(ctx, source, &name, &keys);
             continue;
         }
         // What a global namespace holds is read under its qualified names (`NS.I`), which a use
@@ -313,7 +325,7 @@ fn bind_global_type_name(
     }
 }
 
-fn hidden_global_name(name: &str) -> String {
+pub(in crate::bridge) fn hidden_global_name(name: &str) -> String {
     format!("\u{1}global {name}")
 }
 

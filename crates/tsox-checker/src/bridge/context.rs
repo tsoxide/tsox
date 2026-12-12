@@ -158,6 +158,8 @@ pub struct CheckContext<'ast, 'src> {
     /// Identities (see `class_identity`) of the classes whose bodies enclose the code being
     /// checked, innermost last. A `private` member is reachable only while its class is here.
     pub current_class_ids: Vec<u64>,
+    // Top-level classes whose constructor is `private` or `protected`, for TS2673 and TS2674.
+    pub(super) constructor_access: Vec<super::accessibility::ConstructorAccess>,
     /// Checking the body of a constructor, where a `readonly` member of `this` may be assigned.
     pub in_constructor: bool,
     /// Abstract member names per top-level class: implementing one needs no `override`.
@@ -629,6 +631,7 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
             exported_function_types: FxHashMap::default(),
             current_class_instance: None,
             current_class_ids: Vec::new(),
+            constructor_access: Vec::new(),
             in_constructor: false,
             compared_names: Default::default(),
             tautology_compared_names: Default::default(),
@@ -827,7 +830,33 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
     // compared as it is.
     pub fn is_assignable_instantiating(&mut self, source: TypeId, target: TypeId) -> bool {
         let source = self.instantiate_generic_source(source, target);
+        let source = self.library_view(source, target);
         self.semantic().is_assignable(source, target)
+    }
+
+    // A primitive or an array has the members its library interface declares (`length`, `join`,
+    // ...). Compared with an object type that has members, it is compared as that interface's
+    // instance (`Array<number>` for `number[]`), so those members are the ones checked. An
+    // object target with no members, and every other source, are compared as they are.
+    pub(in crate::bridge) fn library_view(&mut self, source: TypeId, target: TypeId) -> TypeId {
+        use crate::types::Type;
+        let Type::Object(object) = self.arena.get(target) else {
+            return source;
+        };
+        if object.properties.is_empty() {
+            return source;
+        }
+        let (interface, args) = match self.arena.get(source) {
+            Type::Array(element) => ("Array", vec![*element]),
+            Type::String | Type::StringLiteral(_) => ("String", Vec::new()),
+            Type::Number | Type::NumberLiteral(_) => ("Number", Vec::new()),
+            Type::Boolean | Type::BooleanLiteral(_) => ("Boolean", Vec::new()),
+            Type::BigInt => ("BigInt", Vec::new()),
+            _ => return source,
+        };
+        self.namespace
+            .interface_instance(interface, &args, &mut self.arena)
+            .unwrap_or(source)
     }
 
     // The type a message explains: the generic source as the check saw it. Same as

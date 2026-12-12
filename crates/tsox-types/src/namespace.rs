@@ -8,7 +8,6 @@ use oxc_span::{GetSpan, Span};
 use crate::arena::{TypeArena, TypeId};
 use crate::fxhash::{FxHashMap, FxHasher};
 use crate::portable::ImportedParam;
-use crate::semantic::substitute_type_params;
 use crate::type_annotation::{resolve_function_params, resolve_ts_type, resolve_type_annotation};
 use crate::types::{FileId, ObjectType, PropertyEntry, Type, TypeParameterId};
 use std::hash::{Hash, Hasher};
@@ -92,6 +91,8 @@ pub struct TypeArgumentIssue {
     pub required: usize,
     // Most it may give: every declared parameter.
     pub expected: usize,
+    // How many the reference gave. Zero is the bare `Box` a JavaScript file may leave untyped.
+    pub given: usize,
     pub span: Span,
 }
 
@@ -978,7 +979,7 @@ impl<'a> TypeNamespace<'a> {
     ) -> Option<TypeId> {
         if !matches!(
             self.entries.get(interface).map(|e| &e.kind),
-            Some(DeclKind::Interface(_))
+            Some(DeclKind::Interface(_) | DeclKind::Resolved)
         ) {
             return None;
         }
@@ -993,17 +994,34 @@ impl<'a> TypeNamespace<'a> {
             .iter()
             .find(|p| &*p.name == member)?
             .type_id;
-        let Some(decl) = self.declared_type_param_decl(interface) else {
-            return Some(found);
+        // Every part of a merged interface declares its parameters again, and a member of a later
+        // part names its own part's `T` with its own id. The members are bound by name instead: a
+        // parameter the member mentions that the interface declares is the argument at its place.
+        let names: Vec<String> = match self.imported_generic(interface) {
+            Some(imported) => imported.params.iter().map(|p| p.name.clone()).collect(),
+            None => self
+                .declared_type_param_decl(interface)
+                .map(|decl| {
+                    decl.params
+                        .iter()
+                        .map(|p| p.name.name.to_string())
+                        .collect()
+                })
+                .unwrap_or_default(),
         };
-        let mut bindings: Bindings = Vec::with_capacity(decl.params.len());
-        for (index, param) in decl.params.iter().enumerate() {
-            let parameter_id =
-                TypeParameterId::with_file(self.file_id, param.span().start, index as u32);
-            let bound = args.get(index).copied().unwrap_or_else(|| arena.any());
-            bindings.push((parameter_id, bound));
+        let mut bindings: Bindings = Vec::new();
+        for (id, name) in crate::semantic::generics::named_free_generic_params(arena, found) {
+            if let Some(index) = names.iter().position(|n| *n == name) {
+                let bound = args.get(index).copied().unwrap_or_else(|| arena.any());
+                bindings.push((id, bound));
+            }
         }
-        Some(substitute_type_params(arena, found, &bindings))
+        if bindings.is_empty() {
+            return Some(found);
+        }
+        Some(crate::semantic::generics::substitute_bound_type_params(
+            arena, found, &bindings,
+        ))
     }
 
     /// Every declaration part of the interface called `name`, in source order.
@@ -1058,6 +1076,7 @@ impl<'a> TypeNamespace<'a> {
         name: &str,
         required: usize,
         expected: usize,
+        given: usize,
         span: Span,
     ) {
         if self
@@ -1071,6 +1090,7 @@ impl<'a> TypeNamespace<'a> {
             name: name.to_string(),
             required,
             expected,
+            given,
             span,
         });
     }
@@ -1728,6 +1748,45 @@ impl<'a> TypeNamespace<'a> {
         std::mem::take(&mut self.depth_cut)
     }
 
+    /// The instance of an interface with its type parameters bound to `args` by position: the
+    /// library's `Array` with `[number]` is `Array<number>`. None when the interface does not
+    /// resolve here.
+    pub fn interface_instance(
+        &mut self,
+        interface: &str,
+        args: &[TypeId],
+        arena: &mut TypeArena,
+    ) -> Option<TypeId> {
+        // The parameters by name, as the heritage and augmentation paths bind them: a library
+        // interface's ids come from another file.
+        let names: Vec<String> = match self.imported_generic(interface) {
+            Some(imported) => imported.params.iter().map(|p| p.name.clone()).collect(),
+            None => self
+                .declared_type_param_decl(interface)
+                .map(|decl| {
+                    decl.params
+                        .iter()
+                        .map(|p| p.name.name.to_string())
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
+        let Resolution::Resolved(id) = self.resolve(interface, arena) else {
+            return None;
+        };
+        let body = arena.decl_parts(id).map_or(id, |(_, body)| body);
+        let bindings: Bindings = crate::semantic::generics::named_free_generic_params(arena, body)
+            .into_iter()
+            .filter_map(|(param, name)| {
+                let index = names.iter().position(|n| *n == name)?;
+                Some((param, *args.get(index)?))
+            })
+            .collect();
+        Some(crate::semantic::substitute_bound_type_params(
+            arena, body, &bindings,
+        ))
+    }
+
     pub fn resolve(&mut self, name: &str, arena: &mut TypeArena) -> Resolution {
         // A chain of declarations that each name the next can be as long as the file, and
         // each link is a recursive call. Past the stack budget the answer is the error
@@ -2063,8 +2122,13 @@ impl<'a> TypeNamespace<'a> {
             let members: Vec<&TSSignature> = part.body.body.iter().collect();
             let saved_signatures = self.signatures_enabled;
             self.signatures_enabled |= lib_constructor;
-            let own =
-                crate::type_annotation::resolve_object_members_with(&members, self, arena, true);
+            // `Array` and `String` keep their other members when one cannot be represented.
+            let lenient = matches!(parts[0].id.name.as_str(), "Array" | "String");
+            let own = if lenient {
+                crate::type_annotation::resolve_object_members_lenient(&members, self, arena, true)
+            } else {
+                crate::type_annotation::resolve_object_members_with(&members, self, arena, true)
+            };
             self.signatures_enabled = saved_signatures;
             let own = own?;
             let (own_signatures, own) = split_signatures(arena, own);
@@ -2175,29 +2239,58 @@ impl<'a> TypeNamespace<'a> {
                     // type_annotation.rs. A parent with no type parameters, or
                     // heritage with no `<...>` at all, just uses the parent's
                     // shape as-is -- the common, non-generic case.
-                    let parent_type = match self.declared_type_param_decl(&parent_name.name) {
-                        Some(decl) => {
-                            let mut bindings: Bindings = Vec::with_capacity(decl.params.len());
-                            for (index, param) in decl.params.iter().enumerate() {
-                                let parameter_id = TypeParameterId::with_file(
-                                    self.file_id,
-                                    param.span().start,
-                                    index as u32,
-                                );
-                                let bound = heritage
+                    // The parent's parameters, by name: a library parent has no declaration
+                    // here, only its imported record, and its ids come from another file.
+                    let names: Vec<String> = match self.imported_generic(&parent_name.name) {
+                        Some(imported) => imported.params.iter().map(|p| p.name.clone()).collect(),
+                        None => self
+                            .declared_type_param_decl(&parent_name.name)
+                            .map(|decl| {
+                                decl.params
+                                    .iter()
+                                    .map(|p| p.name.name.to_string())
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                    };
+                    let parent_type = if names.is_empty() {
+                        parent_type
+                    } else {
+                        let args: Vec<TypeId> = (0..names.len())
+                            .map(|index| {
+                                heritage
                                     .type_arguments
                                     .as_ref()
                                     .and_then(|args| args.params.get(index))
                                     .and_then(|arg| resolve_ts_type(arg, self, arena))
-                                    .unwrap_or_else(|| arena.error());
-                                bindings.push((parameter_id, bound));
+                                    .unwrap_or_else(|| arena.error())
+                            })
+                            .collect();
+                        let mut bindings: Bindings = Vec::new();
+                        for (id, name) in
+                            crate::semantic::generics::named_free_generic_params(arena, parent_type)
+                        {
+                            if let Some(index) = names.iter().position(|n| *n == name) {
+                                bindings.push((id, args[index]));
                             }
-                            substitute_type_params(arena, parent_type, &bindings)
                         }
-                        None => parent_type,
+                        crate::semantic::substitute_bound_type_params(arena, parent_type, &bindings)
                     };
-                    if let Type::Object(parent_object) = arena.get(parent_type) {
-                        properties = parent_object.properties.to_vec();
+                    // A library array parent is an intersection of its array base and its
+                    // object: the object's members are inherited, the array base is added by
+                    // the instance shape below.
+                    let parts: Vec<TypeId> = match arena.get(parent_type) {
+                        Type::Intersection(members) => members.to_vec(),
+                        _ => vec![parent_type],
+                    };
+                    for part in parts {
+                        if let Type::Object(parent_object) = arena.get(part) {
+                            for property in parent_object.properties.iter() {
+                                if !properties.iter().any(|p| p.name == property.name) {
+                                    properties.push(property.clone());
+                                }
+                            }
+                        }
                     }
                 }
             }

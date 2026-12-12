@@ -160,7 +160,9 @@ pub(in crate::bridge) fn promise_executor_type(
         rest: false,
         name: Some(name.into()),
     };
-    let optional_value = matches!(ctx.arena.get(value), Type::Void);
+    // A value type that accepts nothing (`void`, or an unknown or `any` that was never inferred)
+    // lets `resolve()` be called with no argument, as tsc allows.
+    let optional_value = matches!(ctx.arena.get(value), Type::Void | Type::Unknown | Type::Any);
     let resolve = ctx.arena.alloc(Type::Function(FunctionType {
         params: vec![param(accepted, optional_value, "value")],
         return_type: void,

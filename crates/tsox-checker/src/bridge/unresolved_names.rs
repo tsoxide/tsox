@@ -95,28 +95,6 @@ struct ClassFrame {
     member_is_static: bool,
 }
 
-// `Function` and `Object` members every class constructor and instance type has as well, which
-// tsc counts when it looks for a member the name could have meant.
-const FUNCTION_MEMBERS: [&str; 9] = [
-    "apply",
-    "call",
-    "bind",
-    "toString",
-    "length",
-    "arguments",
-    "caller",
-    "name",
-    "prototype",
-];
-const OBJECT_MEMBERS: [&str; 7] = [
-    "constructor",
-    "toString",
-    "toLocaleString",
-    "valueOf",
-    "hasOwnProperty",
-    "isPrototypeOf",
-    "propertyIsEnumerable",
-];
 
 impl Walker<'_, '_, '_, '_> {
     // A value name that nothing declares: no symbol, no library or project global, and not a
@@ -225,20 +203,29 @@ impl Walker<'_, '_, '_, '_> {
 
     // tsc's `checkAndReportErrorForMissingPrefix`: the name is a static member of an enclosing
     // class (TS2662), or an instance member of the one whose own `this` it is in (TS2663).
-    fn member_hint(&self, name: &str) -> Option<crate::diagnostic_messages::DiagnosticMessage> {
+    fn member_hint(&mut self, name: &str) -> Option<crate::diagnostic_messages::DiagnosticMessage> {
+        // The `Function` and `Object` members that every class constructor and instance has, as
+        // the library declares them: tsc counts them when it looks for a member the name could
+        // have meant.
+        let function_member = crate::bridge::expressions::spelling::interface_member_names(self.ctx, "Function")
+            .iter()
+            .any(|member| member == name);
+        let object_member = crate::bridge::expressions::spelling::interface_member_names(self.ctx, "Object")
+            .iter()
+            .any(|member| member == name);
         use crate::diagnostic_messages::messages;
         let innermost = self.class_frames.len().checked_sub(1)?;
         for (index, frame) in self.class_frames.iter().enumerate().rev() {
             if !frame.in_member {
                 continue;
             }
-            if frame.statics.contains(name) || FUNCTION_MEMBERS.contains(&name) {
+            if frame.statics.contains(name) || function_member {
                 return Some(messages::static_member_hint(name, &frame.name));
             }
             if index == innermost
                 && frame.direct
                 && !frame.member_is_static
-                && (frame.instances.contains(name) || OBJECT_MEMBERS.contains(&name))
+                && (frame.instances.contains(name) || object_member)
             {
                 return Some(messages::instance_member_hint(name));
             }

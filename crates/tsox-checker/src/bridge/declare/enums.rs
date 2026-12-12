@@ -281,17 +281,6 @@ pub(in crate::bridge) fn to_int32(n: f64) -> i32 {
     to_uint32(n) as i32
 }
 
-// The methods a number has, so `Foo.a.valueOf()` is fine and `Foo.a.b` is not. An enum member is a
-// number literal, and tsc reads a property on it through the apparent type, Number.
-const NUMBER_MEMBERS: [&str; 6] = [
-    "toString",
-    "toFixed",
-    "toExponential",
-    "toPrecision",
-    "valueOf",
-    "toLocaleString",
-];
-
 // TS2339 for a property read on an enum member inside an enum initializer: `x = a.b` where `a` is a
 // member of the same enum, or `d = Foo.a.a` where `Foo.a` is a member of an enum declared before.
 // tsc names the object by its member (`Foo.a`), so that text comes from the source here.
@@ -342,7 +331,9 @@ fn report_in_enum_expression(
         Expression::StaticMemberExpression(member) => {
             if let Some(object_name) =
                 enum_member_object_name(&member.object, enum_name, siblings, ctx)
-                && !NUMBER_MEMBERS.contains(&member.property.name.as_str())
+                && !crate::bridge::expressions::spelling::interface_member_names(ctx, "Number")
+                    .iter()
+                    .any(|name| name == member.property.name.as_str())
             {
                 ctx.error(
                     crate::diagnostic_messages::messages::property_does_not_exist_named(

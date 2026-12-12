@@ -120,6 +120,15 @@ pub fn resolve_identifier_type(
         // A name that is also declared as a value (`type X` beside `declare function X`) has a
         // value side the capability table does not record.
         if spaces.has_type && !spaces.has_value && ctx.symbols.get(symbol_id).is_none() {
+            // A program's own `interface Array<T>` has no value, but the library's value of the
+            // same name is what a value read means. That value is not bound, so it reads as
+            // unknown, as a library name with no binding does.
+            if let Some(&global_value) = ctx.global_values.get(ident.name.as_str()) {
+                return global_value;
+            }
+            if crate::lib_global_types::is_lib_global_type(&ident.name) {
+                return ctx.arena.any();
+            }
             ctx.error(
                 crate::diagnostic_messages::messages::type_used_as_value(&ident.name),
                 ident.span(),

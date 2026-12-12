@@ -410,6 +410,7 @@ pub fn resolve_ts_type(
                             id.name,
                             required,
                             total,
+                            given,
                             reference.span,
                         );
                     }
@@ -683,7 +684,7 @@ pub fn resolve_named_reference(
     let arity = namespace.declared_type_param_arity(name);
     if let Some((required, total)) = arity {
         if given < required || given > total {
-            namespace.note_type_argument_issue(name, required, total, span);
+            namespace.note_type_argument_issue(name, required, total, given, span);
         }
     }
 
@@ -1320,6 +1321,66 @@ pub fn resolve_object_members(
     arena: &mut TypeArena,
 ) -> Option<TypeId> {
     resolve_object_members_with(members, namespace, arena, false)
+}
+
+/// The name a member of an interface is stored under, when the checker models it.
+fn signature_member_name(member: &TSSignature) -> Option<std::rc::Rc<str>> {
+    let (key, computed) = match member {
+        TSSignature::TSPropertySignature(property) => (&property.key, property.computed),
+        TSSignature::TSMethodSignature(method) => (&method.key, method.computed),
+        _ => return None,
+    };
+    match key {
+        PropertyKey::StaticIdentifier(key) if !computed => Some(key.name.to_string().into()),
+        other => well_known_symbol_key(other).map(Into::into),
+    }
+}
+
+/// Resolves a library interface whose members the checker cannot all represent (`Array`'s
+/// `sort(): this`, `flat` over conditional types, `[Symbol.unscopables]`) without losing the
+/// rest. A member that resolves is kept as it is; one that does not is an `any` member under its
+/// name, so a use of it is checked as an unknown member rather than reported as missing.
+pub fn resolve_object_members_lenient(
+    members: &[&TSSignature],
+    namespace: &mut TypeNamespace,
+    arena: &mut TypeArena,
+    numeric_names: bool,
+) -> Option<TypeId> {
+    let mut kept: Vec<&TSSignature> = Vec::with_capacity(members.len());
+    let mut kept_names: Vec<std::rc::Rc<str>> = Vec::new();
+    let mut unresolved: Vec<std::rc::Rc<str>> = Vec::new();
+    for member in members {
+        if resolve_object_members_with(&[*member], namespace, arena, numeric_names).is_some() {
+            kept.push(*member);
+            kept_names.extend(signature_member_name(member));
+        } else {
+            unresolved.extend(signature_member_name(member));
+        }
+    }
+    let base = resolve_object_members_with(&kept, namespace, arena, numeric_names)?;
+    unresolved.retain(|name| !kept_names.contains(name));
+    unresolved.sort();
+    unresolved.dedup();
+    if unresolved.is_empty() {
+        return Some(base);
+    }
+    let any = arena.any();
+    let Type::Object(object) = arena.get(base) else {
+        return Some(base);
+    };
+    let mut properties: Vec<PropertyEntry> = object.properties.to_vec();
+    let indexes = Box::new([object.string_index.clone(), object.number_index.clone()]);
+    for name in unresolved {
+        properties.push(PropertyEntry {
+            order: Default::default(),
+            name,
+            type_id: any,
+            optional: false,
+            is_method: false,
+            modifiers: Default::default(),
+        });
+    }
+    Some(finish_object(arena, properties, indexes))
 }
 
 pub fn resolve_object_members_with(

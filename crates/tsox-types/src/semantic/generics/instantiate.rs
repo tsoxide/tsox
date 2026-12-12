@@ -749,6 +749,22 @@ pub(super) fn same_free_set(arena: &TypeArena, a: &[FreeParam], b: &[FreeParam])
 // The free parameters of `type_id`, in first-seen order. The arena's "mentions a type
 // parameter" answer is published for every node reached, so the next contains_type_param on
 // any of them is one lookup.
+/// The generic parameters a type mentions, each with its name, in first-seen order. A member of
+/// a merged library interface names its interface's parameters by name, each part with its own
+/// id, so the caller binds them by name rather than by id.
+pub fn named_free_generic_params(
+    arena: &TypeArena,
+    type_id: TypeId,
+) -> Vec<(crate::types::TypeParameterId, String)> {
+    free_generic_params(arena, type_id)
+        .iter()
+        .filter_map(|(id, node)| match arena.get(*node) {
+            Type::GenericParameter(_, name, _) => Some((*id, name.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
 pub(super) fn free_generic_params(arena: &TypeArena, type_id: TypeId) -> Rc<[FreeParam]> {
     if let Some(known) = arena.cached_free_params(type_id) {
         return known;
