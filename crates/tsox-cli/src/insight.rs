@@ -92,11 +92,12 @@ fn outline(source: &str, items: &[Item], hashes: bool) -> String {
             format!("lines {first}-{last}")
         };
         let scope = if item.exported { "exported" } else { "local" };
-        out.push_str(&format!(
-            "{} {}  ({scope}, {lines})\n",
-            kind(item.kind),
-            item.label()
-        ));
+        let heading = if item.label() == "<statement>" {
+            "top-level statement".to_string()
+        } else {
+            format!("{} {}", kind(item.kind), item.label())
+        };
+        out.push_str(&format!("{heading}  ({scope}, {lines})\n"));
         let mut uses: Vec<&str> = item
             .signature_refs
             .iter()
@@ -118,6 +119,16 @@ fn outline(source: &str, items: &[Item], hashes: bool) -> String {
     out
 }
 
+/// The name shown for an item. Unnamed top-level statements are stored as `<statement>`; in
+/// a message they read as "a top-level statement".
+fn shown(name: &str) -> String {
+    if name == "<statement>" {
+        "a top-level statement".to_string()
+    } else {
+        name.to_string()
+    }
+}
+
 fn list(title: &str, names: &[String]) -> String {
     if names.is_empty() {
         format!("{title}: none\n")
@@ -131,12 +142,30 @@ fn deps(items: &[Item], name: &str) -> String {
         return format!("no top-level item named `{name}`\n");
     }
     let (reads, read_by) = insight::neighbours(items, name);
-    let mut out = list("reads", &reads);
-    out.push_str(&list("read by", &read_by));
-    out.push_str(&list(
-        "affected if it changes",
-        &insight::dependents(items, name),
-    ));
+    let shown_list = |names: Vec<String>| -> String {
+        let mut shown_names: Vec<String> = names.iter().map(|n| shown(n)).collect();
+        shown_names.dedup();
+        shown_names.join(", ")
+    };
+    let mut out = if reads.is_empty() {
+        format!("{name} reads nothing from this file.\n")
+    } else {
+        format!("{name} reads: {}.\n", shown_list(reads))
+    };
+    out.push_str(&if read_by.is_empty() {
+        format!("{name} is used by nothing in this file.\n")
+    } else {
+        format!("{name} is used by: {}.\n", shown_list(read_by))
+    });
+    let dependents = insight::dependents(items, name);
+    out.push_str(&if dependents.is_empty() {
+        format!("A change to {name} affects nothing else in this file.\n")
+    } else {
+        format!(
+            "A change to {name} means these must be checked again: {}.\n",
+            shown_list(dependents)
+        )
+    });
     out
 }
 
@@ -151,13 +180,16 @@ fn diff(old: &[Item], new: &[Item]) -> String {
     line("added", &plan.added);
     line("removed", &plan.removed);
     line(
-        "changed how others see it (signature)",
+        "signature changed (callers must be checked)",
         &plan.signature_changed,
     );
-    line("changed inside only (body)", &plan.body_changed);
-    line("to check again", &plan.recheck);
+    line(
+        "body changed only (callers are not affected)",
+        &plan.body_changed,
+    );
+    line("to re-check", &plan.recheck);
     if out.is_empty() {
-        out.push_str("no change that affects checking\n");
+        out.push_str("no change: nothing needs checking again\n");
     }
     out
 }
@@ -186,7 +218,11 @@ fn impact(old: &str, new: &str, others: &[&str]) -> Result<String, String> {
         out.with_extension("")
     };
     let target = normal(Path::new(new));
-    let mut out = list("exports changed", &changed);
+    let mut out = if changed.is_empty() {
+        "no exported name changed, so no other file needs re-checking\n".to_string()
+    } else {
+        list("exported names changed", &changed)
+    };
     for other in others {
         let (source, items) = read(other)?;
         let imports =
@@ -196,7 +232,7 @@ fn impact(old: &str, new: &str, others: &[&str]) -> Result<String, String> {
             specifier.starts_with('.') && normal(&dir.join(specifier)) == target
         });
         if !affected.is_empty() {
-            out.push_str(&list(&format!("check again in {other}"), &affected));
+            out.push_str(&list(&format!("re-check in {other}"), &affected));
         }
     }
     Ok(out)
@@ -224,11 +260,11 @@ fn effects(file: &str, source: &str) -> Result<String, String> {
             }
             Verdict::NoKnownEffects => {
                 none += 1;
-                "no side effects found"
+                "no side effects found (not proof it is pure)"
             }
             Verdict::Unknown => {
                 unknown += 1;
-                "can't tell"
+                "unknown: some calls cannot be classified"
             }
         };
         out.push_str(&format!(
@@ -267,13 +303,13 @@ fn effects(file: &str, source: &str) -> Result<String, String> {
             || (function.verdict == Verdict::Effectful && !function.unknown_because.is_empty())
         {
             let lead = if function.verdict == Verdict::Unknown {
-                "can't tell what it does, because it calls"
+                "unknown: it calls"
             } else {
                 "may do more: it also calls"
             };
             for call in function.unknown_because.iter().take(3) {
                 let why = match &call.via {
-                    Some(name) => format!("`{name}`, whose effects can't be told either"),
+                    Some(name) => format!("`{name}`, whose effects are also unknown"),
                     None => format!("{}, whose effects are not known", text(call.span)),
                 };
                 out.push_str(&format!(
@@ -290,7 +326,7 @@ fn effects(file: &str, source: &str) -> Result<String, String> {
         }
     }
     out.push_str(&format!(
-        "\n{} functions: {effectful} with side effects, {none} without, {unknown} can't be told\n",
+        "\n{} functions: {effectful} with side effects, {none} with none found, {unknown} unknown. \"None found\" is not proof the function is pure.\n",
         all.len()
     ));
     Ok(out)
