@@ -1,5 +1,4 @@
 mod accessibility;
-mod lib_declarations;
 mod ambient_checks;
 mod bigint_checks;
 mod class_implements;
@@ -21,6 +20,7 @@ mod imports;
 #[cfg(feature = "insight")]
 pub mod item_tree;
 pub(crate) mod lazy;
+mod lib_declarations;
 mod model;
 mod narrow;
 mod octal_escapes;

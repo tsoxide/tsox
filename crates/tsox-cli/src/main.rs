@@ -10,9 +10,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use tsox::{Diagnostic, LineIndex, Severity};
 #[cfg(not(feature = "module-resolution"))]
 use tsox::TypeChecker;
+use tsox::{Diagnostic, LineIndex, Severity};
 
 // mimalloc runs only in this binary, and only in a build with the `mimalloc` feature. It
 // is set here and not in the library because a library that chose a global allocator
@@ -148,7 +148,9 @@ fn main_inner() -> ExitCode {
     // `--flat` is the cold batch check: the same graph and checker as the default, with no
     // library cache and no query layer, so nothing from an earlier run can change its answer.
     if options.flat && options.incremental {
-        eprintln!("error: --flat is a cold batch check; it cannot be combined with --incremental or --watch");
+        eprintln!(
+            "error: --flat is a cold batch check; it cannot be combined with --incremental or --watch"
+        );
         return ExitCode::from(2);
     }
     if options.flat

@@ -75,10 +75,7 @@ pub(super) struct ConstructorAccess {
 
 // Records every top-level class with a restricted constructor, before anything is checked, so a
 // `new` written above its class is still judged.
-pub(super) fn record_constructor_access(
-    body: &[Statement<'_>],
-    ctx: &mut CheckContext<'_, '_>,
-) {
+pub(super) fn record_constructor_access(body: &[Statement<'_>], ctx: &mut CheckContext<'_, '_>) {
     for statement in body {
         let Statement::ClassDeclaration(class) = statement else {
             continue;
@@ -136,11 +133,10 @@ pub(super) fn check_constructor_access(
         // A protected constructor may be called from inside any class; the only outside call
         // this reports is one that is not within a class at all.
         Access::Protected => {
-            let inside_any_class = ctx
-                .constructor_access
-                .iter()
-                .any(|entry| entry.span.start <= new_span.start && new_span.end <= entry.span.end)
-                || !ctx.current_class_ids.is_empty();
+            let inside_any_class =
+                ctx.constructor_access.iter().any(|entry| {
+                    entry.span.start <= new_span.start && new_span.end <= entry.span.end
+                }) || !ctx.current_class_ids.is_empty();
             if inside_any_class {
                 return false;
             }

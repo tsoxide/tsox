@@ -16,8 +16,8 @@ pub use diagnostic_view::{DiagnosticView, Position, Range};
 pub use diagnostics::{Diagnostic, Severity};
 pub use error::CheckerError;
 pub use tsox_base::check_options::CheckOptions;
-pub use tsox_base::check_options::{FlowMode, FlowOptions};
 pub use tsox_base::check_options::OptionField;
+pub use tsox_base::check_options::{FlowMode, FlowOptions};
 pub use tsox_base::compiler_options::{EffectiveCompilerOptions, ScriptTarget};
 #[cfg(feature = "embedded-libs")]
 pub use tsox_base::embedded_libs::EmbeddedLibraries;

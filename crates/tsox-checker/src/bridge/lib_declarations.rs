@@ -53,7 +53,9 @@ fn versions_declaring(container: &str) -> Versions {
 
 fn is_version(name: &str) -> bool {
     name == "esnext"
-        || (name.len() == 6 && name.starts_with("es") && name[2..].chars().all(|c| c.is_ascii_digit()))
+        || (name.len() == 6
+            && name.starts_with("es")
+            && name[2..].chars().all(|c| c.is_ascii_digit()))
 }
 
 // The member names one library file declares in its `interface container`.

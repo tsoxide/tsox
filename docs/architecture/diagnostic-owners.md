@@ -144,6 +144,9 @@ the message function that builds it, and the code areas that call that function 
 | TSR1956 | `DeleteOperandRequired` | TS2790 | `delete_operand_required` | `tsox-checker/bridge/expressions` |
 | TSR1990 | `NoMatchingIndexSignature` | TS2537 | `no_matching_index_signature` | `tsox-checker/bridge/statements` |
 | TSR1991 | `SetAccessorInitializer` | TS1052 | `set_accessor_initializer` | `tsox-checker/bridge/statements` |
+| TSR1992 | `PrivateConstructorAccess` | TS2673 | `private_constructor_access` | `tsox-checker/bridge/accessibility` |
+| TSR1993 | `ProtectedConstructorAccess` | TS2674 | `protected_constructor_access` | `tsox-checker/bridge/accessibility` |
+| TSR1994 | `DynamicImportSpecifierNotString` | TS7036 | `dynamic_import_specifier_not_string` | `tsox-checker/bridge/expressions` |
 | TSR3000 | `UnaryBeforeExponent` | TS17006 | - | `tsox-checker/bridge/syntax_errors` |
 | TSR3001 | `ModifierOrder` | TS1029 | - | `tsox-checker/bridge/syntax_errors` |
 | TSR3002 | `ModifierRepeated` | TS1030 | - | `tsox-checker/bridge/syntax_errors` |

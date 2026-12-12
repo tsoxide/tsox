@@ -1476,21 +1476,27 @@ pub mod messages {
     pub fn dynamic_import_specifier_not_string(found: &str) -> DiagnosticMessage {
         DiagnosticMessage::new(
             DiagnosticCode::DynamicImportSpecifierNotString,
-            format!("Dynamic import's specifier must be of type 'string', but here has type '{found}'."),
+            format!(
+                "Dynamic import's specifier must be of type 'string', but here has type '{found}'."
+            ),
         )
     }
 
     pub fn private_constructor_access(class: &str) -> DiagnosticMessage {
         DiagnosticMessage::new(
             DiagnosticCode::PrivateConstructorAccess,
-            format!("Constructor of class '{class}' is private and only accessible within the class declaration."),
+            format!(
+                "Constructor of class '{class}' is private and only accessible within the class declaration."
+            ),
         )
     }
 
     pub fn protected_constructor_access(class: &str) -> DiagnosticMessage {
         DiagnosticMessage::new(
             DiagnosticCode::ProtectedConstructorAccess,
-            format!("Constructor of class '{class}' is protected and only accessible within the class declaration."),
+            format!(
+                "Constructor of class '{class}' is protected and only accessible within the class declaration."
+            ),
         )
     }
 

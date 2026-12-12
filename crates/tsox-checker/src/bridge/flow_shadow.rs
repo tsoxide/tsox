@@ -47,11 +47,11 @@ use super::narrow::{
     narrow_switch_default, switch_discriminant, without_repeated_tags,
 };
 use crate::arena::TypeId;
+use crate::check_options::{FlowMode, FlowOptions};
 use crate::flow::{
     Assignment, Assume, EdgeKind, FileFlow, FlowId, FlowKind, FlowNode, build_with_roots,
 };
 use crate::types::Type;
-use crate::check_options::{FlowMode, FlowOptions};
 
 thread_local! {
     static FLOW: Cell<FlowOptions> = const { Cell::new(FlowOptions::DEFAULT) };

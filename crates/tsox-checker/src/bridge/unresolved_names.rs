@@ -95,7 +95,6 @@ struct ClassFrame {
     member_is_static: bool,
 }
 
-
 impl Walker<'_, '_, '_, '_> {
     // A value name that nothing declares: no symbol, no library or project global, and not a
     // type either (a type used as a value is its own diagnostic, reported where the value is
@@ -207,12 +206,14 @@ impl Walker<'_, '_, '_, '_> {
         // The `Function` and `Object` members that every class constructor and instance has, as
         // the library declares them: tsc counts them when it looks for a member the name could
         // have meant.
-        let function_member = crate::bridge::expressions::spelling::interface_member_names(self.ctx, "Function")
-            .iter()
-            .any(|member| member == name);
-        let object_member = crate::bridge::expressions::spelling::interface_member_names(self.ctx, "Object")
-            .iter()
-            .any(|member| member == name);
+        let function_member =
+            crate::bridge::expressions::spelling::interface_member_names(self.ctx, "Function")
+                .iter()
+                .any(|member| member == name);
+        let object_member =
+            crate::bridge::expressions::spelling::interface_member_names(self.ctx, "Object")
+                .iter()
+                .any(|member| member == name);
         use crate::diagnostic_messages::messages;
         let innermost = self.class_frames.len().checked_sub(1)?;
         for (index, frame) in self.class_frames.iter().enumerate().rev() {

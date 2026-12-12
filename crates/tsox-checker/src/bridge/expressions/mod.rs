@@ -423,7 +423,8 @@ fn infer_expression_type_inner(
         Expression::AwaitExpression(await_expr) => {
             // The operand is what the await's context awaits: `return await {...}` in a
             // `Promise<Obj>` function types the literal as `Obj`, not as a `Promise` of it.
-            let inner = expected.map(|context| ctx.arena.promise_value_type(context).unwrap_or(context));
+            let inner =
+                expected.map(|context| ctx.arena.promise_value_type(context).unwrap_or(context));
             let prior = std::mem::replace(&mut ctx.contextual, inner);
             let operand = infer_expression_type(&await_expr.argument, scoping, ctx);
             ctx.contextual = prior;
