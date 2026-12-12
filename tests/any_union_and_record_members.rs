@@ -1,19 +1,24 @@
-use tsox::{FileId, Severity, UnitContext, Worker};
+#![cfg(feature = "module-resolution")]
+
+mod common;
+
+use tsox::Severity;
 
 // Two diagnostics that fired where tsc is silent, found in parts 05 and 06 of the
 // TypeScript corpus:
 //   TS2488  `const [, a] = x || []` with `x: any`: the union is `never[] | any`, which is `any`
 //   TS2349  `rec.hasOwnProperty(k)` on a Record: the method, not the Record's value type
 
+// The codes of the errors in `source`, checked in a project with the standard library.
 fn tsc_codes(source: &str) -> Vec<u32> {
-    let ctx = UnitContext::new(FileId::ROOT, "a.ts", source);
-    Worker::new()
-        .check_unit(&ctx)
-        .unwrap()
-        .diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .filter_map(|d| d.code.tsc_code())
+    // One directory per source: the tests run in parallel, so they cannot share one.
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(source, &mut hasher);
+    let test = format!("records-{:x}", std::hash::Hasher::finish(&hasher));
+    common::project_diagnostics(&test, source)
+        .into_iter()
+        .filter(|(severity, _)| *severity == Severity::Error)
+        .filter_map(|(_, code)| code)
         .collect()
 }
 

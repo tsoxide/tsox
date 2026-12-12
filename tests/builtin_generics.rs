@@ -1,8 +1,9 @@
-use tsox::{Diagnostic, DiagnosticCode, Severity, TypeChecker};
+mod common;
+
+use tsox::{Diagnostic, DiagnosticCode, Severity};
 
 fn check(fixture_source: &str, file_name: &str) -> Vec<Diagnostic> {
-    let checker = TypeChecker::new();
-    let result = checker.check_source(fixture_source, file_name);
+    let result = common::check_source(fixture_source, file_name);
     assert!(result.is_ok(), "fixture should at least parse: {result:?}");
     result
         .map(|checked| checked.diagnostics)

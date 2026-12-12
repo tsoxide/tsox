@@ -1,4 +1,6 @@
-use tsox::{CheckOptions, DiagnosticCode, FileId, Severity, TypeChecker, UnitContext, Worker};
+mod common;
+
+use tsox::{CheckOptions, DiagnosticCode, Severity};
 
 // Two flow checks that used to go quiet when the checker could not model a declared type.
 // TS2454 only needs to know the type cannot be `undefined`, which a class, interface or enum
@@ -7,9 +9,7 @@ use tsox::{CheckOptions, DiagnosticCode, FileId, Severity, TypeChecker, UnitCont
 // with tsc 6.0.3. Some shapes draw a "not yet checked" warning, so these look at errors only.
 
 fn errors(source: &str) -> Vec<(usize, String)> {
-    let result = TypeChecker::new()
-        .check_source(source, "case.ts")
-        .expect("should parse");
+    let result = common::check_source(source, "case.ts").expect("should parse");
     result
         .diagnostics
         .iter()
@@ -28,9 +28,7 @@ fn unassigned_lines(source: &str) -> Vec<usize> {
         strict_null_checks: true,
         ..CheckOptions::default()
     };
-    let mut worker = Worker::new();
-    let ctx = UnitContext::new(FileId::ROOT, "t.ts", source).with_options(options);
-    let outcome = worker.check_unit(&ctx).expect("the unit checks");
+    let outcome = common::check_source_with(source, "t.ts", options).expect("the unit checks");
     let mut found: Vec<usize> = outcome
         .diagnostics
         .iter()
@@ -225,9 +223,7 @@ fn unassigned_lines_in(source: &str, module_detection_force: bool) -> Vec<usize>
         module_detection_force,
         ..CheckOptions::default()
     };
-    let mut worker = Worker::new();
-    let ctx = UnitContext::new(FileId::ROOT, "t.ts", source).with_options(options);
-    let outcome = worker.check_unit(&ctx).expect("the unit checks");
+    let outcome = common::check_source_with(source, "t.ts", options).expect("the unit checks");
     let mut found: Vec<usize> = outcome
         .diagnostics
         .iter()
@@ -302,8 +298,8 @@ fn a_number_is_assignable_to_a_mixed_enum_and_to_a_union_with_an_enum() {
 #[ignore = "known gap: a generic type argument is not judged against its constraint (TS2344), because that gave 19 false positives over the corpus; see the commit that added the skip"]
 fn a_conditional_true_branch_satisfies_a_bound_its_check_type_was_tested_against() {
     let source = "type Parameters<T extends (...args: any) => any> = T extends (...args: infer P) => any ? P : never;\ntype A<V> = V extends (...a: any[]) => any ? Parameters<V> : never;\ntype B<T> = { [K in keyof T]: T[K] extends (...a: any[]) => void ? (...a: Parameters<T[K]>) => void : void };\ntype C<V> = V extends string ? never : Parameters<V>;\ntype D<V> = V extends string ? Parameters<V> : never;\ntype E<V> = V extends (() => any) ? Parameters<V[]> : never;\ntype U = [A<() => void>, B<{ f: () => void }>, C<number>, D<number>, E<() => void>];\n";
-    let ctx = UnitContext::new(FileId::ROOT, "t.ts", source).with_options(CheckOptions::default());
-    let outcome = Worker::new().check_unit(&ctx).expect("the unit checks");
+    let outcome = common::check_source_with(source, "t.ts", CheckOptions::default())
+        .expect("the unit checks");
     let lines: Vec<usize> = outcome
         .diagnostics
         .iter()

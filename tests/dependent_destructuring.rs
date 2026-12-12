@@ -1,19 +1,22 @@
-use tsox::{CheckOptions, FileId, UnitContext, Worker};
+#![cfg(feature = "module-resolution")]
+
+mod common;
+
+use tsox::Severity;
 
 // Destructured bindings that stay tied to each other (tsc 4.6): testing one narrows the others,
 // for an object pattern, a tuple pattern, and a generic parameter constrained to the union. A
 // union of tuples is also an ordinary destructuring source, with `undefined` where a member is
-// shorter.
+// shorter. Checked in a project with the standard library, so `String` members are the library's.
 
 fn count(source: &str) -> usize {
-    let mut worker = Worker::new();
-    let ctx = UnitContext::new(FileId::ROOT, "t.ts", source).with_options(CheckOptions::default());
-    worker
-        .check_unit(&ctx)
-        .expect("the unit checks")
-        .diagnostics
+    // One directory per source: the tests run in parallel, so they cannot share one.
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(source, &mut hasher);
+    let test = format!("destructuring-{:x}", std::hash::Hasher::finish(&hasher));
+    common::project_diagnostics(&test, source)
         .iter()
-        .filter(|d| d.severity == tsox::Severity::Error)
+        .filter(|(severity, _)| *severity == Severity::Error)
         .count()
 }
 

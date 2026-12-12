@@ -1,4 +1,8 @@
-use tsox::{FileId, Severity, UnitContext, Worker};
+mod common;
+
+use tsox::{FileId, Severity};
+
+use common::{UnitContext, Worker};
 
 // A generic function is instantiated against the signature it is compared with before
 // the two are related, as tsc does, so `<T>(x: T) => T` fits `(x: number) => number`.

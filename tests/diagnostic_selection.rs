@@ -1,4 +1,8 @@
-use tsox::{FileId, Severity, UnitContext, Worker};
+mod common;
+
+use tsox::{FileId, Severity};
+
+use common::{UnitContext, Worker};
 
 // The code and head line tsc chooses for a mismatch, not only whether a line is reported.
 

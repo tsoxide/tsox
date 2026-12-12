@@ -1,10 +1,12 @@
-use tsox::{DiagnosticCode, Severity, TypeChecker};
+mod common;
+
+use tsox::{DiagnosticCode, Severity};
 
 // A type parameter is narrowed by its constraint in a `typeof` test, as tsc does. An array literal
 // for a union of tuples is typed as a tuple. Expectations are tsc's; the fixtures use no lib types.
 
 fn errors(source: &str) -> Vec<(usize, DiagnosticCode)> {
-    let result = TypeChecker::new().check_source(source, "t.ts");
+    let result = common::check_source(source, "t.ts");
     result
         .map(|checked| checked.diagnostics)
         .unwrap_or_default()

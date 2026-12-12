@@ -1,4 +1,8 @@
-use tsox::{CheckOptions, FileId, UnitContext, Worker};
+mod common;
+
+use tsox::{CheckOptions, FileId};
+
+use common::{UnitContext, Worker};
 
 // A file's own `interface Promise<T>` adds members to the built-in Promise, which otherwise has a
 // fixed few (`then`, `catch`, `finally`); and `export = Name` / `export default Name` may name an

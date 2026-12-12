@@ -1,5 +1,7 @@
 #![cfg(feature = "module-resolution")]
 
+mod common;
+
 use std::fs;
 use std::path::Path;
 
@@ -16,9 +18,7 @@ fn errors(test: &str, source: &str) -> Vec<String> {
     fs::create_dir_all(&root).unwrap();
     let path = root.join("a.ts");
     fs::write(&path, source).unwrap();
-    let graph = ModuleGraph::build(&[path], &ModuleResolver::new())
-        .expect("the project builds")
-        .with_root(root);
+    let graph = common::project_graph(&root, &[path]);
     let report = check_project(&graph);
     let FileOutcome::Checked(diagnostics) = &report.files[0].outcome else {
         panic!("the file was not checked");

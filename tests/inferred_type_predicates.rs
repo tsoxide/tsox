@@ -1,4 +1,8 @@
-use tsox::{CheckOptions, FileId, UnitContext, Worker};
+mod common;
+
+use tsox::{CheckOptions, FileId};
+
+use common::{UnitContext, Worker};
 
 // TypeScript 5.5 inferred type predicates: a function without a return type whose one returned
 // expression narrows its parameter, and in the false branch leaves exactly the rest, is a guard.

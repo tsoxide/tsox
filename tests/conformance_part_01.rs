@@ -1,11 +1,13 @@
-use tsox::{Diagnostic, TypeChecker};
+mod common;
+
+use tsox::Diagnostic;
 
 // Cases from the first 500 files of the TypeScript repository's tests/cases (compiler, then
 // conformance, sorted by path), each reduced to what tsc accepts. Every one of these was a
 // false error before. A source that tsc rejects is not here; those are gaps, not false errors.
 
 fn check(source: &str) -> Vec<Diagnostic> {
-    let result = TypeChecker::new().check_source(source, "case.ts");
+    let result = common::check_source(source, "case.ts");
     assert!(result.is_ok(), "should parse: {result:?}");
     result.map(|c| c.diagnostics).unwrap_or_default()
 }

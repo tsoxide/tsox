@@ -1,11 +1,12 @@
 #![cfg(feature = "module-resolution")]
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use tsox::{
-    CheckOptions, FileId, FileOutcome, ModuleGraph, ModuleResolver, ProjectConfig, UnitContext,
-    Worker, check_project,
+    CheckOptions, FileId, FileOutcome, ModuleGraph, ModuleResolver, ProjectConfig, check_project,
 };
 
 // Problem: the checker had one fixed behavior, so a tsconfig that turned off
@@ -20,10 +21,7 @@ const UNREACHABLE: &str = "function f(): number {\n  return 1;\n  const x = 2;\n
 const CATCH: &str = "try {\n  throw 1;\n} catch (e) {\n  const n: number = e;\n}\n";
 
 fn count(source: &str, options: CheckOptions) -> usize {
-    let mut worker = Worker::new();
-    let ctx = UnitContext::new(FileId::ROOT, "t.ts", source).with_options(options);
-    worker
-        .check_unit(&ctx)
+    common::check_source_with(source, "t.ts", options)
         .expect("the unit checks")
         .diagnostics
         .iter()

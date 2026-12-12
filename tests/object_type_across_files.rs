@@ -1,5 +1,7 @@
 #![cfg(feature = "module-resolution")]
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -20,9 +22,7 @@ fn run(test: &str, files: &[(&str, &str)]) -> Checked {
         fs::write(&path, source).unwrap();
         paths.push(path);
     }
-    let graph = ModuleGraph::build(&paths, &ModuleResolver::new())
-        .expect("the project builds")
-        .with_root(root);
+    let graph = common::project_graph(&root, &paths);
     let report = check_project(&graph);
     Checked { graph, report }
 }

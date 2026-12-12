@@ -1,5 +1,7 @@
 #![cfg(feature = "module-resolution")]
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -33,9 +35,7 @@ fn write(test: &str, files: &[(&str, &str)]) -> (PathBuf, Vec<PathBuf>) {
 
 fn run(test: &str, files: &[(&str, &str)]) -> Checked {
     let (root, paths) = write(test, files);
-    let graph = ModuleGraph::build(&paths, &ModuleResolver::new())
-        .expect("the project builds")
-        .with_root(root);
+    let graph = common::project_graph(&root, &paths);
     let report = check_project(&graph);
     Checked { graph, report }
 }
@@ -44,9 +44,7 @@ fn run(test: &str, files: &[(&str, &str)]) -> Checked {
 // that needs more than that runs out of rounds.
 fn run_bounded(test: &str, files: &[(&str, &str)], max_cycle_rounds: usize) -> Checked {
     let (root, paths) = write(test, files);
-    let graph = ModuleGraph::build(&paths, &ModuleResolver::new())
-        .expect("the project builds")
-        .with_root(root);
+    let graph = common::project_graph(&root, &paths);
     let report = check_project_bounded(&graph, Some(max_cycle_rounds));
     Checked { graph, report }
 }
@@ -948,11 +946,41 @@ fn a_file_that_imports_a_cycle_sees_the_settled_exports() {
 
 // Step 7g: the report says which declarations of other files a file's check read, which
 // is what an incremental run needs to know a file does not depend on a change.
+// The declarations `file` read from the project. The library's own declarations are read too,
+// once the library is loaded (a `string` read reads `String`), and they are not the project's,
+// so they are left out.
 fn reads_of(project: &Checked, file: &str) -> Vec<tsox::DeclKey> {
+    const LIBRARY: &[&str] = &[
+        "Array",
+        "String",
+        "Number",
+        "Boolean",
+        "Object",
+        "Function",
+        "Promise",
+        "Symbol",
+        "BigInt",
+        "RegExp",
+        "Date",
+        "Error",
+        "Iterable",
+        "IterableIterator",
+        "ReadonlyArray",
+        "PromiseLike",
+        "CallableFunction",
+        "NewableFunction",
+        "TemplateStringsArray",
+    ];
+    let library: Vec<tsox::DeclKey> = LIBRARY.iter().map(|n| tsox::DeclKey::builtin(n)).collect();
     for report in &project.report.files {
         let path = project.graph.files().path(report.file_id).unwrap();
         if path.file_name().unwrap().to_string_lossy() == file {
-            return report.reads.clone();
+            return report
+                .reads
+                .iter()
+                .filter(|key| !library.contains(key))
+                .cloned()
+                .collect();
         }
     }
     panic!("{file} is not in the report");
