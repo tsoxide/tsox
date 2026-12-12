@@ -10,7 +10,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use tsox::{Diagnostic, LineIndex, Severity, TypeChecker};
+use tsox::{Diagnostic, LineIndex, Severity};
+#[cfg(not(feature = "module-resolution"))]
+use tsox::TypeChecker;
 
 // mimalloc runs only in this binary, and only in a build with the `mimalloc` feature. It
 // is set here and not in the library because a library that chose a global allocator
@@ -21,8 +23,8 @@ use tsox::{Diagnostic, LineIndex, Severity, TypeChecker};
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-// `flat` and `cycles` only change behavior in a build with the `module-resolution`
-// feature; a build without it always checks each file on its own.
+// `cycles` only changes behavior in a build with the `module-resolution` feature. `flat` checks
+// cold in either build; a build without `module-resolution` checks each file on its own anyway.
 #[cfg_attr(not(feature = "module-resolution"), allow(dead_code))]
 struct Options {
     project: String,
@@ -143,12 +145,32 @@ fn main_inner() -> ExitCode {
         }
     };
 
+    // `--flat` is the cold batch check: the same graph and checker as the default, with no
+    // library cache and no query layer, so nothing from an earlier run can change its answer.
+    if options.flat && options.incremental {
+        eprintln!("error: --flat is a cold batch check; it cannot be combined with --incremental or --watch");
+        return ExitCode::from(2);
+    }
+    if options.flat
+        && args
+            .iter()
+            .any(|arg| arg == "--lib-cache" || arg.starts_with("--lib-cache="))
+    {
+        eprintln!("error: --flat checks cold and takes no --lib-cache");
+        return ExitCode::from(2);
+    }
+
     TSC_CODES.store(
         args.iter().any(|arg| arg == "--tsc-codes"),
         Ordering::Relaxed,
     );
 
-    match cache_dir::choose(&args, &|name| env::var_os(name)) {
+    let cache = if options.flat {
+        cache_dir::Choice::Off
+    } else {
+        cache_dir::choose(&args, &|name| env::var_os(name))
+    };
+    match cache {
         cache_dir::Choice::Off => {}
         cache_dir::Choice::Explicit(dir) => {
             if let Err(message) = install_lib_cache(&dir) {
@@ -374,9 +396,6 @@ fn run(
     options: &Options,
     config: Option<&tsox::ProjectConfig>,
 ) -> Result<Tally, String> {
-    if options.flat {
-        return Ok(tsox::with_deep_stack(|| check_flat(files, options.flow)));
-    }
     if options.incremental {
         return check_incremental(options, config);
     }
@@ -463,6 +482,7 @@ fn run(files: &[PathBuf], options: &Options) -> Result<Tally, String> {
 
 // One file at a time with no knowledge of the others, which is what every build did
 // before the module graph and is all a build without `module-resolution` can do.
+#[cfg(not(feature = "module-resolution"))]
 fn check_flat(files: &[PathBuf], flow: tsox::FlowOptions) -> Tally {
     let checker = TypeChecker::new();
     let mut tally = Tally {
@@ -802,9 +822,9 @@ fn print_help() {
          include/exclude/files select, resolving imports with its\n                         \
          paths, baseUrl, extends and references. If the config cannot\n                         \
          be read, warn and check every .ts/.tsx file under its directory.\n    \
-         --flat              Check each file on its own, without the module graph.\n                         \
-         The only mode in a build without the `module-resolution`\n                         \
-         feature.\n    \
+         --flat              Check cold, as one batch: the same result as the default, with\n                         \
+         no library cache and no incremental state. A build without the\n                         \
+         `module-resolution` feature checks each file on its own.\n    \
          --cycles            Print each import cycle (module graph builds only).\n    \
          --partial           Print each file whose exports are partial, and why, then a\n                         \
          summary by reason with the project files each one reaches\n                         \
