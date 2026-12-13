@@ -434,6 +434,32 @@ pub(super) fn infer_new_expression_type(
         return ctx.arena.alloc_promise(value);
     }
 
+    // `new Map<K, V>()`, `new Set<T>()`, `new WeakMap<K, V>()` and `new WeakSet<T>()` with the type
+    // arguments written: the library's constructor is not modelled, so the result was `any` and
+    // an assignment of it narrowed nothing. It is the library's interface with those arguments.
+    // With the arguments left to inference the result stays `any`, as before.
+    if let Expression::Identifier(callee_ident) = &new_expr.callee
+        && let Some(arity) = match callee_ident.name.as_str() {
+            "Map" | "WeakMap" => Some(2),
+            "Set" | "WeakSet" => Some(1),
+            _ => None,
+        }
+        && explicit_type_args.len() == arity
+        && resolve_symbol_id(callee_ident, scoping).is_none()
+        && let Some(instance) = ctx.namespace.interface_instance(
+            callee_ident.name.as_str(),
+            &explicit_type_args,
+            &mut ctx.arena,
+        )
+    {
+        for argument in &new_expr.arguments {
+            if let Some(expression) = argument.as_expression() {
+                infer_expression_type(expression, scoping, ctx);
+            }
+        }
+        return instance;
+    }
+
     // Problem: a function with no construct signature (`var Inner = function () {}`, a plain
     // `function F() {}`) used with `new` was typed as what it returns, `void`, so every member
     // read on the result was reported missing.
@@ -1197,7 +1223,20 @@ fn check_callable(
     // The type the call is expected to produce is evidence for a parameter that only the
     // return type mentions (`const a: string[] = mk()` for `mk<T>(): T[]`). It is the
     // weakest kind, so any argument decides first (tsc's InferencePriority.ReturnType).
+    // Not for a call whose every type parameter is constrained and mentioned by no parameter: that
+    // is a type guard overload (`filter<S extends T>(p: (v: T) => v is S): S[]`, the guard erased
+    // to `boolean`), which tsc only considers for a callback that is a guard. The constraint
+    // decides it instead.
+    let guard_only = !function_type.params.is_empty()
+        && !function_type.type_params.is_empty()
+        && function_type.type_params.iter().all(|tp| {
+            tp.constraint.is_some()
+                && !function_type.params.iter().any(|p| {
+                    GenericSolver::mentions_any_param(&ctx.arena, p.type_id, &[tp.id])
+                })
+        });
     if let Some(expected) = return_context
+        && !guard_only
         && !GenericSolver::contains_type_param(&ctx.arena, expected)
         && GenericSolver::contains_type_param(&ctx.arena, function_type.return_type)
     {
@@ -1326,6 +1365,18 @@ fn check_callable(
             let default =
                 GenericSolver::substitute_bound_type_params(&mut ctx.arena, default, &bindings);
             bindings.push((parameter.id, default));
+        } else if let Some(constraint) = parameter.constraint
+            && !function_type.params.iter().any(|p| {
+                GenericSolver::mentions_any_param(&ctx.arena, p.type_id, &[parameter.id])
+            })
+        {
+            // Mentioned by no parameter, so no argument can inform it (a type guard's `S` is
+            // erased to `boolean`): tsc takes the constraint.
+            let constraint =
+                GenericSolver::substitute_bound_type_params(&mut ctx.arena, constraint, &bindings);
+            if !GenericSolver::contains_type_param(&ctx.arena, constraint) {
+                bindings.push((parameter.id, constraint));
+            }
         }
     }
 
