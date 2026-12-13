@@ -19,15 +19,14 @@ workspace = true
 
 [features]
 # `insight-soundness` needs the item tree, which is behind this feature of the checker.
-inspect = ["tsox/inspect"]
-insight = ["tsox/insight"]
-inspect-project = ["tsox/inspect", "tsox/module-resolution"]
+inspect-analysis = ["tsox/inspect-analysis"]
+inspect-project = ["tsox/inspect-analysis", "tsox/module-resolution"]
 inspect-driver = ["inspect-project", "tsox/incremental"]
 
 [[bin]]
 name = "insight-soundness"
 path = "src/bin/insight-soundness.rs"
-required-features = ["inspect"]
+required-features = ["inspect-analysis"]
 
 [dependencies]
 serde = { workspace = true }

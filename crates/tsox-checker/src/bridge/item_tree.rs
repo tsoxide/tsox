@@ -1046,7 +1046,7 @@ mod tests {
         assert_eq!(method(&before), method(&private));
     }
 
-    /// `cargo test -p tsox-checker --features insight --release item_tree::tests::scaling -- --ignored --nocapture`
+    /// `cargo test -p tsox-checker --features inspect-analysis --release item_tree::tests::scaling -- --ignored --nocapture`
     #[test]
     #[ignore = "timing, not a check"]
     fn scaling() {

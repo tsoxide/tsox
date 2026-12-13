@@ -3,7 +3,6 @@
 //
 //   tsox inspect outline <file>             items with kind and hashes
 //   tsox inspect deps <file> <item>         what <item> reads, and what reads it (transitively)
-//   tsox inspect effects <file>             what each function does beyond returning: I/O, throws, async
 //   tsox inspect diff <old-file> <new-file> what an edit changes, and what must be checked again
 
 use std::fs;
@@ -12,7 +11,7 @@ use std::process::ExitCode;
 use tsox::inspect as insight;
 use tsox::inspect::{Item, ItemKind};
 
-const USAGE: &str = "usage:\n  tsox inspect outline <file> [--hashes]\n  tsox inspect deps <file> <item>\n  tsox inspect effects <file>\n  tsox inspect diff <old-file> <new-file>\n  tsox inspect impact <old-file> <new-file> <other-file>...\n";
+const USAGE: &str = "usage:\n  tsox inspect outline <file> [--hashes]\n  tsox inspect deps <file> <item>\n  tsox inspect diff <old-file> <new-file>\n  tsox inspect impact <old-file> <new-file> <other-file>...\n";
 
 pub fn run(args: &[String]) -> ExitCode {
     let result = match args
@@ -25,7 +24,6 @@ pub fn run(args: &[String]) -> ExitCode {
         ["outline", file, "--hashes"] => {
             read(file).map(|(source, items)| outline(&source, &items, true))
         }
-        ["effects", file] => read(file).and_then(|(source, _)| effects(file, &source)),
         ["deps", file, item] => items(file).map(|items| deps(&items, item)),
         ["diff", old, new] => items(old).and_then(|old| items(new).map(|new| diff(&old, &new))),
         ["impact", old, new, others @ ..] if !others.is_empty() => impact(old, new, others),
@@ -224,111 +222,31 @@ fn impact(old: &str, new: &str, others: &[&str]) -> Result<String, String> {
     } else {
         list("exported names changed", &changed)
     };
+    let hits = std::cell::Cell::new(0usize);
     for other in others {
         let (source, items) = read(other)?;
         let imports =
             insight::imports_of_source(&source, other).map_err(|e| format!("{other}: {e}"))?;
         let dir = Path::new(other).parent().unwrap_or(Path::new(""));
         let affected = insight::impacted(&items, &imports, &changed, |specifier| {
-            specifier.starts_with('.') && normal(&dir.join(specifier)) == target
+            let matched = specifier.starts_with('.') && normal(&dir.join(specifier)) == target;
+            if matched {
+                hits.set(hits.get() + 1);
+            }
+            matched
         });
         if !affected.is_empty() {
             out.push_str(&list(&format!("re-check in {other}"), &affected));
         }
+    }
+    if !changed.is_empty() && hits.get() == 0 {
+        out.push_str(&format!(
+            "note: no other file imports {} by a path that resolves to it. Importers are matched by the edited file's path, so check that the edited file sits where they import it.\n",
+            target.display()
+        ));
     }
     Ok(out)
 }
 
 // Each function in a sentence a reader can take in at a glance: what it does beyond returning,
 // where, and (when nothing is known) which call stops us from saying.
-fn effects(file: &str, source: &str) -> Result<String, String> {
-    use tsox::insight_effects::{Confidence, Effect, Verdict};
-    let all = tsox::insight_effects::effects_of_source(source, file)
-        .map_err(|error| format!("{file}: {error}"))?;
-    let text = |span: (u32, u32)| {
-        let slice = &source[span.0 as usize..(span.1 as usize).min(source.len())];
-        let first = slice.lines().next().unwrap_or("").trim();
-        let call = first.split('(').next().unwrap_or(first).trim();
-        format!("`{call}(...)`")
-    };
-    let mut out = String::new();
-    let (mut effectful, mut none, mut unknown) = (0, 0, 0);
-    for function in &all {
-        let headline = match function.verdict {
-            Verdict::Effectful => {
-                effectful += 1;
-                "has side effects"
-            }
-            Verdict::NoKnownEffects => {
-                none += 1;
-                "no side effects found (not proof it is pure)"
-            }
-            Verdict::Unknown => {
-                unknown += 1;
-                "unknown: some calls cannot be classified"
-            }
-        };
-        out.push_str(&format!(
-            "{}{} (line {}): {headline}\n",
-            function.label,
-            if function.is_async { " [async]" } else { "" },
-            line_of(source, function.span.0)
-        ));
-        for fact in &function.facts {
-            let what = match fact.effect {
-                Effect::NeverReturns => "never returns (declared `never`)",
-                Effect::AlwaysThrows => "always throws an error",
-                Effect::MayThrow => "can throw an error",
-                Effect::AsyncExecution => "starts async work it does not wait for here",
-                Effect::ConsoleOutput => "prints to the console",
-                Effect::Network => "makes a network request",
-                Effect::FileRead => "reads a file or folder",
-                Effect::FileWrite => "writes, changes or deletes a file or folder",
-                Effect::InvokesCallbackParam => continue,
-            };
-            let via = fact
-                .via
-                .as_deref()
-                .map_or(String::new(), |v| format!(", through `{v}`"));
-            let maybe = if fact.confidence == Confidence::Possible {
-                " (possibly)"
-            } else {
-                ""
-            };
-            out.push_str(&format!(
-                "  - {what}{maybe}{via}, line {}\n",
-                line_of(source, fact.span.0)
-            ));
-        }
-        if function.verdict == Verdict::Unknown
-            || (function.verdict == Verdict::Effectful && !function.unknown_because.is_empty())
-        {
-            let lead = if function.verdict == Verdict::Unknown {
-                "unknown: it calls"
-            } else {
-                "may do more: it also calls"
-            };
-            for call in function.unknown_because.iter().take(3) {
-                let why = match &call.via {
-                    Some(name) => format!("`{name}`, whose effects are also unknown"),
-                    None => format!("{}, whose effects are not known", text(call.span)),
-                };
-                out.push_str(&format!(
-                    "  - {lead} {why}, line {}\n",
-                    line_of(source, call.span.0)
-                ));
-            }
-            if function.unknown_because.len() > 3 {
-                out.push_str(&format!(
-                    "  - ...and {} more\n",
-                    function.unknown_because.len() - 3
-                ));
-            }
-        }
-    }
-    out.push_str(&format!(
-        "\n{} functions: {effectful} with side effects, {none} with none found, {unknown} unknown. \"None found\" is not proof the function is pure.\n",
-        all.len()
-    ));
-    Ok(out)
-}

@@ -117,6 +117,7 @@ pub(super) fn infer_call_expression_type(
         }
     }
     let refined = refine_by_type_guard(call, scoping, ctx, result);
+    #[cfg(feature = "insight-effects")]
     if crate::bridge::experiments::enabled() {
         ctx.call_results.push((call.callee.span().start, refined));
     }

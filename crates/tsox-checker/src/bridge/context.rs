@@ -66,8 +66,10 @@ pub struct CheckContext<'ast, 'src> {
     pub options: crate::check_options::CheckOptions,
     /// The options this unit has read (see `CheckContext::option`).
     pub options_read: std::cell::Cell<crate::check_options::OptionReads>,
-    /// Experiment: discarded calls read from the checked types (`experiments` feature).
+    #[cfg(feature = "insight-effects")]
+    /// Experiment: discarded calls read from the checked types (`insight-effects` feature).
     pub typed_calls: Vec<crate::bridge::experiments::typed::TypedCall>,
+    #[cfg(feature = "insight-effects")]
     /// Experiment: the result type of every call expression, keyed by its callee's start.
     pub call_results: Vec<(u32, crate::arena::TypeId)>,
     /// Constant members of the enums declared so far: (enum, member, value), in source order.
@@ -620,7 +622,9 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
             jsx_intrinsics_absent: false,
             options: crate::check_options::CheckOptions::default(),
             options_read: std::cell::Cell::new(crate::check_options::OptionReads::none()),
+            #[cfg(feature = "insight-effects")]
             typed_calls: Vec::new(),
+            #[cfg(feature = "insight-effects")]
             call_results: Vec::new(),
             flow_reads: Vec::new(),
             enum_values: Vec::new(),

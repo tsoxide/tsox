@@ -1,6 +1,6 @@
 //! The cross-file plan against the project checker: after a signature edit in one file, every
 //! diagnostic that appears or disappears in another file lies in an item `impacted` names.
-#![cfg(all(feature = "module-resolution", feature = "inspect"))]
+#![cfg(all(feature = "module-resolution", feature = "inspect-analysis"))]
 
 use std::collections::BTreeSet;
 use std::fs;

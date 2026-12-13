@@ -8,9 +8,8 @@ mod declare;
 mod decorators;
 mod duplicate_members;
 mod duplicates;
-#[cfg(feature = "insight")]
-pub mod effects;
 mod expando;
+#[cfg(feature = "insight-effects")]
 pub mod experiments;
 mod exports;
 mod expressions;
@@ -18,7 +17,7 @@ pub mod flow;
 pub mod flow_shadow;
 mod implicit_any;
 mod imports;
-#[cfg(feature = "inspect")]
+#[cfg(feature = "inspect-analysis")]
 pub mod item_tree;
 pub(crate) mod lazy;
 mod lib_declarations;
@@ -72,7 +71,8 @@ pub struct CheckMetrics {
     pub arena: TypeArenaStats,
     pub queries: QueryStats,
     pub namespace: NamespaceStats,
-    /// Experiment: discarded calls read from the checked types (`experiments` feature).
+    #[cfg(feature = "insight-effects")]
+    /// Experiment: discarded calls read from the checked types (`insight-effects` feature).
     pub typed_calls: Vec<experiments::typed::TypedCall>,
 }
 
@@ -178,6 +178,7 @@ pub fn check_file(
     }
     // Effects layer (`TSOX_EFFECTS`): reads the checked types of discarded calls and reports each
     // function's v1 call effects. It only adds warnings; with the switch off it does nothing.
+    #[cfg(feature = "insight-effects")]
     if experiments::enabled() {
         let calls = experiments::typed::observe(
             &program,
@@ -541,6 +542,7 @@ fn publish(ctx: &mut CheckContext<'_, '_>) -> (Vec<Diagnostic>, CheckMetrics) {
         arena: ctx.arena.stats(),
         queries: ctx.relation_cache.stats(),
         namespace: ctx.namespace.stats(),
+        #[cfg(feature = "insight-effects")]
         typed_calls: std::mem::take(&mut ctx.typed_calls),
     };
     tracing::info!(

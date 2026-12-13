@@ -5,7 +5,7 @@
 //! the plan says to check again. A diagnostic outside the plan is a missed dependency: the plan
 //! would have left stale output. A diagnostic outside every item is counted apart.
 //!
-//!   cargo run --release -p tsox-xtask --features inspect --bin insight-soundness -- \
+//!   cargo run --release -p tsox-xtask --features inspect-analysis --bin insight-soundness -- \
 //!       [--files N] [--seed S] [--corpus DIR]
 //!
 //! Everything runs in process, through the same entry points the CLI uses.
