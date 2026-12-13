@@ -1767,7 +1767,6 @@ mod tests {
     // expected result, and the ones that fail show the current defect.
 
     #[test]
-    #[ignore = "defect: a conditional call is propagated as AlwaysThrows; docs/experimental.md"]
     fn a_call_under_a_condition_does_not_make_the_caller_always_throw() {
         // `fail` always throws, but `f` calls it only when `x > 0`, so `f` may return normally.
         let summaries = summaries_of(
@@ -1785,7 +1784,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "defect: NeverReturns is recorded on callers, not on the declaration"]
     fn a_function_declared_never_records_never_returns_on_its_declaration() {
         // The declared type says the function never returns; that fact belongs on the declaration.
         let summaries = summaries_of("function fail(): never { throw new Error(); }\n");

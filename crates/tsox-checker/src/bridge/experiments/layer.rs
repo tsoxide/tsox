@@ -89,7 +89,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "defect: method calls are not classified from the receiver type"]
     fn a_method_call_on_a_typed_receiver_is_classified_from_its_type() {
         // `lines.join` is a method of the array type the checker knows `lines` has, so it is
         // classified. The only other call, `console.log`, is known. Nothing is left unclassified,
