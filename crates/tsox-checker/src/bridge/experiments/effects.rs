@@ -1762,4 +1762,42 @@ mod tests {
     fn assigning_a_property_of_a_local_object_is_not_reported() {
         assert_eq!(facts_of("const o = { a: 1 };\no.a = 2;\n"), vec![]);
     }
+
+    // Unit tests for behaviour the layer must have. Written before the fix: they describe the
+    // expected result, and the ones that fail show the current defect.
+
+    #[test]
+    #[ignore = "defect: a conditional call is propagated as AlwaysThrows; docs/experimental.md"]
+    fn a_call_under_a_condition_does_not_make_the_caller_always_throw() {
+        // `fail` always throws, but `f` calls it only when `x > 0`, so `f` may return normally.
+        let summaries = summaries_of(
+            "function fail(): never { throw new Error(); }\nfunction f(x: number) {\n  if (x > 0) {\n    fail();\n  }\n}\n",
+        );
+        let f = summaries
+            .iter()
+            .find(|s| s.0 == "f")
+            .expect("f is summarised");
+        assert!(
+            !f.3.contains(&Effect::Control(ControlEffect::AlwaysThrows)),
+            "f must not be reported as always throwing: {:?}",
+            f.3
+        );
+    }
+
+    #[test]
+    #[ignore = "defect: NeverReturns is recorded on callers, not on the declaration"]
+    fn a_function_declared_never_records_never_returns_on_its_declaration() {
+        // The declared type says the function never returns; that fact belongs on the declaration.
+        let summaries = summaries_of("function fail(): never { throw new Error(); }\n");
+        let fail = summaries
+            .iter()
+            .find(|s| s.0 == "fail")
+            .expect("fail is summarised");
+        assert!(
+            fail.3
+                .contains(&Effect::Contract(ContractEffect::NeverReturns)),
+            "fail must carry NeverReturns: {:?}",
+            fail.3
+        );
+    }
 }

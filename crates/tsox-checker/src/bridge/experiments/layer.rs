@@ -87,4 +87,20 @@ mod tests {
         assert!(found[0].contains("'read'"), "{found:?}");
         assert!(found[0].contains("FileRead"), "{found:?}");
     }
+
+    #[test]
+    #[ignore = "defect: method calls are not classified from the receiver type"]
+    fn a_method_call_on_a_typed_receiver_is_classified_from_its_type() {
+        // `lines.join` is a method of the array type the checker knows `lines` has, so it is
+        // classified. The only other call, `console.log`, is known. Nothing is left unclassified,
+        // so the verdict is effectful, not unknown.
+        enable_for_current_thread(true);
+        let found = codes(
+            "export function f(lines: string[]): void {\n  console.log(lines.join(\",\"));\n}\n",
+        );
+        enable_for_current_thread(false);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("is effectful"), "{found:?}");
+        assert!(found[0].contains("0 call(s) not classified"), "{found:?}");
+    }
 }
