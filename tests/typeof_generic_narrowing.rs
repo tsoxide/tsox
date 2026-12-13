@@ -79,7 +79,7 @@ fn a_truthiness_check_on_a_property_holds_for_a_name_destructured_from_its_root(
 // make the code after the pattern unreachable.
 #[test]
 fn a_throwing_destructuring_default_does_not_make_the_code_after_it_unreachable() {
-    let source = "const data = { param: 'value' };\nconst { param = (() => { throw new Error('x'); })() } = data;\nconsole.log(param);\n";
+    let source = "const data = { param: 'value' };\nconst { param = (() => { throw new Error('x'); })() } = data;\nexport { param };\n";
     let found = errors(source);
     assert!(found.is_empty(), "{found:?}");
 }

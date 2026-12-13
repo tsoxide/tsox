@@ -123,9 +123,17 @@ fn string_methods_are_found() {
     let found = errors(
         "declare const s: string;\nconst a = s.startsWith('a');\nconst b = s.split(',').length;\n\
          const c = 'x'.padStart(3, '0');\nconst d = s.replace('a', 'b').trim().toUpperCase();\n\
-         const e = s.slice(1);\nconst f = s.indexOf('a', 2) + 1;\nconst g = s.at(0);\n",
+         const e = s.slice(1);\nconst f = s.indexOf('a', 2) + 1;\n",
     );
     assert!(found.is_empty(), "{found:?}");
+}
+
+// `at` is in the ES2022 library, not the default es2020 one. tsc reports it the same way.
+#[test]
+fn a_string_method_from_a_later_library_is_reported_as_tsc_does() {
+    let found = errors("declare const s: string;\nconst g = s.at(0);\n");
+    let codes: Vec<_> = found.iter().map(|(code, _)| *code).collect();
+    assert_eq!(codes, [Some(2550)], "{found:?}");
 }
 
 #[test]

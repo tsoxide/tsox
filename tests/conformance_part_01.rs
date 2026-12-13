@@ -188,6 +188,10 @@ fn a_standalone_import_of_a_declared_module_is_not() {
         "declare module \"m\" { export const x: number; }\n\
          import { x } from \"m\";\nexport const y: number = x;\n",
     );
+    // tsc agrees: in a module file this is an augmentation of a module that
+    // cannot be found (TS2664 + TS2307), so only the ambient (script) form resolves.
+    assert!(diags.iter().any(|d| d.message.contains("Cannot find module")), "{diags:?}");
+    let diags = check("declare module \"m\" { export const x: number; }\nvar y: typeof import(\"m\");\n");
     assert!(
         !diags
             .iter()

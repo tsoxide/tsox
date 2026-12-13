@@ -196,12 +196,12 @@ mod settings_tests {
 
     #[test]
     fn the_settings_that_change_an_answer_change_the_fingerprint() {
-        let default = settings_fingerprint();
+        let default = settings_fingerprint(FlowOptions::default());
         use_overlay_only_for_current_thread(true);
-        let overlay = settings_fingerprint();
+        let overlay = settings_fingerprint(FlowOptions::default());
         use_overlay_only_for_current_thread(false);
         enable_for_current_thread(true);
-        let shadow = settings_fingerprint();
+        let shadow = settings_fingerprint(FlowOptions::default());
         enable_for_current_thread(false);
         assert_ne!(default, overlay);
         assert_ne!(default, shadow);

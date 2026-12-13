@@ -316,6 +316,7 @@ mod read_tests {
             module_is_es: true,
             module_detection_force: true,
             experimental_decorators: true,
+            flow: FlowOptions::default(),
         };
         for field in OptionField::ALL {
             assert!(names.insert(field.name()));
