@@ -16,8 +16,16 @@ fn a_package_only_node_path_holds_is_still_a_missing_module() {
     let _ = fs::remove_dir_all(&dir);
     let global = dir.join("global").join("somepkg");
     fs::create_dir_all(&global).unwrap();
-    fs::write(global.join("package.json"), r#"{"name":"somepkg","types":"index.d.ts"}"#).unwrap();
-    fs::write(global.join("index.d.ts"), "export declare const value: number;\n").unwrap();
+    fs::write(
+        global.join("package.json"),
+        r#"{"name":"somepkg","types":"index.d.ts"}"#,
+    )
+    .unwrap();
+    fs::write(
+        global.join("index.d.ts"),
+        "export declare const value: number;\n",
+    )
+    .unwrap();
     let project = dir.join("project");
     fs::create_dir_all(&project).unwrap();
     fs::write(

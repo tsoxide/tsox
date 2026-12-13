@@ -474,7 +474,8 @@ pub(in crate::bridge) fn fit_of_candidate(
                 let default =
                     GenericSolver::substitute_bound_type_params(&mut ctx.arena, default, &bindings);
                 bindings.push((parameter.id, default));
-            }            // Nothing to infer it from: tsc takes the constraint (`filter<S extends T>` on a
+            }
+            // Nothing to infer it from: tsc takes the constraint (`filter<S extends T>` on a
             // callback that is no type guard gives `T[]`, not `S[]`).
             else if let Some(constraint) = parameter.constraint {
                 let constraint = GenericSolver::substitute_bound_type_params(

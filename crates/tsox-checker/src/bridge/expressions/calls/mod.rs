@@ -1231,9 +1231,10 @@ fn check_callable(
         && !function_type.type_params.is_empty()
         && function_type.type_params.iter().all(|tp| {
             tp.constraint.is_some()
-                && !function_type.params.iter().any(|p| {
-                    GenericSolver::mentions_any_param(&ctx.arena, p.type_id, &[tp.id])
-                })
+                && !function_type
+                    .params
+                    .iter()
+                    .any(|p| GenericSolver::mentions_any_param(&ctx.arena, p.type_id, &[tp.id]))
         });
     if let Some(expected) = return_context
         && !guard_only
@@ -1366,9 +1367,10 @@ fn check_callable(
                 GenericSolver::substitute_bound_type_params(&mut ctx.arena, default, &bindings);
             bindings.push((parameter.id, default));
         } else if let Some(constraint) = parameter.constraint
-            && !function_type.params.iter().any(|p| {
-                GenericSolver::mentions_any_param(&ctx.arena, p.type_id, &[parameter.id])
-            })
+            && !function_type
+                .params
+                .iter()
+                .any(|p| GenericSolver::mentions_any_param(&ctx.arena, p.type_id, &[parameter.id]))
         {
             // Mentioned by no parameter, so no argument can inform it (a type guard's `S` is
             // erased to `boolean`): tsc takes the constraint.

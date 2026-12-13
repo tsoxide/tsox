@@ -551,9 +551,9 @@ pub fn resolve_ts_type(
         // collection like `complexRecursiveCollections` exponential.
         // It is kept as a parameter of its own, which the member lookup binds to the receiver
         // (`xs.sort()` is the array it sorted); a path that does not bind it reads it as `any`.
-        TSType::TSThisType(_) if namespace.this_reads_as_any() => Some(
-            arena.alloc(Type::GenericParameter(crate::types::polymorphic_this_id(), "this".into(), None)),
-        ),
+        TSType::TSThisType(_) if namespace.this_reads_as_any() => Some(arena.alloc(
+            Type::GenericParameter(crate::types::polymorphic_this_id(), "this".into(), None),
+        )),
 
         _ => None,
     }
