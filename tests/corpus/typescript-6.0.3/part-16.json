@@ -478,7 +478,7 @@
 "conformance__jsdoc__errorIsolation.ts": {"v":"MATCH","lines":[{"line":6,"result":"exact","tsox":["TS7006 Parameter '_' implicitly has an 'any' type."],"tsc":["TS7006 Parameter '_' implicitly has an 'any' type."]}]},
 "conformance__jsdoc__errorOnFunctionReturnType.ts": {"v":"MATCH","lines":[]},
 "conformance__jsdoc__exportedAliasedEnumTag.ts": {"v":"MATCH","lines":[{"line":5,"result":"exact","tsox":["TS2591 Cannot find name 'module'. Do you need to install type definitions for node? Try `npm i --save-dev @types/node` and then add 'node' to the types field in your tsconfig."],"tsc":["TS2591 Cannot find name 'module'. Do you need to install type definitions for node? Try `npm i --save-dev @types/node` and then add 'node' to the types field in your tsconfig."]},{"line":8,"result":"exact","tsox":["TS2339 Property 'Type' does not exist on type '{}'."],"tsc":["TS2339 Property 'Type' does not exist on type '{}'."]}]},
-"conformance__jsdoc__extendsTag1.ts": {"v":"MATCH","lines":[]},
+"conformance__jsdoc__extendsTag1.ts": {"v":"FALSE POSITIVE","lines":[{"line":11,"result":"fp","tsox":["TS2314 Generic type 'Set<T>' requires 1 type argument(s)."],"tsc":[]}]},
 "conformance__jsdoc__extendsTag2.ts": {"v":"MATCH","lines":[]},
 "conformance__jsdoc__extendsTag3.ts": {"v":"MATCH","lines":[]},
 "conformance__jsdoc__extendsTag4.ts": {"v":"MATCH","lines":[]},
