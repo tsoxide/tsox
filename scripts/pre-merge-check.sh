@@ -20,6 +20,9 @@ cargo test -p tsox-checker
 echo "pre-merge: experimental build"
 cargo test -p tsox-checker --features experimental
 
+echo "pre-merge: inspection tests (root crate)"
+cargo test --features experimental --test insight_impact
+
 echo "pre-merge: CLI in both configurations"
 cargo check -p tsox-cli
 cargo check -p tsox-cli --features experimental
