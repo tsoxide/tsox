@@ -154,9 +154,10 @@ fn bind_project_globals<'ast>(
         .map(|name| name.to_string())
         .collect();
     // Member lookup reads these interfaces without the program naming them: `string[]` and
-    // `"a".length` reference no `Array` or `String` identifier, so they are bound here too.
+    // `"a".length` reference no `Array` or `String` identifier, and `import("./a")` makes a
+    // `Promise` without writing one, so they are bound here too.
     for name in [
-        "Array", "String", "Number", "Boolean", "BigInt", "Object", "Function",
+        "Array", "String", "Number", "Boolean", "BigInt", "Object", "Function", "Promise",
     ] {
         if !names.iter().any(|n| n == name) {
             names.push(name.to_string());
@@ -361,6 +362,9 @@ pub(super) fn merge_own_global_interfaces<'ast>(
             continue;
         };
         if let Some(merged) = merge_imported_object_shapes(&mut ctx.arena, local, imported) {
+            // The joined shape is still `String` (or whatever the name is) in a message.
+            let slot = ctx.arena.alloc_name(&name);
+            let merged = ctx.arena.alloc_named(slot, merged);
             ctx.namespace.insert_resolved(&name, merged);
         }
     }
@@ -918,31 +922,37 @@ fn module_object<'ast>(
     if source.module_exports(specifier) != (ModuleExports::Known { complete: true }) {
         return None;
     }
+    // `default` is not among `export_all`'s names, so a module that has one is not described by
+    // them: the object would report `ns.default` as missing.
+    if !source.export_keys(specifier, "default").is_empty() {
+        return None;
+    }
     let mut properties: Vec<PropertyEntry> = Vec::new();
     for (name, key) in source.export_all(specifier) {
+        // A value export this object cannot carry (`export default "x"`, a class, a namespace)
+        // leaves the object untyped: an object without it would report a property that exists.
         let Some(decl) = provider.decl(key) else {
-            continue;
+            return None;
         };
-        let type_id = if !decl
+        if !decl
             .kind
             .symbol_spaces()
             .contains(crate::keys::SymbolSpaces::VALUE)
         {
-            None
-        } else {
-            match decl.kind {
-                DeclKind::Function | DeclKind::Var => {
-                    ctx.importer.import_decl(&mut ctx.arena, provider, key)
-                }
-                DeclKind::Enum => ctx
-                    .importer
-                    .import_enum(&mut ctx.arena, provider, key)
-                    .map(|(_, value)| value),
-                _ => None,
+            continue;
+        }
+        let type_id = match decl.kind {
+            DeclKind::Function | DeclKind::Var => {
+                ctx.importer.import_decl(&mut ctx.arena, provider, key)
             }
+            DeclKind::Enum => ctx
+                .importer
+                .import_enum(&mut ctx.arena, provider, key)
+                .map(|(_, value)| value),
+            _ => None,
         };
         let Some(type_id) = type_id else {
-            continue;
+            return None;
         };
         if properties.iter().any(|p| &*p.name == name.as_str()) {
             continue;

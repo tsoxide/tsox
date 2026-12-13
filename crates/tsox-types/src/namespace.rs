@@ -128,7 +128,7 @@ pub struct TypeNamespace<'a> {
     // shared semantic state cannot mistake each other's parameters for their own.
     file_id: FileId,
 
-    // True while a typed array interface is resolved: the library's polymorphic `this` in its
+    // True while a standard-library interface is resolved: the library's polymorphic `this` in its
     // signatures reads as `any`, so the interface is still representable. Elsewhere `this` is
     // left unresolved (`Set.add(): this` leaves its part out, as the other parts expect).
     this_reads_as_any: bool,
@@ -977,6 +977,19 @@ impl<'a> TypeNamespace<'a> {
         args: &[TypeId],
         arena: &mut TypeArena,
     ) -> Option<TypeId> {
+        self.augmentation_member_on(interface, member, args, None, arena)
+    }
+
+    /// `augmentation_member` for a receiver: the interface's polymorphic `this` is the receiver
+    /// (`any` without one).
+    pub fn augmentation_member_on(
+        &mut self,
+        interface: &str,
+        member: &str,
+        args: &[TypeId],
+        receiver: Option<TypeId>,
+        arena: &mut TypeArena,
+    ) -> Option<TypeId> {
         if !matches!(
             self.entries.get(interface).map(|e| &e.kind),
             Some(DeclKind::Interface(_) | DeclKind::Resolved)
@@ -1013,6 +1026,9 @@ impl<'a> TypeNamespace<'a> {
         for (id, name) in crate::semantic::generics::named_free_generic_params(arena, found) {
             if let Some(index) = names.iter().position(|n| *n == name) {
                 let bound = args.get(index).copied().unwrap_or_else(|| arena.any());
+                bindings.push((id, bound));
+            } else if name == "this" {
+                let bound = receiver.unwrap_or_else(|| arena.any());
                 bindings.push((id, bound));
             }
         }
@@ -1778,6 +1794,9 @@ impl<'a> TypeNamespace<'a> {
         let bindings: Bindings = crate::semantic::generics::named_free_generic_params(arena, body)
             .into_iter()
             .filter_map(|(param, name)| {
+                if name == "this" {
+                    return Some((param, arena.any()));
+                }
                 let index = names.iter().position(|n| *n == name)?;
                 Some((param, *args.get(index)?))
             })
@@ -1887,7 +1906,7 @@ impl<'a> TypeNamespace<'a> {
                     parts.extend(merged.iter().copied());
                 }
                 let outer =
-                    std::mem::replace(&mut self.this_reads_as_any, is_typed_array_name(name));
+                    std::mem::replace(&mut self.this_reads_as_any, !self.signatures_enabled);
                 let shape = self.resolve_merged_interface_shape(
                     &parts,
                     Vec::new(),
@@ -2835,25 +2854,6 @@ fn alloc_with_indexes(
     arena.alloc(Type::Object(
         ObjectType::new(properties).with_indexes(string_index, number_index),
     ))
-}
-
-// The library's typed arrays (`Uint8Array`, `Float64Array`, `BigInt64Array`, ...).
-fn is_typed_array_name(name: &str) -> bool {
-    matches!(
-        name,
-        "Int8Array"
-            | "Uint8Array"
-            | "Uint8ClampedArray"
-            | "Int16Array"
-            | "Uint16Array"
-            | "Int32Array"
-            | "Uint32Array"
-            | "Float16Array"
-            | "Float32Array"
-            | "Float64Array"
-            | "BigInt64Array"
-            | "BigUint64Array"
-    )
 }
 
 /// Properties in the order they were put, a later one of the same name replacing the earlier

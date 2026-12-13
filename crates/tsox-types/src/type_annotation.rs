@@ -543,10 +543,17 @@ pub fn resolve_ts_type(
             })
         }
 
-        // The library's polymorphic `this` (`copyWithin(...): this`, `array: this`) reads as `any`
-        // inside a typed array interface, so that interface stays representable; elsewhere it is left
-        // unresolved. An error is lost, none invented.
-        TSType::TSThisType(_) if namespace.this_reads_as_any() => Some(arena.any()),
+        // A polymorphic `this` (`Map.set(...): this`, `Array.fill(...): this`, a typed array's
+        // `array: this`) reads as `any` inside a standard-library interface, so that interface
+        // stays representable and keeps its other members; left unresolved, the whole part was
+        // dropped and every member of it read as missing. An error is lost, none invented. A
+        // program's own interface is left alone: modelling its `this` makes a recursive
+        // collection like `complexRecursiveCollections` exponential.
+        // It is kept as a parameter of its own, which the member lookup binds to the receiver
+        // (`xs.sort()` is the array it sorted); a path that does not bind it reads it as `any`.
+        TSType::TSThisType(_) if namespace.this_reads_as_any() => Some(
+            arena.alloc(Type::GenericParameter(crate::types::polymorphic_this_id(), "this".into(), None)),
+        ),
 
         _ => None,
     }

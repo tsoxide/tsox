@@ -34,6 +34,16 @@ pub(super) fn narrow_by_instanceof(
     {
         return empty_pair();
     }
+    // A local binding of the name that is not a class (`function f(x, Promise: any)`) is a variable that
+    // holds a constructor: it says nothing about the type, whatever a library declares under the
+    // same name.
+    if let Some(class_symbol) = resolve_symbol_id(class, scoping) {
+        if !scoping.symbol_flags(class_symbol).is_class()
+            && scoping.symbol_scope_id(class_symbol) != scoping.root_scope_id()
+        {
+            return empty_pair();
+        }
+    }
     let resolution = ctx.namespace.resolve(&class.name, &mut ctx.arena);
     let Resolution::Resolved(target) = resolution else {
         // A name the file binds itself (a variable holding a constructor) says nothing
