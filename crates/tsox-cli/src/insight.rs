@@ -27,11 +27,8 @@ pub fn run(args: &[String]) -> ExitCode {
         ["deps", file, item] => items(file).map(|items| deps(&items, item)),
         ["diff", old, new] => items(old).and_then(|old| items(new).map(|new| diff(&old, &new))),
         ["impact", old, new, others @ ..] if !others.is_empty() => impact(old, new, others),
-        [file] if !is_question(file) => {
-            read(file).and_then(|(source, items)| whole_file(&source, &items, false))
-        }
-        [file, "--hashes"] if !is_question(file) => {
-            read(file).and_then(|(source, items)| whole_file(&source, &items, true))
+        [file] | [file, "--hashes"] if !is_question(file) => {
+            read(file).and_then(|(source, items)| whole_file(file, &source, &items))
         }
         [old, new, others @ ..] if !is_question(old) => two_files(old, new, others),
         _ => Err(USAGE.to_string()),
@@ -52,15 +49,77 @@ fn is_question(word: &str) -> bool {
     matches!(word, "outline" | "deps" | "diff" | "impact")
 }
 
-/// Every item of one file, with what it uses and what depends on it, in one view.
-fn whole_file(source: &str, items: &[Item], hashes: bool) -> Result<String, String> {
-    let mut out = String::new();
+fn refs(names: &[Box<str>]) -> String {
+    if names.is_empty() {
+        "none".to_string()
+    } else {
+        names
+            .iter()
+            .map(|n| n.as_ref())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+fn names_or_none(names: &[String]) -> String {
+    if names.is_empty() {
+        "none".to_string()
+    } else {
+        names.join(", ")
+    }
+}
+
+/// The whole of one file: every item with its references, identity and dependents; its imports;
+/// and the reader index. All of it, in one view.
+fn whole_file(file: &str, source: &str, items: &[Item]) -> Result<String, String> {
+    let mut out = format!("== Items ({})\n", items.len());
     for item in items {
-        out.push_str(&outline(source, std::slice::from_ref(item), hashes));
-        for line in deps(items, &item.label()).lines() {
-            out.push_str(&format!("    {line}\n"));
-        }
-        out.push('\n');
+        let label = item.label();
+        let first = line_of(source, item.span.0);
+        let last = line_of(source, item.span.1.saturating_sub(1));
+        let lines = if first == last {
+            format!("line {first}")
+        } else {
+            format!("lines {first}-{last}")
+        };
+        let scope = if item.exported { "exported" } else { "local" };
+        let heading = if label.starts_with("<statement>") {
+            "top-level statement".to_string()
+        } else {
+            format!("{} {}", kind(item.kind), label)
+        };
+        out.push_str(&format!("{heading}  ({scope}, {lines})\n"));
+        out.push_str(&format!(
+            "    signature refs: {}\n",
+            refs(&item.signature_refs)
+        ));
+        out.push_str(&format!("    body refs: {}\n", refs(&item.body_refs)));
+        out.push_str(&format!(
+            "    identity: signature {:08x}, body {:08x}\n",
+            item.signature as u32, item.body as u32
+        ));
+        let top = item.path[0].to_string();
+        let (_, read_by) = insight::neighbours(items, &top);
+        out.push_str(&format!("    used by: {}\n", names_or_none(&read_by)));
+        out.push_str(&format!(
+            "    a change affects: {}\n",
+            names_or_none(&insight::dependents(items, &top))
+        ));
+    }
+    let imports = insight::imports_of_source(source, file).map_err(|e| format!("{file}: {e}"))?;
+    out.push_str(&format!("\n== Imports ({})\n", imports.len()));
+    for import in &imports {
+        out.push_str(&format!(
+            "    {} <- {} from \"{}\"\n",
+            import.local, import.imported, import.specifier
+        ));
+    }
+    out.push_str("\n== Reader index\n");
+    let names: std::collections::BTreeSet<String> =
+        items.iter().map(|item| item.path[0].to_string()).collect();
+    for name in names {
+        let (_, read_by) = insight::neighbours(items, &name);
+        out.push_str(&format!("    {name} <- {}\n", names_or_none(&read_by)));
     }
     Ok(out)
 }
