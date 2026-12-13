@@ -710,7 +710,6 @@ pub fn run_project(
         if remembered.is_none() {
             memo = None;
         }
-        let from_memo = remembered.is_some();
         let checked = remembered.unwrap_or_else(|| check_files(&project, &providers));
         let mut reports: Vec<FileReport> = Vec::new();
         for (report, unit_exports) in checked {
@@ -726,7 +725,10 @@ pub fn run_project(
         // need anything from each other, so what they declare is known after this round.
         // Picked: check the other declaration providers once more against those globals.
         // Cost: a second check of each such file; the first result is replaced, not merged.
-        if !from_memo {
+        // The memo answers the first round only, and the second round runs whether it did or not:
+        // a provider that read the library as unknown must not be what an incremental check
+        // reports when a cold check reports it against the library (the two reports must agree).
+        {
             let library_directory = tsox_base::standard_lib::library_directory();
             let is_library = |id: FileId| {
                 graph
