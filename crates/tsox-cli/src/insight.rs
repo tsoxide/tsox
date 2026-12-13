@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use tsox::inspect as insight;
 use tsox::inspect::{Item, ItemKind};
 
-const USAGE: &str = "usage:\n  tsox inspect outline <file> [--hashes]\n  tsox inspect deps <file> <item>\n  tsox inspect diff <old-file> <new-file>\n  tsox inspect impact <old-file> <new-file> <other-file>...\n";
+const USAGE: &str = "usage:\n  tsox inspect <file> [--hashes]\n  tsox inspect <old-file> <new-file> [importer...]\n  tsox inspect outline <file> [--hashes]\n  tsox inspect deps <file> <item>\n  tsox inspect diff <old-file> <new-file>\n  tsox inspect impact <old-file> <new-file> <other-file>...\n";
 
 pub fn run(args: &[String]) -> ExitCode {
     let result = match args
@@ -27,6 +27,13 @@ pub fn run(args: &[String]) -> ExitCode {
         ["deps", file, item] => items(file).map(|items| deps(&items, item)),
         ["diff", old, new] => items(old).and_then(|old| items(new).map(|new| diff(&old, &new))),
         ["impact", old, new, others @ ..] if !others.is_empty() => impact(old, new, others),
+        [file] if !is_question(file) => {
+            read(file).and_then(|(source, items)| whole_file(&source, &items, false))
+        }
+        [file, "--hashes"] if !is_question(file) => {
+            read(file).and_then(|(source, items)| whole_file(&source, &items, true))
+        }
+        [old, new, others @ ..] if !is_question(old) => two_files(old, new, others),
         _ => Err(USAGE.to_string()),
     };
     match result {
@@ -39,6 +46,39 @@ pub fn run(args: &[String]) -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+fn is_question(word: &str) -> bool {
+    matches!(word, "outline" | "deps" | "diff" | "impact")
+}
+
+/// Every item of one file, with what it uses and what depends on it, in one view.
+fn whole_file(source: &str, items: &[Item], hashes: bool) -> Result<String, String> {
+    let mut out = String::new();
+    for item in items {
+        out.push_str(&outline(source, std::slice::from_ref(item), hashes));
+        for line in deps(items, &item.label()).lines() {
+            out.push_str(&format!("    {line}\n"));
+        }
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+/// What changed between two versions of a file, and, when importers are given, what must be
+/// re-checked because of it.
+fn two_files(old: &str, new: &str, others: &[&str]) -> Result<String, String> {
+    let old_items = items(old)?;
+    let new_items = items(new)?;
+    let mut out = diff(&old_items, &new_items);
+    if others.is_empty() {
+        out.push_str(
+            "no importers given: add the files that import it to see what must be re-checked\n",
+        );
+    } else {
+        out.push_str(&impact(old, new, others)?);
+    }
+    Ok(out)
 }
 
 fn read(file: &str) -> Result<(String, Vec<Item>), String> {
