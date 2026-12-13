@@ -29,6 +29,22 @@ could not be classified. It is never read as safe.
 ## Known issues
 
 - `TSR1607` fires on a function declared `never` that calls `process.exit`. tsc does not
-  report it. This is a checker false positive, not fixed here.
+  report it. This is a checker false positive, not fixed here. Repro:
+  `docs/known-issues/tsr1607-process-exit.ts`.
 - `insight_impact`: `a_body_edit_that_changes_an_inferred_return_reaches_the_importer` fails.
   It asserts a checker diagnostic in another file. Not yet investigated.
+
+## What the side-effects analysis does not cover
+
+- Writes to shared module state (for example, `cache[key] = value` on an exported object).
+- Floating promises: a call to an async function whose result is not awaited.
+- `async` functions that never await.
+- Method calls on values of unknown type. The call stays unclassified, so the function is
+  unknown.
+- Effects across files. A call to an imported function is not followed.
+
+## Measurement
+
+There is no labelled set of real bugs yet. The findings are supported by examples checked
+against source lines, not by a measured precision or recall. The corpus gate checks that
+output does not change; it does not measure whether findings are correct.
