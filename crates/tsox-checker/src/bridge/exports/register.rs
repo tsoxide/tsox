@@ -34,6 +34,14 @@ pub(super) fn register<'ast>(
             },
         );
     }
+    // A library interface's polymorphic `this` is one parameter for every declaration; it gets
+    // a key like the declaration's own parameters, so the part that mentions it is exportable.
+    keys.tparams
+        .entry(tsox_types::types::polymorphic_this_id())
+        .or_insert(TypeParamKey {
+            owner: p.key,
+            index: u32::MAX,
+        });
     // Generic function types can appear inside parameters, returns, object members,
     // aliases, and constraints. They have no top-level export declaration of their own,
     // so give their type parameters stable child keys before hashing or serializing the

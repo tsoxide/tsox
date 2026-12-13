@@ -238,11 +238,11 @@ fn lookup_with_augmentation(
     // its members are still the interface's.
     let first = ctx
         .namespace
-        .augmentation_member(interface, property_name, &args, &mut ctx.arena)
+        .augmentation_member_on(interface, property_name, &args, Some(type_id), &mut ctx.arena)
         .or_else(|| {
             let hidden = crate::bridge::imports::hidden_global_name(interface);
             ctx.namespace
-                .augmentation_member(&hidden, property_name, &args, &mut ctx.arena)
+                .augmentation_member_on(&hidden, property_name, &args, Some(type_id), &mut ctx.arena)
         });
     if let Some(found) = first {
         return Some(found);
