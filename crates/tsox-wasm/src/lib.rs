@@ -231,14 +231,14 @@ impl Default for TsoxChecker {
     }
 }
 
-// A project of files held in memory, checked on demand. `files` maps absolute paths to text;
+// A project of files held in memory, checked incrementally. `files` maps absolute paths to text;
 // `options` may hold `root` (default `/project`), `tsconfig` (the path of a config file in
 // `files`) and `compilerOptions` (an object, tsconfig's names and values). With no `tsconfig`,
 // one is made from `compilerOptions`.
 //
-// Nothing is read or checked until `diagnostics` asks for a file, and then only that file's
-// imports are followed. `setFile` and `removeFile` record a change and do no work; the next
-// `diagnostics` call applies the batch. After any call throws a `RuntimeError` or a `RangeError`
+// The first `diagnostics` call that needs a build builds one graph over every source file, and
+// checks it once; later calls for those files are lookups. `setFile` and `removeFile` record a
+// change and do no work; the next `diagnostics` call applies the batch and rebuilds once. After any call throws a `RuntimeError` or a `RangeError`
 // (the host's stack ran out), discard the module instance: a trap leaves its stack unusable.
 #[wasm_bindgen]
 pub struct TsoxProject {

@@ -1,4 +1,4 @@
-// Runs the built wasm module under Node: options, the project API and its demand behavior.
+// Runs the built wasm module under Node: options, the project API and its incremental behavior.
 //   TSOX_WASM=/path/to/tsox.js node crates/tsox-wasm/test/smoke.cjs
 const assert = require("node:assert/strict");
 const path = require("node:path");
@@ -57,16 +57,16 @@ test("a project file is checked with what it imports, and the libraries are embe
   assert.equal(list[0].start_line, 2);
 });
 
-test("a file nothing imports is never read", () => {
+test("one build covers every file of the project", () => {
   const project = new TsoxProject(files(), { compilerOptions: { strict: true } });
   project.diagnostics("/project/src/a.ts");
-  const withUnused = project.stats();
-  const small = files();
-  delete small["/project/src/unused.ts"];
-  const other = new TsoxProject(small, { compilerOptions: { strict: true } });
-  other.diagnostics("/project/src/a.ts");
-  assert.equal(withUnused.reads, other.stats().reads);
-  assert.equal(withUnused.files_in_graph, other.stats().files_in_graph);
+  const afterFirst = project.stats();
+  // A file nothing imports is part of that build, so asking for it costs no build and no check.
+  project.diagnostics("/project/src/unused.ts");
+  const later = project.stats();
+  assert.equal(later.builds, afterFirst.builds, "no second build");
+  assert.equal(later.checks, afterFirst.checks, "no second check");
+  assert.ok(later.files_in_graph >= afterFirst.files_in_graph, "the graph covers the project");
 });
 
 test("a change is recorded and applied on the next request", () => {
@@ -82,7 +82,9 @@ test("a change is recorded and applied on the next request", () => {
   assert.equal(project.stats().pending, 1);
   assert.equal(project.diagnostics("/project/src/a.ts").length, 0);
   const after = project.stats();
-  assert.deepEqual([after.pending, after.applied, after.builds], [0, 1, before.builds + 1]);
+  // A body edit rebuilds no graph; b is checked again.
+  assert.deepEqual([after.pending, after.applied, after.builds], [0, 1, before.builds]);
+  assert.ok(after.checks > before.checks, "b is checked again");
 });
 
 test("bad project input is an error, not a crash", () => {

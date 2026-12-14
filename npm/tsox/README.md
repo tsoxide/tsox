@@ -47,14 +47,15 @@ const project = new TsoxProject(
   },
   { compilerOptions: { strict: true } },
 );
-project.diagnostics("/project/src/a.ts"); // checks a.ts and the files it imports
+project.diagnostics("/project/src/a.ts"); // the first call checks every file of the project, once
 project.setFile("/project/src/b.ts", "export const b: number = 1;\n"); // recorded, no work yet
 project.diagnostics("/project/src/a.ts"); // applies the change, then checks again
 project.stats(); // { reads, builds, checks, applied, pending, files_in_graph }
 ```
 
 Paths are absolute. The standard library files are inside the module, so no file system is
-needed. A file that nothing imports is never read.
+needed. The first `diagnostics` call builds one module graph over every file in the project; the
+other files are then lookups in that result.
 
 ## Limits
 
@@ -65,5 +66,6 @@ needed. A file that nothing imports is never read.
   instance is unusable: create a new one (instantiate the module again). Chains up to about
   4,000 terms check normally, and past that the checker answers with a "nested too deeply"
   diagnostic until the host's limit.
-- Changing any file makes the next `diagnostics` call rebuild the graph and check it again; the
-  project does not yet reuse unchanged results.
+- Changing a file does not rebuild the project. The next `diagnostics` call applies the batch of
+  changes and checks only the units they reach; the rest are answered from the last result. Adding
+  or removing a file rebuilds the module graph.

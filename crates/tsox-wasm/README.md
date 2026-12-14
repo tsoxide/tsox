@@ -3,10 +3,12 @@
 **Front end.** The browser build, a wasm-bindgen `cdylib`:
 
 - `TsoxChecker`: `checkSource(source, fileName)` for one file, with optional compiler options.
-- `TsoxProject`: a project of files held in memory, checked on demand (`diagnostics(path)`,
-  `setFile`, `removeFile`, `stats`). It reads through a `Host` over the files the caller gives and
-  the standard-library files embedded in the module (the `embedded-libs` feature), so it needs no
-  file system and no WASI.
+- `TsoxProject`: a project of files held in memory, checked by the incremental checker (the query
+  layer the CLI uses by default). The first `diagnostics(path)` opens the project; a change
+  (`setFile`, `removeFile`) is applied by the next call, which rechecks only the units it reaches.
+  Adding or removing a file rebuilds the module graph. It reads through a `Host` over the files the
+  caller gives and the standard-library files embedded in the module (the `embedded-libs` feature),
+  so it needs no file system and no WASI.
 
 Depends only on the `tsox` facade, with `wasm`, `module-resolution` and `embedded-libs`.
 Positions are UTF-16 code units, as JavaScript and editors expect.
