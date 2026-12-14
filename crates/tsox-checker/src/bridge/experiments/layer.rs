@@ -25,12 +25,20 @@ pub fn report(
         .filter(|call| call.result_promise == Some(true))
         .map(|call| call.start)
         .collect();
-    let array_symbols: std::collections::HashSet<oxc_semantic::SymbolId> = scoping
+    let receiver_kinds: std::collections::HashMap<oxc_semantic::SymbolId, &'static str> = scoping
         .symbol_ids()
-        .filter(|symbol| {
-            ctx.symbols.get(*symbol).is_some_and(|type_id| {
-                matches!(ctx.arena.get(type_id), crate::types::Type::Array(_))
-            })
+        .filter_map(|symbol| {
+            let type_id = ctx.symbols.get(symbol)?;
+            let kind = match ctx.arena.get(type_id) {
+                crate::types::Type::Array(_) => "Array",
+                crate::types::Type::String => "String",
+                _ => match ctx.arena.app_parts(type_id) {
+                    Some(("Map", _)) => "Map",
+                    Some(("Set", _)) => "Set",
+                    _ => return None,
+                },
+            };
+            Some((symbol, kind))
         })
         .collect();
     for summary in effects::function_summaries_with_promises(
@@ -38,7 +46,7 @@ pub fn report(
         program,
         scoping,
         &promises,
-        &array_symbols,
+        &receiver_kinds,
     ) {
         let findings: Vec<String> = summary
             .effects

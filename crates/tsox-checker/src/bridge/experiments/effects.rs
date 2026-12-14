@@ -353,23 +353,55 @@ fn contracts_of(source: &str, program: &Program<'_>) -> HashMap<SymbolId, Contra
     contracts
 }
 
-/// Array methods that do not call back into user code, so calling them has no effect of its own.
-const ARRAY_PURE_METHODS: &[&str] = &[
-    "join",
-    "slice",
-    "indexOf",
-    "lastIndexOf",
-    "includes",
-    "concat",
-    "at",
-    "toString",
-];
+/// Methods that do not call back into user code, by receiver kind. Calling one of them has no
+/// effect of its own, so the call is classified rather than unknown.
+fn pure_method(kind: &str, method: &str) -> bool {
+    let table: &[&str] = match kind {
+        "Array" => &[
+            "join",
+            "slice",
+            "indexOf",
+            "lastIndexOf",
+            "includes",
+            "concat",
+            "at",
+            "toString",
+        ],
+        "String" => &[
+            "trim",
+            "trimStart",
+            "trimEnd",
+            "split",
+            "slice",
+            "substring",
+            "substr",
+            "indexOf",
+            "lastIndexOf",
+            "includes",
+            "startsWith",
+            "endsWith",
+            "toUpperCase",
+            "toLowerCase",
+            "padStart",
+            "padEnd",
+            "repeat",
+            "charAt",
+            "charCodeAt",
+            "at",
+            "toString",
+        ],
+        "Map" => &["get", "has"],
+        "Set" => &["has"],
+        _ => &[],
+    };
+    table.contains(&method)
+}
 
 fn collect<'s>(
     source: &'s str,
     program: &Program<'_>,
     scoping: &'s Scoping,
-    array_symbols: HashSet<SymbolId>,
+    receiver_kinds: HashMap<SymbolId, &'static str>,
 ) -> Collector<'s> {
     let mut collector = Collector {
         source,
@@ -388,7 +420,7 @@ fn collect<'s>(
         contracts: contracts_of(source, program),
         depth: 0,
         conditional_calls: HashSet::new(),
-        array_symbols,
+        receiver_kinds,
     };
     collector.visit_program(program);
     collector
@@ -396,7 +428,7 @@ fn collect<'s>(
 
 /// Every effect fact in `program`, in source order.
 pub fn effect_facts(source: &str, program: &Program<'_>, scoping: &Scoping) -> Vec<EffectFact> {
-    collect(source, program, scoping, HashSet::new()).facts
+    collect(source, program, scoping, HashMap::new()).facts
 }
 
 /// Whether a function's own calls and effects are all known. `NoKnownEffects` is not a purity
@@ -439,7 +471,7 @@ pub fn function_summaries(
     program: &Program<'_>,
     scoping: &Scoping,
 ) -> Vec<FunctionSummary> {
-    function_summaries_with_promises(source, program, scoping, &HashSet::new(), &HashSet::new())
+    function_summaries_with_promises(source, program, scoping, &HashSet::new(), &HashMap::new())
 }
 
 /// The same summaries, with `discarded_promises` (the call starts the checker types as a discarded
@@ -449,9 +481,9 @@ pub fn function_summaries_with_promises(
     program: &Program<'_>,
     scoping: &Scoping,
     discarded_promises: &HashSet<u32>,
-    array_symbols: &HashSet<SymbolId>,
+    receiver_kinds: &HashMap<SymbolId, &'static str>,
 ) -> Vec<FunctionSummary> {
-    let collector = collect(source, program, scoping, array_symbols.clone());
+    let collector = collect(source, program, scoping, receiver_kinds.clone());
     let index_of: HashMap<SymbolId, usize> = collector
         .function_symbols
         .iter()
@@ -556,7 +588,7 @@ pub fn collect_for_gap(
     program: &Program<'_>,
     scoping: &Scoping,
 ) -> Vec<(String, &'static str)> {
-    let collector = collect(source, program, scoping, HashSet::new());
+    let collector = collect(source, program, scoping, HashMap::new());
     let classified: HashSet<u32> = collector.facts.iter().map(|fact| fact.start).collect();
     let local: HashSet<SymbolId> = collector
         .function_symbols
@@ -668,8 +700,9 @@ struct Collector<'s> {
     depth: usize,
     /// Calls that sit inside a conditional construct of their own function.
     conditional_calls: HashSet<u32>,
-    /// Symbols whose checker type is an array.
-    array_symbols: HashSet<SymbolId>,
+    /// Symbols whose checker type is a receiver kind the method table knows: "Array", "String",
+    /// "Map" or "Set".
+    receiver_kinds: HashMap<SymbolId, &'static str>,
 }
 
 impl Collector<'_> {
@@ -936,10 +969,11 @@ impl<'a> Visit<'a> for Collector<'_> {
         if let Expression::StaticMemberExpression(member) = callee {
             if let Expression::Identifier(object) = &member.object {
                 if let Some(symbol) = self.symbol_of(object) {
-                    if self.array_symbols.contains(&symbol)
-                        && ARRAY_PURE_METHODS.contains(&member.property.name.as_str())
-                    {
-                        self.no_effect_calls.insert(span.0);
+                    let method = member.property.name.as_str();
+                    if let Some(kind) = self.receiver_kinds.get(&symbol) {
+                        if pure_method(kind, method) {
+                            self.no_effect_calls.insert(span.0);
+                        }
                     }
                 }
             }
@@ -1550,7 +1584,7 @@ mod tests {
                 &parsed.program,
                 semantic.scoping(),
                 &promises,
-                &HashSet::new(),
+                &HashMap::new(),
             )
             .into_iter()
             .map(|s| (s.name, s.verdict, s.unknown_calls, s.effects))
