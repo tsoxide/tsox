@@ -36,6 +36,10 @@ struct Options {
     // Check through the query layer (`IncrementalProject`): slower on a first run, much faster
     // on every later one. `--watch` implies it.
     incremental: bool,
+    // Whether a run with none of the batch driver's own flags goes through the query layer
+    // (a build with `incremental`, not `--flat`, not `--no-incremental`). A project without a
+    // tsconfig has no project to keep, so it is still checked as a batch.
+    by_default_incremental: bool,
     // Read only by the query-layer driver, which exists in a build with `incremental`.
     #[cfg_attr(not(feature = "incremental"), allow(dead_code))]
     watch: bool,
@@ -398,7 +402,7 @@ fn run(
     options: &Options,
     config: Option<&tsox::ProjectConfig>,
 ) -> Result<Tally, String> {
-    if options.incremental {
+    if options.incremental || (options.by_default_incremental && config.is_some()) {
         return check_incremental(options, config);
     }
     check_with_modules(files, options, config)
@@ -723,6 +727,13 @@ fn parse_options(args: &[String]) -> Option<Options> {
             .iter()
             .any(|arg| arg == "--incremental" || arg == "--watch"),
         watch: args.iter().any(|arg| arg == "--watch"),
+        by_default_incremental: cfg!(feature = "incremental")
+            && !args.iter().any(|arg| {
+                matches!(
+                    arg.as_str(),
+                    "--flat" | "--no-incremental" | "--cycles" | "--partial" | "--eager-libs"
+                )
+            }),
         no_cycle_recheck: args.iter().any(|arg| arg == "--no-cycle-recheck"),
         flow: tsox::FlowOptions::DEFAULT,
     })
@@ -817,7 +828,7 @@ fn print_help() {
         "tsox: a from-scratch TypeScript type checker (experimental CLI)\n\n\
          USAGE:\n    \
          tsox --project <path-to-tsconfig.json> [--flat] [--cycles] [--partial] [--eager-libs] [--lib-cache <dir> | --no-lib-cache] [--tsc-codes]\n    \
-         [--incremental | --watch] [--no-cycle-recheck]\n\n\
+         [--incremental | --no-incremental | --watch] [--no-cycle-recheck]\n\n\
          OPTIONS:\n    \
          --version, -V       Print the version and exit.\n    \
          --project <path>    Read the tsconfig.json at <path> and check the files its\n                         \
@@ -846,8 +857,10 @@ fn print_help() {
          and names quoted in messages are replaced (--report-names keeps them).\n    \
          --report-submit     Post that issue with the GitHub CLI after showing the exact\n                         \
          text and asking y/N (--yes answers it). Falls back to the link.\n    \
-         --incremental       Check through the query layer. One run costs about twice the\n                         \
-         default; it exists for --watch and for tools that keep it.\n    \
+         --incremental       Check through the query layer. This is the default in a build\n                         \
+         with the `incremental` feature; the flag stays for scripts.\n    \
+         --no-incremental    Check as a batch instead, with the batch driver's own library\n                         \
+         loading. --cycles, --partial and --eager-libs imply it.\n    \
          --watch             Check, then check again whenever a file changes, running only\n                         \
          what the change reaches (implies --incremental).\n    \
          --no-cycle-recheck  With --watch, check a whole import cycle on every edit to it,\n                         \
