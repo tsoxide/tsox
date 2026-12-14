@@ -801,7 +801,7 @@ impl PartialEq for ProviderOutput {
 }
 impl Eq for ProviderOutput {}
 
-#[salsa::tracked(returns(clone))]
+#[salsa::tracked(returns(clone), lru = 4096)]
 pub fn check_provider<'db>(
     db: &'db dyn IncrementalDb,
     project: ProjectInput,
@@ -902,7 +902,7 @@ pub fn decl_shape<'db>(
     DeclShape(found)
 }
 
-#[salsa::tracked(returns(clone))]
+#[salsa::tracked(returns(clone), lru = 4096)]
 pub fn export_names<'db>(
     db: &'db dyn IncrementalDb,
     project: ProjectInput,
@@ -1009,7 +1009,7 @@ pub fn export_complete<'db>(
     export_names(db, project, file).complete
 }
 
-#[salsa::tracked(returns(clone))]
+#[salsa::tracked(returns(clone), lru = 4096)]
 pub fn file_report<'db>(
     db: &'db dyn IncrementalDb,
     project: ProjectInput,
@@ -1460,6 +1460,15 @@ fn unit_cache_capacity_for(units: usize) -> usize {
     units.saturating_add(units / 4).max(UNIT_CACHE_FLOOR)
 }
 
+// The per-file queries hold a result for every file, so their limit follows the file count and
+// not the unit count; the literal on each is the capacity of a database nobody sized yet.
+fn set_file_cache_limits(db: &mut Database, files: usize) {
+    let capacity = unit_cache_capacity_for(files);
+    check_provider::set_lru_capacity(db, capacity);
+    file_report::set_lru_capacity(db, capacity);
+    export_names::set_lru_capacity(db, capacity);
+}
+
 impl IncrementalProject {
     /// Opens the project a tsconfig.json describes, like `tsox --project`.
     pub fn open(tsconfig: &Path) -> Result<Self, String> {
@@ -1514,6 +1523,7 @@ impl IncrementalProject {
             Self::bundle_for(&host, &mut db, graph, &no_buffers)?;
         let cache_capacity = unit_cache_capacity_for(bundle.sccs.len());
         check_scc::set_lru_capacity(&mut db, cache_capacity);
+        set_file_cache_limits(&mut db, bundle.sources.len());
         let bundle = Arc::new(bundle);
         db.set_current_project(Arc::clone(&bundle) as Arc<dyn std::any::Any + Send + Sync>);
         let project = ProjectInput::new(&db, bundle, 0);
@@ -1837,6 +1847,7 @@ impl IncrementalProject {
             self.cache_capacity = unit_cache_capacity_for(bundle.sccs.len());
             check_scc::set_lru_capacity(&mut self.db, self.cache_capacity);
         }
+        set_file_cache_limits(&mut self.db, bundle.sources.len());
         let bundle = Arc::new(bundle);
         self.db
             .set_current_project(Arc::clone(&bundle) as Arc<dyn std::any::Any + Send + Sync>);
