@@ -116,4 +116,46 @@ mod tests {
         assert!(found[0].contains("is effectful"), "{found:?}");
         assert!(found[0].contains("0 call(s) not classified"), "{found:?}");
     }
+
+    fn verdict_of(source: &str) -> Vec<String> {
+        enable_for_current_thread(true);
+        let found = codes(source);
+        enable_for_current_thread(false);
+        found
+    }
+
+    #[test]
+    fn a_method_call_on_a_string_is_classified_from_its_type() {
+        // `s` is a string, and `trim` never calls back into user code. Nothing is unclassified.
+        let found =
+            verdict_of("export function f(s: string): void {\n  console.log(s.trim());\n}\n");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("is effectful"), "{found:?}");
+        assert!(found[0].contains("0 call(s) not classified"), "{found:?}");
+    }
+
+    #[test]
+    fn a_method_call_on_a_map_is_classified_from_its_type() {
+        // `get` on a Map reads the map and never calls back into user code.
+        let found = verdict_of(
+            "export function f(m: Map<string, number>): void {\n  console.log(m.get(\"a\"));\n}\n",
+        );
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("is effectful"), "{found:?}");
+        assert!(found[0].contains("0 call(s) not classified"), "{found:?}");
+    }
+
+    #[test]
+    fn a_callback_method_passes_the_effect_of_its_callback() {
+        // `map` calls its callback, which writes a file. The function is effectful for that reason.
+        let found = verdict_of(
+            "import { writeFileSync } from \"node:fs\";\nexport function f(xs: string[]): void {\n  xs.map((x) => writeFileSync(x, \"\"));\n}\n",
+        );
+        let for_f = found
+            .iter()
+            .find(|message| message.contains("'f'"))
+            .unwrap_or_else(|| panic!("f has no warning: {found:?}"));
+        assert!(for_f.contains("is effectful"), "{found:?}");
+        assert!(for_f.contains("FileWrite"), "{found:?}");
+    }
 }
