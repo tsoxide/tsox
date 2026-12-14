@@ -25,7 +25,21 @@ pub fn report(
         .filter(|call| call.result_promise == Some(true))
         .map(|call| call.start)
         .collect();
-    for summary in effects::function_summaries_with_promises(source, program, scoping, &promises) {
+    let array_symbols: std::collections::HashSet<oxc_semantic::SymbolId> = scoping
+        .symbol_ids()
+        .filter(|symbol| {
+            ctx.symbols.get(*symbol).is_some_and(|type_id| {
+                matches!(ctx.arena.get(type_id), crate::types::Type::Array(_))
+            })
+        })
+        .collect();
+    for summary in effects::function_summaries_with_promises(
+        source,
+        program,
+        scoping,
+        &promises,
+        &array_symbols,
+    ) {
         let findings: Vec<String> = summary
             .effects
             .iter()

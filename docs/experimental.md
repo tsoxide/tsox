@@ -21,7 +21,10 @@ could not be classified. It is never read as safe.
 
 ## Limits
 
-- Method calls on values whose type is unknown are not classified.
+- Method calls are classified only for array receivers whose method does not call back
+  into user code (for example `join`, `slice`, `includes`). Other method calls stay unclassified.
+- A call to a function in the same file is followed. A call into another file is not, so the
+  caller is unknown. Such a function is reported only if it has a finding of its own.
 - Effects across files are not followed.
 - `impact` matches importers by the edited file's path. If no importer resolves to it, the
   output says so.
@@ -39,9 +42,8 @@ could not be classified. It is never read as safe.
 - Writes to shared module state (for example, `cache[key] = value` on an exported object).
 - Floating promises: a call to an async function whose result is not awaited.
 - `async` functions that never await.
-- Method calls on values of unknown type. The call stays unclassified, so the function is
-  unknown.
-- Effects across files. A call to an imported function is not followed.
+- Method calls on receivers other than arrays, or on arrays with a call-back method such as
+  `map`. The call stays unclassified, so the function is unknown.
 
 ## Measurement
 

@@ -353,7 +353,24 @@ fn contracts_of(source: &str, program: &Program<'_>) -> HashMap<SymbolId, Contra
     contracts
 }
 
-fn collect<'s>(source: &'s str, program: &Program<'_>, scoping: &'s Scoping) -> Collector<'s> {
+/// Array methods that do not call back into user code, so calling them has no effect of its own.
+const ARRAY_PURE_METHODS: &[&str] = &[
+    "join",
+    "slice",
+    "indexOf",
+    "lastIndexOf",
+    "includes",
+    "concat",
+    "at",
+    "toString",
+];
+
+fn collect<'s>(
+    source: &'s str,
+    program: &Program<'_>,
+    scoping: &'s Scoping,
+    array_symbols: HashSet<SymbolId>,
+) -> Collector<'s> {
     let mut collector = Collector {
         source,
         scoping,
@@ -369,6 +386,9 @@ fn collect<'s>(source: &'s str, program: &Program<'_>, scoping: &'s Scoping) -> 
         top_throw_facts: Vec::new(),
         function_stack: Vec::new(),
         contracts: contracts_of(source, program),
+        depth: 0,
+        conditional_calls: HashSet::new(),
+        array_symbols,
     };
     collector.visit_program(program);
     collector
@@ -376,7 +396,7 @@ fn collect<'s>(source: &'s str, program: &Program<'_>, scoping: &'s Scoping) -> 
 
 /// Every effect fact in `program`, in source order.
 pub fn effect_facts(source: &str, program: &Program<'_>, scoping: &Scoping) -> Vec<EffectFact> {
-    collect(source, program, scoping).facts
+    collect(source, program, scoping, HashSet::new()).facts
 }
 
 /// Whether a function's own calls and effects are all known. `NoKnownEffects` is not a purity
@@ -419,7 +439,7 @@ pub fn function_summaries(
     program: &Program<'_>,
     scoping: &Scoping,
 ) -> Vec<FunctionSummary> {
-    function_summaries_with_promises(source, program, scoping, &HashSet::new())
+    function_summaries_with_promises(source, program, scoping, &HashSet::new(), &HashSet::new())
 }
 
 /// The same summaries, with `discarded_promises` (the call starts the checker types as a discarded
@@ -429,8 +449,9 @@ pub fn function_summaries_with_promises(
     program: &Program<'_>,
     scoping: &Scoping,
     discarded_promises: &HashSet<u32>,
+    array_symbols: &HashSet<SymbolId>,
 ) -> Vec<FunctionSummary> {
-    let collector = collect(source, program, scoping);
+    let collector = collect(source, program, scoping, array_symbols.clone());
     let index_of: HashMap<SymbolId, usize> = collector
         .function_symbols
         .iter()
@@ -471,7 +492,7 @@ pub fn function_summaries_with_promises(
             }
         }
     }
-    let mut edges: Vec<(usize, usize)> = Vec::new();
+    let mut edges: Vec<(usize, usize, bool)> = Vec::new();
     for (start, _, symbol) in &collector.calls {
         if classified.contains(start) {
             continue;
@@ -480,16 +501,29 @@ pub fn function_summaries_with_promises(
             continue;
         };
         match symbol.and_then(|symbol| index_of.get(&symbol)) {
-            Some(&callee) => edges.push((caller, callee)),
+            Some(&callee) => {
+                edges.push((caller, callee, collector.conditional_calls.contains(start)))
+            }
             None => summaries[caller].unknown_calls += 1,
         }
     }
     let mut unknown: Vec<bool> = summaries.iter().map(|s| s.unknown_calls > 0).collect();
     loop {
         let mut changed = false;
-        for &(caller, callee) in &edges {
+        for &(caller, callee, conditional) in &edges {
             let inherited = summaries[callee].effects.clone();
             for effect in inherited {
+                // A contract describes the callee's own declaration; it does not pass to callers.
+                if matches!(effect, Effect::Contract(_)) {
+                    continue;
+                }
+                // A call that may not run cannot make the caller always throw.
+                let effect =
+                    if conditional && effect == Effect::Control(ControlEffect::AlwaysThrows) {
+                        Effect::Control(ControlEffect::MayThrow)
+                    } else {
+                        effect
+                    };
                 if !summaries[caller].effects.contains(&effect) {
                     summaries[caller].effects.push(effect);
                     changed = true;
@@ -522,7 +556,7 @@ pub fn collect_for_gap(
     program: &Program<'_>,
     scoping: &Scoping,
 ) -> Vec<(String, &'static str)> {
-    let collector = collect(source, program, scoping);
+    let collector = collect(source, program, scoping, HashSet::new());
     let classified: HashSet<u32> = collector.facts.iter().map(|fact| fact.start).collect();
     let local: HashSet<SymbolId> = collector
         .function_symbols
@@ -630,6 +664,12 @@ struct Collector<'s> {
     function_stack: Vec<(u32, u32)>,
     /// Contracts a declaration states, by the symbol it is declared under.
     contracts: HashMap<SymbolId, ContractEffect>,
+    /// How many conditional constructs (if, loops, switch, try, ?:, && ||) enclose the walk now.
+    depth: usize,
+    /// Calls that sit inside a conditional construct of their own function.
+    conditional_calls: HashSet<u32>,
+    /// Symbols whose checker type is an array.
+    array_symbols: HashSet<SymbolId>,
 }
 
 impl Collector<'_> {
@@ -752,12 +792,21 @@ impl<'a> Visit<'a> for Collector<'_> {
             .push((function.span.start, function.span.end, name));
         self.function_symbols
             .push(function.id.as_ref().and_then(|id| id.symbol_id.get()));
+        if let Some(id) = function.id.as_ref() {
+            if let Some(symbol) = id.symbol_id.get() {
+                if self.contracts.get(&symbol) == Some(&ContractEffect::NeverReturns) {
+                    self.push_contract((id.span.start, id.span.end), ContractEffect::NeverReturns);
+                }
+            }
+        }
         if let Some(body) = &function.body {
             self.enter_body(&body.statements);
         }
         self.function_stack
             .push((function.span.start, function.span.end));
+        let outer_depth = std::mem::replace(&mut self.depth, 0);
         walk::walk_function(self, function, flags);
+        self.depth = outer_depth;
         self.function_stack.pop();
         self.settle(function.span.start);
     }
@@ -776,9 +825,71 @@ impl<'a> Visit<'a> for Collector<'_> {
             self.enter_body(&body.statements);
         }
         self.function_stack.push((arrow.span.start, arrow.span.end));
+        let outer_depth = std::mem::replace(&mut self.depth, 0);
         walk::walk_arrow_function_expression(self, arrow);
+        self.depth = outer_depth;
         self.function_stack.pop();
         self.settle(arrow.span.start);
+    }
+
+    fn visit_if_statement(&mut self, it: &oxc_ast::ast::IfStatement<'a>) {
+        self.depth += 1;
+        walk::walk_if_statement(self, it);
+        self.depth -= 1;
+    }
+
+    fn visit_conditional_expression(&mut self, it: &oxc_ast::ast::ConditionalExpression<'a>) {
+        self.depth += 1;
+        walk::walk_conditional_expression(self, it);
+        self.depth -= 1;
+    }
+
+    fn visit_logical_expression(&mut self, it: &oxc_ast::ast::LogicalExpression<'a>) {
+        self.depth += 1;
+        walk::walk_logical_expression(self, it);
+        self.depth -= 1;
+    }
+
+    fn visit_for_statement(&mut self, it: &oxc_ast::ast::ForStatement<'a>) {
+        self.depth += 1;
+        walk::walk_for_statement(self, it);
+        self.depth -= 1;
+    }
+
+    fn visit_for_in_statement(&mut self, it: &oxc_ast::ast::ForInStatement<'a>) {
+        self.depth += 1;
+        walk::walk_for_in_statement(self, it);
+        self.depth -= 1;
+    }
+
+    fn visit_for_of_statement(&mut self, it: &oxc_ast::ast::ForOfStatement<'a>) {
+        self.depth += 1;
+        walk::walk_for_of_statement(self, it);
+        self.depth -= 1;
+    }
+
+    fn visit_while_statement(&mut self, it: &oxc_ast::ast::WhileStatement<'a>) {
+        self.depth += 1;
+        walk::walk_while_statement(self, it);
+        self.depth -= 1;
+    }
+
+    fn visit_do_while_statement(&mut self, it: &oxc_ast::ast::DoWhileStatement<'a>) {
+        self.depth += 1;
+        walk::walk_do_while_statement(self, it);
+        self.depth -= 1;
+    }
+
+    fn visit_switch_statement(&mut self, it: &oxc_ast::ast::SwitchStatement<'a>) {
+        self.depth += 1;
+        walk::walk_switch_statement(self, it);
+        self.depth -= 1;
+    }
+
+    fn visit_try_statement(&mut self, it: &oxc_ast::ast::TryStatement<'a>) {
+        self.depth += 1;
+        walk::walk_try_statement(self, it);
+        self.depth -= 1;
     }
 
     fn visit_throw_statement(&mut self, throw: &oxc_ast::ast::ThrowStatement<'a>) {
@@ -819,6 +930,20 @@ impl<'a> Visit<'a> for Collector<'_> {
             _ => None,
         };
         self.calls.push((span.0, span.1, plain_symbol));
+        if self.depth > 0 {
+            self.conditional_calls.insert(span.0);
+        }
+        if let Expression::StaticMemberExpression(member) = callee {
+            if let Expression::Identifier(object) = &member.object {
+                if let Some(symbol) = self.symbol_of(object) {
+                    if self.array_symbols.contains(&symbol)
+                        && ARRAY_PURE_METHODS.contains(&member.property.name.as_str())
+                    {
+                        self.no_effect_calls.insert(span.0);
+                    }
+                }
+            }
+        }
         match callee {
             Expression::Identifier(identifier) => {
                 let symbol = self.symbol_of(identifier);
@@ -826,7 +951,11 @@ impl<'a> Visit<'a> for Collector<'_> {
                     .and_then(|symbol| self.contracts.get(&symbol))
                     .copied()
                 {
-                    self.push_contract(span, contract);
+                    // An unconditional call to a never function means the caller never returns. A
+                    // conditional call says nothing about the caller, which may still return.
+                    if contract != ContractEffect::NeverReturns || self.depth == 0 {
+                        self.push_contract(span, contract);
+                    }
                 }
                 match symbol
                     .and_then(|symbol| self.bindings.get(&symbol))
@@ -1421,6 +1550,7 @@ mod tests {
                 &parsed.program,
                 semantic.scoping(),
                 &promises,
+                &HashSet::new(),
             )
             .into_iter()
             .map(|s| (s.name, s.verdict, s.unknown_calls, s.effects))
@@ -1796,6 +1926,27 @@ mod tests {
                 .contains(&Effect::Contract(ContractEffect::NeverReturns)),
             "fail must carry NeverReturns: {:?}",
             fail.3
+        );
+    }
+
+    #[test]
+    fn a_call_to_a_never_function_does_not_make_the_caller_never_return() {
+        // `fail` never returns, but `f` calls it only when `x > 0`: `f` itself can return.
+        let summaries = summaries_of(
+            "function fail(): never { throw new Error(); }\nfunction f(x: number) {\n  if (x > 0) {\n    fail();\n  }\n}\n",
+        );
+        let f = summaries
+            .iter()
+            .find(|s| s.0 == "f")
+            .expect("f is summarised");
+        assert!(
+            !f.3.contains(&Effect::Contract(ContractEffect::NeverReturns)),
+            "f must not carry NeverReturns: {:?}",
+            f.3
+        );
+        assert_eq!(
+            f.2, 0,
+            "the call to fail is classified, so nothing is unknown"
         );
     }
 }
