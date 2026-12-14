@@ -123,7 +123,11 @@ fn whole_file(file: &str, source: &str, items: &[Item]) -> Result<String, String
         items.iter().map(|item| item.path[0].to_string()).collect();
     for name in names {
         let (_, read_by) = insight::neighbours(items, &name);
-        out.push_str(&format!("    {name} <- {}\n", names_or_none(&read_by)));
+        out.push_str(&format!(
+            "    {} <- {}\n",
+            shown(&name),
+            names_or_none(&read_by)
+        ));
     }
     Ok(out)
 }
