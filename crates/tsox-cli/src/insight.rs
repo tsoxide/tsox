@@ -65,7 +65,11 @@ fn names_or_none(names: &[String]) -> String {
     if names.is_empty() {
         "none".to_string()
     } else {
-        names.join(", ")
+        names
+            .iter()
+            .map(|name| shown(name))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
@@ -228,6 +232,8 @@ fn shown(name: &str) -> String {
 }
 
 fn list(title: &str, names: &[String]) -> String {
+    let names: Vec<String> = names.iter().map(|name| shown(name)).collect();
+    let names = &names[..];
     if names.is_empty() {
         format!("{title}: none\n")
     } else {
@@ -321,24 +327,54 @@ fn impact(old: &str, new: &str, others: &[&str]) -> Result<String, String> {
     } else {
         list("exported names changed", &changed)
     };
-    let hits = std::cell::Cell::new(0usize);
-    for other in others {
-        let (source, items) = read(other)?;
-        let imports =
-            insight::imports_of_source(&source, other).map_err(|e| format!("{other}: {e}"))?;
-        let dir = Path::new(other).parent().unwrap_or(Path::new(""));
-        let affected = insight::impacted(&items, &imports, &changed, |specifier| {
-            let matched = specifier.starts_with('.') && normal(&dir.join(specifier)) == target;
-            if matched {
-                hits.set(hits.get() + 1);
+    let mut direct_hits = 0usize;
+    let mut visited: std::collections::BTreeSet<PathBuf> =
+        std::collections::BTreeSet::from([target.clone()]);
+    let mut queue: std::collections::VecDeque<(PathBuf, String, Vec<String>)> =
+        std::collections::VecDeque::from([(target.clone(), new.to_string(), changed.clone())]);
+    while let Some((edited, edited_name, names)) = queue.pop_front() {
+        for other in others {
+            let other_path = normal(Path::new(other));
+            if visited.contains(&other_path) {
+                continue;
             }
-            matched
-        });
-        if !affected.is_empty() {
-            out.push_str(&list(&format!("re-check in {other}"), &affected));
+            let (source, items) = read(other)?;
+            let imports =
+                insight::imports_of_source(&source, other).map_err(|e| format!("{other}: {e}"))?;
+            let dir = Path::new(other).parent().unwrap_or(Path::new(""));
+            let hits = std::cell::Cell::new(0usize);
+            let affected = insight::impacted(&items, &imports, &names, |specifier| {
+                let matched = specifier.starts_with('.') && normal(&dir.join(specifier)) == edited;
+                if matched {
+                    hits.set(hits.get() + 1);
+                }
+                matched
+            });
+            if hits.get() == 0 {
+                continue;
+            }
+            if edited == target {
+                direct_hits += hits.get();
+            }
+            if affected.is_empty() {
+                continue;
+            }
+            visited.insert(other_path.clone());
+            out.push_str(&list(
+                &format!("re-check in {other} (because {edited_name} changed)"),
+                &affected,
+            ));
+            let next: Vec<String> = items
+                .iter()
+                .filter(|item| item.exported && affected.contains(&item.label()))
+                .map(|item| item.label())
+                .collect();
+            if !next.is_empty() {
+                queue.push_back((other_path, other.to_string(), next));
+            }
         }
     }
-    if !changed.is_empty() && hits.get() == 0 {
+    if !changed.is_empty() && direct_hits == 0 {
         out.push_str(&format!(
             "note: no other file imports {} by a path that resolves to it. Importers are matched by the edited file's path, so check that the edited file sits where they import it.\n",
             target.display()
