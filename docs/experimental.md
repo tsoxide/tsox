@@ -21,8 +21,10 @@ could not be classified. It is never read as safe.
 
 ## Limits
 
-- Method calls are classified only for array receivers whose method does not call back
-  into user code (for example `join`, `slice`, `includes`). Other method calls stay unclassified.
+- Method calls are classified from the receiver's type for arrays, strings, `Map` and `Set`,
+  for methods in the table in `effects.rs`. Array callback methods (`map`, `forEach`, `filter`,
+  `reduce`, and others) pass the effect of the callback they receive. Other method calls stay
+  unclassified. A callback method on a receiver that is not an array is not linked to its callback.
 - A call to a function in the same file is followed. A call into another file is not, so the
   caller is unknown. Such a function is reported only if it has a finding of its own.
 - Effects across files are not followed.

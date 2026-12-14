@@ -353,6 +353,20 @@ fn contracts_of(source: &str, program: &Program<'_>) -> HashMap<SymbolId, Contra
     contracts
 }
 
+/// Array methods that call the function passed to them. Their effect is the callback's effect.
+const CALLBACK_METHODS: &[&str] = &[
+    "map",
+    "forEach",
+    "filter",
+    "reduce",
+    "reduceRight",
+    "some",
+    "every",
+    "find",
+    "findIndex",
+    "flatMap",
+];
+
 /// Methods that do not call back into user code, by receiver kind. Calling one of them has no
 /// effect of its own, so the call is classified rather than unknown.
 fn pure_method(kind: &str, method: &str) -> bool {
@@ -421,6 +435,7 @@ fn collect<'s>(
         depth: 0,
         conditional_calls: HashSet::new(),
         receiver_kinds,
+        callbacks: Vec::new(),
     };
     collector.visit_program(program);
     collector
@@ -525,6 +540,15 @@ pub fn function_summaries_with_promises(
         }
     }
     let mut edges: Vec<(usize, usize, bool)> = Vec::new();
+    // A callback may run zero or more times, so an always-throw from it is only a may-throw here.
+    for &(call_start, callback_start) in &collector.callbacks {
+        if let (Some(caller), Some(callee)) = (
+            owner(&collector.functions, call_start),
+            owner(&collector.functions, callback_start),
+        ) {
+            edges.push((caller, callee, true));
+        }
+    }
     for (start, _, symbol) in &collector.calls {
         if classified.contains(start) {
             continue;
@@ -700,6 +724,8 @@ struct Collector<'s> {
     depth: usize,
     /// Calls that sit inside a conditional construct of their own function.
     conditional_calls: HashSet<u32>,
+    /// Callback arguments of array methods that call them: (call start, callback start).
+    callbacks: Vec<(u32, u32)>,
     /// Symbols whose checker type is a receiver kind the method table knows: "Array", "String",
     /// "Map" or "Set".
     receiver_kinds: HashMap<SymbolId, &'static str>,
@@ -973,6 +999,23 @@ impl<'a> Visit<'a> for Collector<'_> {
                     if let Some(kind) = self.receiver_kinds.get(&symbol) {
                         if pure_method(kind, method) {
                             self.no_effect_calls.insert(span.0);
+                        }
+                        if *kind == "Array" && CALLBACK_METHODS.contains(&method) {
+                            self.no_effect_calls.insert(span.0);
+                            for argument in &call.arguments {
+                                let callback = match argument {
+                                    Argument::ArrowFunctionExpression(arrow) => {
+                                        Some(arrow.span.start)
+                                    }
+                                    Argument::FunctionExpression(function) => {
+                                        Some(function.span.start)
+                                    }
+                                    _ => None,
+                                };
+                                if let Some(start) = callback {
+                                    self.callbacks.push((span.0, start));
+                                }
+                            }
                         }
                     }
                 }
