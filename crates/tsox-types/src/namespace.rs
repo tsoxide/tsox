@@ -147,6 +147,7 @@ pub struct TypeNamespace<'a> {
     unmodelled_globals: std::collections::HashSet<String>,
     // Of those, the ones that are only a type: nothing declares a value of that name.
     unmodelled_type_only: std::collections::HashSet<String>,
+    own_global_interfaces: std::collections::HashSet<String>,
     // The type parameters (name, has a default) of project globals that are generic but whose
     // body could not be carried over, so a reference can still be checked for its argument count.
     unmodelled_generics: std::collections::HashMap<String, Vec<(String, bool)>>,
@@ -486,6 +487,7 @@ impl<'a> TypeNamespace<'a> {
             signatures_enabled: true,
             unmodelled_globals: std::collections::HashSet::new(),
             unmodelled_type_only: std::collections::HashSet::new(),
+            own_global_interfaces: std::collections::HashSet::new(),
             unmodelled_generics: std::collections::HashMap::new(),
             const_globals: std::collections::HashSet::new(),
             scope: Vec::new(),
@@ -723,6 +725,17 @@ impl<'a> TypeNamespace<'a> {
 
     /// Records that an unmodelled global is only a type: it has no runtime value, so a use
     /// of it as a value is an error and not an unknown.
+    /// Records the global interfaces the file being checked declares itself, which merge with
+    /// the library's declarations of the same name.
+    pub fn set_own_global_interfaces(&mut self, names: &[String]) {
+        self.own_global_interfaces = names.iter().cloned().collect();
+    }
+
+    /// True when the file being checked declares a global interface called `name`.
+    pub fn has_own_global_interface(&self, name: &str) -> bool {
+        self.own_global_interfaces.contains(name)
+    }
+
     pub fn mark_unmodelled_type_only(&mut self, name: &str) {
         self.unmodelled_type_only.insert(name.to_owned());
     }
@@ -2119,17 +2132,27 @@ impl<'a> TypeNamespace<'a> {
             .enumerate()
             .map(|(at, p)| (p.name.to_string(), at))
             .collect();
-        // A standard-library constructor interface (`SetConstructor`, `DateConstructor`, ...) is the
-        // value side of a `declare var`, and its construct signatures are what `new Set(...)` reads.
-        // Only `Set` and `Map`: the constructors no other library file augments and whose partial
-        // status the pinned library table does not record. `DateConstructor`, `WeakMapConstructor`
-        // and `WeakSetConstructor` are pinned there as partial, so they stay as they were.
+        // A standard-library constructor interface (`DateConstructor`, `SetConstructor`, ...) is
+        // the value side of a `declare var`, and its construct signatures are what `new Date(...)`
+        // reads. The name is the library's own naming convention for it.
+        // Only one with no generic signature: inferring a type argument through a library
+        // signature (`Array.from`, `new DataView`) is not modelled, and a constructor read
+        // through an unmodelled signature reports members and arguments that are fine.
+        // A namespace's own constructors (`Intl.NumberFormat`) stay as they were.
         let lib_constructor = !self.signatures_enabled
-            && parts.len() == 1
-            && matches!(
-                parts[0].id.name.as_str(),
-                "SetConstructor" | "MapConstructor"
-            );
+            && self.scope_prefixes().is_empty()
+            && parts[0].id.name.ends_with("Constructor")
+            && parts[0].id.name.len() > "Constructor".len()
+            && parts.iter().all(|part| {
+                part.body.body.iter().all(|member| match member {
+                    TSSignature::TSCallSignatureDeclaration(sig) => sig.type_parameters.is_none(),
+                    TSSignature::TSConstructSignatureDeclaration(sig) => {
+                        sig.type_parameters.is_none()
+                    }
+                    TSSignature::TSMethodSignature(sig) => sig.type_parameters.is_none(),
+                    _ => true,
+                })
+            });
         for part in parts {
             let part_spans: FxHashMap<String, Span> = {
                 let mut spans = FxHashMap::default();

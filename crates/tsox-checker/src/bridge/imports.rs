@@ -166,6 +166,7 @@ fn bind_project_globals<'ast>(
     names.sort();
     let own = super::declare::own_global_block_names(program);
     let own_interfaces = super::declare::own_global_interface_names(program);
+    ctx.namespace.set_own_global_interfaces(&own_interfaces);
     for name in &own_interfaces {
         if !names.contains(name) {
             names.push(name.clone());
@@ -472,6 +473,56 @@ fn bind_global_value_name(
         && !blocks.is_empty()
     {
         value = Some(merge_namespace_blocks(&mut ctx.arena, first, &blocks));
+    }
+    // A variable typed by an interface that other files extend (`var Object: ObjectConstructor`
+    // with es2015's `assign` in a second `interface ObjectConstructor`) has the interface of its
+    // own file as its type, and the program never names the interface to bind the other parts.
+    // The value is the one interface the parts make together; when a part cannot be bound, the
+    // value is left out and the name reads as unknown, not as a shape missing members.
+    if let Some(first) = value
+        && let Some(type_name) = ctx.arena.display_name(first).map(str::to_string)
+        && type_name != name
+    {
+        let parts: Vec<DeclKey> = source
+            .global_decls(&type_name)
+            .into_iter()
+            .filter(|&key| {
+                provider
+                    .decl(key)
+                    .is_some_and(|decl| decl.kind == DeclKind::Interface)
+            })
+            .collect();
+        // A part that was left out of the library table (`unmodelled`) leaves the interface
+        // with the members of the parts that were kept, which is a shape that reports the
+        // others as missing; such a value reads as unknown instead.
+        // A program that extends the interface itself (`interface ErrorConstructor { ... }`)
+        // has a part of its own that is not among the library's, so the library's shape alone
+        // would be a different type from the one the program names.
+        let lost_part = source.global_name_unmodelled(&type_name)
+            || ctx.namespace.has_own_global_interface(&type_name);
+        if lost_part || parts.len() > 1 {
+            let hidden = format!("\u{1}merged {type_name}");
+            let complete = !lost_part
+                && parts.iter().all(|&key| {
+                    ctx.importer
+                        .import_decl(&mut ctx.arena, provider, key)
+                        .is_some()
+                });
+            value = None;
+            if complete {
+                for &key in &parts {
+                    bind_key_as(ctx, source, key, &hidden, None, true);
+                }
+                if let crate::namespace::Resolution::Resolved(merged) =
+                    ctx.namespace.resolve(&hidden, &mut ctx.arena)
+                {
+                    value = Some(merged);
+                }
+            }
+            if value.is_none() {
+                value = Some(ctx.arena.any());
+            }
+        }
     }
     let value = match (value, functions.len()) {
         (Some(value), _) => Some(value),
