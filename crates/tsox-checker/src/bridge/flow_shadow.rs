@@ -33,8 +33,8 @@
 // assignment. So a disagreement is about the graph walk (which paths meet, in what order, what a
 // loop settles to), not about how one test narrows one type.
 
+use crate::fxhash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
 
 use oxc_ast::AstKind;
 use oxc_ast::ast::{Expression, Program, SwitchStatement};
@@ -358,7 +358,7 @@ impl<'ast> FlowShadow<'ast> {
             return None;
         }
         let roots: Vec<u32> = roots.iter().map(|root| root.index() as u32).collect();
-        let mut reads = HashMap::new();
+        let mut reads = HashMap::default();
         for (body_index, body) in graph.bodies.iter().enumerate() {
             let root = roots[body_index];
             for reference in &body.references {
@@ -368,7 +368,7 @@ impl<'ast> FlowShadow<'ast> {
                 );
             }
         }
-        let mut needed: HashSet<u32> = HashSet::new();
+        let mut needed: HashSet<u32> = HashSet::default();
         for (body_index, body) in graph.bodies.iter().enumerate() {
             let root = roots[body_index];
             for node in &body.nodes {
@@ -421,7 +421,7 @@ impl<'ast> FlowShadow<'ast> {
                 }
             }
         }
-        let mut nullish_targets = HashMap::new();
+        let mut nullish_targets = HashMap::default();
         for node in semantic.nodes().iter() {
             if let AstKind::AssignmentExpression(a) = node.kind()
                 && a.operator == oxc_ast::ast::AssignmentOperator::LogicalNullish
@@ -432,13 +432,13 @@ impl<'ast> FlowShadow<'ast> {
                 nullish_targets.insert(id.node_id.get().index() as u32, symbol);
             }
         }
-        let mut read_statement = HashMap::new();
-        let mut declarators = HashSet::new();
-        let mut assign_rights = HashMap::new();
-        let mut each_targets = HashSet::new();
-        let mut spans = HashMap::new();
-        let mut expressions = HashMap::new();
-        let mut switches = HashMap::new();
+        let mut read_statement = HashMap::default();
+        let mut declarators = HashSet::default();
+        let mut assign_rights = HashMap::default();
+        let mut each_targets = HashSet::default();
+        let mut spans = HashMap::default();
+        let mut expressions = HashMap::default();
+        let mut switches = HashMap::default();
         for node in semantic.nodes().iter() {
             let index = node.id().index() as u32;
             if matches!(node.kind(), AstKind::VariableDeclarator(_)) {
@@ -510,14 +510,14 @@ impl<'ast> FlowShadow<'ast> {
             spans,
             expressions,
             switches,
-            assigned: HashMap::new(),
-            cache: HashMap::new(),
-            scratch: HashMap::new(),
-            unknown: HashSet::new(),
+            assigned: HashMap::default(),
+            cache: HashMap::default(),
+            scratch: HashMap::default(),
+            unknown: HashSet::default(),
             budget_hit: false,
             calls: 0,
             computed: 0,
-            assumptions: HashMap::new(),
+            assumptions: HashMap::default(),
             loop_depth: 0,
             recursion: 0,
             pending: Vec::new(),
