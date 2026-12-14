@@ -21,10 +21,12 @@ could not be classified. It is never read as safe.
 
 ## Limits
 
-- Method calls are classified from the receiver's type for arrays, strings, `Map` and `Set`,
-  for methods in the table in `effects.rs`. Array callback methods (`map`, `forEach`, `filter`,
-  `reduce`, and others) pass the effect of the callback they receive. Other method calls stay
-  unclassified. A callback method on a receiver that is not an array is not linked to its callback.
+- Method calls are classified only when the checker resolves the callee and the layer has a rule
+  for it. The layer keeps no table of method names: a method whose behaviour the checker does
+  not provide is not supported yet, and its calls are unknown.
+- A call whose resolved signature takes a function links the function arguments as callbacks.
+  The callbacks' effects pass to the function that makes the call. The call itself is still
+  unknown until its own behaviour is known.
 - A call to a function in the same file is followed. A call into another file is not, so the
   caller is unknown. Such a function is reported only if it has a finding of its own.
 - Effects across files are not followed.

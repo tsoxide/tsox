@@ -286,6 +286,11 @@ fn infer_call_expression_type_inner(
         }
     };
 
+    #[cfg(feature = "insight-effects")]
+    if crate::bridge::experiments::enabled() {
+        ctx.call_callees
+            .push((call.callee.span().start, callee_type));
+    }
     let explicit_type_args = resolve_explicit_type_arguments(call.type_arguments.as_deref(), ctx);
 
     check_callable(

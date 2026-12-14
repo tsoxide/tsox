@@ -72,6 +72,9 @@ pub struct CheckContext<'ast, 'src> {
     #[cfg(feature = "insight-effects")]
     /// Experiment: the result type of every call expression, keyed by its callee's start.
     pub call_results: Vec<(u32, crate::arena::TypeId)>,
+    #[cfg(feature = "insight-effects")]
+    /// Experiment: the checked type of every callee, keyed by its start.
+    pub call_callees: Vec<(u32, crate::arena::TypeId)>,
     /// Constant members of the enums declared so far: (enum, member, value), in source order.
     /// Reads the backward flow walk narrowed: (variable name, type), in the order they were read.
     pub flow_reads: Vec<(Box<str>, crate::arena::TypeId)>,
@@ -626,6 +629,8 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
             typed_calls: Vec::new(),
             #[cfg(feature = "insight-effects")]
             call_results: Vec::new(),
+            #[cfg(feature = "insight-effects")]
+            call_callees: Vec::new(),
             flow_reads: Vec::new(),
             enum_values: Vec::new(),
             enum_member_names: Vec::new(),

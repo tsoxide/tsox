@@ -353,69 +353,11 @@ fn contracts_of(source: &str, program: &Program<'_>) -> HashMap<SymbolId, Contra
     contracts
 }
 
-/// Array methods that call the function passed to them. Their effect is the callback's effect.
-const CALLBACK_METHODS: &[&str] = &[
-    "map",
-    "forEach",
-    "filter",
-    "reduce",
-    "reduceRight",
-    "some",
-    "every",
-    "find",
-    "findIndex",
-    "flatMap",
-];
-
-/// Methods that do not call back into user code, by receiver kind. Calling one of them has no
-/// effect of its own, so the call is classified rather than unknown.
-fn pure_method(kind: &str, method: &str) -> bool {
-    let table: &[&str] = match kind {
-        "Array" => &[
-            "join",
-            "slice",
-            "indexOf",
-            "lastIndexOf",
-            "includes",
-            "concat",
-            "at",
-            "toString",
-        ],
-        "String" => &[
-            "trim",
-            "trimStart",
-            "trimEnd",
-            "split",
-            "slice",
-            "substring",
-            "substr",
-            "indexOf",
-            "lastIndexOf",
-            "includes",
-            "startsWith",
-            "endsWith",
-            "toUpperCase",
-            "toLowerCase",
-            "padStart",
-            "padEnd",
-            "repeat",
-            "charAt",
-            "charCodeAt",
-            "at",
-            "toString",
-        ],
-        "Map" => &["get", "has"],
-        "Set" => &["has"],
-        _ => &[],
-    };
-    table.contains(&method)
-}
-
 fn collect<'s>(
     source: &'s str,
     program: &Program<'_>,
     scoping: &'s Scoping,
-    receiver_kinds: HashMap<SymbolId, &'static str>,
+    callback_calls: HashSet<u32>,
 ) -> Collector<'s> {
     let mut collector = Collector {
         source,
@@ -434,7 +376,7 @@ fn collect<'s>(
         contracts: contracts_of(source, program),
         depth: 0,
         conditional_calls: HashSet::new(),
-        receiver_kinds,
+        callback_calls,
         callbacks: Vec::new(),
     };
     collector.visit_program(program);
@@ -443,7 +385,7 @@ fn collect<'s>(
 
 /// Every effect fact in `program`, in source order.
 pub fn effect_facts(source: &str, program: &Program<'_>, scoping: &Scoping) -> Vec<EffectFact> {
-    collect(source, program, scoping, HashMap::new()).facts
+    collect(source, program, scoping, HashSet::new()).facts
 }
 
 /// Whether a function's own calls and effects are all known. `NoKnownEffects` is not a purity
@@ -486,7 +428,7 @@ pub fn function_summaries(
     program: &Program<'_>,
     scoping: &Scoping,
 ) -> Vec<FunctionSummary> {
-    function_summaries_with_promises(source, program, scoping, &HashSet::new(), &HashMap::new())
+    function_summaries_with_promises(source, program, scoping, &HashSet::new(), &HashSet::new())
 }
 
 /// The same summaries, with `discarded_promises` (the call starts the checker types as a discarded
@@ -496,9 +438,9 @@ pub fn function_summaries_with_promises(
     program: &Program<'_>,
     scoping: &Scoping,
     discarded_promises: &HashSet<u32>,
-    receiver_kinds: &HashMap<SymbolId, &'static str>,
+    callback_calls: &HashSet<u32>,
 ) -> Vec<FunctionSummary> {
-    let collector = collect(source, program, scoping, receiver_kinds.clone());
+    let collector = collect(source, program, scoping, callback_calls.clone());
     let index_of: HashMap<SymbolId, usize> = collector
         .function_symbols
         .iter()
@@ -612,7 +554,7 @@ pub fn collect_for_gap(
     program: &Program<'_>,
     scoping: &Scoping,
 ) -> Vec<(String, &'static str)> {
-    let collector = collect(source, program, scoping, HashMap::new());
+    let collector = collect(source, program, scoping, HashSet::new());
     let classified: HashSet<u32> = collector.facts.iter().map(|fact| fact.start).collect();
     let local: HashSet<SymbolId> = collector
         .function_symbols
@@ -726,9 +668,8 @@ struct Collector<'s> {
     conditional_calls: HashSet<u32>,
     /// Callback arguments of array methods that call them: (call start, callback start).
     callbacks: Vec<(u32, u32)>,
-    /// Symbols whose checker type is a receiver kind the method table knows: "Array", "String",
-    /// "Map" or "Set".
-    receiver_kinds: HashMap<SymbolId, &'static str>,
+    /// Calls whose checked signature takes a function, as reported by the checker.
+    callback_calls: HashSet<u32>,
 }
 
 impl Collector<'_> {
@@ -849,8 +790,14 @@ impl<'a> Visit<'a> for Collector<'_> {
         );
         self.functions
             .push((function.span.start, function.span.end, name));
+        // A declaration without a body is external code. Its effects are unknown, unless the
+        // checker gives it a contract (an assertion, a predicate or a never type), which then
+        // classifies the calls to it.
+        let symbol = function.id.as_ref().and_then(|id| id.symbol_id.get());
+        let resolvable = function.body.is_some()
+            || symbol.is_some_and(|symbol| self.contracts.contains_key(&symbol));
         self.function_symbols
-            .push(function.id.as_ref().and_then(|id| id.symbol_id.get()));
+            .push(if resolvable { symbol } else { None });
         if let Some(id) = function.id.as_ref() {
             if let Some(symbol) = id.symbol_id.get() {
                 if self.contracts.get(&symbol) == Some(&ContractEffect::NeverReturns) {
@@ -992,32 +939,17 @@ impl<'a> Visit<'a> for Collector<'_> {
         if self.depth > 0 {
             self.conditional_calls.insert(span.0);
         }
-        if let Expression::StaticMemberExpression(member) = callee {
-            if let Expression::Identifier(object) = &member.object {
-                if let Some(symbol) = self.symbol_of(object) {
-                    let method = member.property.name.as_str();
-                    if let Some(kind) = self.receiver_kinds.get(&symbol) {
-                        if pure_method(kind, method) {
-                            self.no_effect_calls.insert(span.0);
-                        }
-                        if *kind == "Array" && CALLBACK_METHODS.contains(&method) {
-                            self.no_effect_calls.insert(span.0);
-                            for argument in &call.arguments {
-                                let callback = match argument {
-                                    Argument::ArrowFunctionExpression(arrow) => {
-                                        Some(arrow.span.start)
-                                    }
-                                    Argument::FunctionExpression(function) => {
-                                        Some(function.span.start)
-                                    }
-                                    _ => None,
-                                };
-                                if let Some(start) = callback {
-                                    self.callbacks.push((span.0, start));
-                                }
-                            }
-                        }
-                    }
+        if self.callback_calls.contains(&span.0) {
+            // The callee takes a function: each function argument is a callback, and its effects
+            // pass to the function that makes the call. The call itself is not classified here.
+            for argument in &call.arguments {
+                let callback = match argument {
+                    Argument::ArrowFunctionExpression(arrow) => Some(arrow.span.start),
+                    Argument::FunctionExpression(function) => Some(function.span.start),
+                    _ => None,
+                };
+                if let Some(start) = callback {
+                    self.callbacks.push((span.0, start));
                 }
             }
         }
@@ -1627,7 +1559,7 @@ mod tests {
                 &parsed.program,
                 semantic.scoping(),
                 &promises,
-                &HashMap::new(),
+                &HashSet::new(),
             )
             .into_iter()
             .map(|s| (s.name, s.verdict, s.unknown_calls, s.effects))

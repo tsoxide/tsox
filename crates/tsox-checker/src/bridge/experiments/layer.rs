@@ -25,28 +25,20 @@ pub fn report(
         .filter(|call| call.result_promise == Some(true))
         .map(|call| call.start)
         .collect();
-    let receiver_kinds: std::collections::HashMap<oxc_semantic::SymbolId, &'static str> = scoping
-        .symbol_ids()
-        .filter_map(|symbol| {
-            let type_id = ctx.symbols.get(symbol)?;
-            let kind = match ctx.arena.get(type_id) {
-                crate::types::Type::Array(_) => "Array",
-                crate::types::Type::String => "String",
-                _ => match ctx.arena.app_parts(type_id) {
-                    Some(("Map", _)) => "Map",
-                    Some(("Set", _)) => "Set",
-                    _ => return None,
-                },
-            };
-            Some((symbol, kind))
-        })
+    // A call takes a callback when a parameter of its resolved signature is a function type.
+    // The checker decides this; the layer keeps no list of method names.
+    let callback_calls: std::collections::HashSet<u32> = ctx
+        .call_callees
+        .iter()
+        .filter(|(_, callee)| takes_callback(ctx.arena.get(*callee), ctx))
+        .map(|(start, _)| *start)
         .collect();
     for summary in effects::function_summaries_with_promises(
         source,
         program,
         scoping,
         &promises,
-        &receiver_kinds,
+        &callback_calls,
     ) {
         let findings: Vec<String> = summary
             .effects
@@ -111,18 +103,14 @@ mod tests {
     }
 
     #[test]
-    fn a_method_call_on_a_typed_receiver_is_classified_from_its_type() {
-        // `lines.join` is a method of the array type the checker knows `lines` has, so it is
-        // classified. The only other call, `console.log`, is known. Nothing is left unclassified,
-        // so the verdict is effectful, not unknown.
-        enable_for_current_thread(true);
-        let found = codes(
-            "export function f(lines: string[]): void {\n  console.log(lines.join(\",\"));\n}\n",
-        );
-        enable_for_current_thread(false);
+    fn a_typed_receiver_method_call_is_not_classified_yet() {
+        // The layer takes method behaviour from the checker's signatures, not from a name table.
+        // Without a signature to read, the call is not classified, so the function is unknown.
+        let found =
+            verdict_of("export function f(s: string): void {\n  console.log(s.trim());\n}\n");
         assert_eq!(found.len(), 1, "{found:?}");
-        assert!(found[0].contains("is effectful"), "{found:?}");
-        assert!(found[0].contains("0 call(s) not classified"), "{found:?}");
+        assert!(found[0].contains("is unknown"), "{found:?}");
+        assert!(found[0].contains("1 call(s) not classified"), "{found:?}");
     }
 
     fn verdict_of(source: &str) -> Vec<String> {
@@ -133,37 +121,63 @@ mod tests {
     }
 
     #[test]
-    fn a_method_call_on_a_string_is_classified_from_its_type() {
-        // `s` is a string, and `trim` never calls back into user code. Nothing is unclassified.
+    fn a_method_call_the_checker_gives_no_signature_for_is_not_classified_yet() {
+        // The layer takes method behaviour from the checker's signatures, not from a name table.
+        // Without a signature to read, the call is not classified, so the function is unknown.
         let found =
             verdict_of("export function f(s: string): void {\n  console.log(s.trim());\n}\n");
         assert_eq!(found.len(), 1, "{found:?}");
-        assert!(found[0].contains("is effectful"), "{found:?}");
-        assert!(found[0].contains("0 call(s) not classified"), "{found:?}");
+        assert!(found[0].contains("is unknown"), "{found:?}");
+        assert!(found[0].contains("1 call(s) not classified"), "{found:?}");
     }
 
     #[test]
-    fn a_method_call_on_a_map_is_classified_from_its_type() {
-        // `get` on a Map reads the map and never calls back into user code.
+    fn a_map_method_call_is_not_classified_yet() {
+        // The layer takes method behaviour from the checker's signatures, not from a name table.
+        // Without a signature to read, the call is not classified, so the function is unknown.
         let found = verdict_of(
             "export function f(m: Map<string, number>): void {\n  console.log(m.get(\"a\"));\n}\n",
         );
         assert_eq!(found.len(), 1, "{found:?}");
-        assert!(found[0].contains("is effectful"), "{found:?}");
-        assert!(found[0].contains("0 call(s) not classified"), "{found:?}");
+        assert!(found[0].contains("is unknown"), "{found:?}");
+        assert!(found[0].contains("1 call(s) not classified"), "{found:?}");
     }
 
     #[test]
-    fn a_callback_method_passes_the_effect_of_its_callback() {
-        // `map` calls its callback, which writes a file. The function is effectful for that reason.
+    fn a_callback_parameter_of_a_resolved_signature_passes_the_callbacks_effect() {
+        // `each` is declared with a function-typed parameter, so the checker's signature says the
+        // call takes a callback. The arrow passed to it writes a file, and that effect passes to
+        // `f`. The call to `each` is not classified, so `f` is unknown, and the finding still shows.
         let found = verdict_of(
-            "import { writeFileSync } from \"node:fs\";\nexport function f(xs: string[]): void {\n  xs.map((x) => writeFileSync(x, \"\"));\n}\n",
+            "import { writeFileSync } from \"node:fs\";\ndeclare function each(items: string[], callback: (item: string) => void): void;\nexport function f(xs: string[]): void {\n  each(xs, (x) => writeFileSync(x, \"\"));\n}\n",
         );
         let for_f = found
             .iter()
             .find(|message| message.contains("'f'"))
             .unwrap_or_else(|| panic!("f has no warning: {found:?}"));
-        assert!(for_f.contains("is effectful"), "{found:?}");
         assert!(for_f.contains("FileWrite"), "{found:?}");
+        assert!(for_f.contains("is unknown"), "{found:?}");
+    }
+}
+
+/// Whether a callee's checked type has a function-typed parameter in one of its signatures.
+fn takes_callback(
+    callee: &crate::types::Type,
+    ctx: &crate::bridge::context::CheckContext<'_, '_>,
+) -> bool {
+    let signature_takes_callback = |function: &crate::types::FunctionType| {
+        function.params.iter().any(|parameter| {
+            matches!(
+                ctx.arena.get(parameter.type_id),
+                crate::types::Type::Function(_)
+            )
+        })
+    };
+    match callee {
+        crate::types::Type::Function(function) => signature_takes_callback(function),
+        crate::types::Type::Intersection(parts) => parts.iter().any(|part| {
+            matches!(ctx.arena.get(*part), crate::types::Type::Function(function) if signature_takes_callback(function))
+        }),
+        _ => false,
     }
 }
