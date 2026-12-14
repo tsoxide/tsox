@@ -1,21 +1,44 @@
 name: Release
 
-# Builds the command line tool, the language server, the WebAssembly npm package and the VS Code
-# extension (x86_64 Linux and Windows). On a tag `v*` it also publishes a GitHub release with the archives. Nothing is
-# published to the editor marketplaces from here. npm is published only on a tag, or when
-# `publish_npm` is ticked on a manual run, and only when the NPM_TOKEN secret exists.
+# Builds and releases what you ask for. Everything is passed as text flags.
 #
-# Run it by hand (workflow_dispatch) to get the artifacts for the current commit.
+#   components  cli, lsp, wasm, vscode, or all (comma-separated). Default: cli,wasm
+#   targets     linux, windows, or all (comma-separated). Default: linux
+#   publish_npm publish @tsox/wasm to npm (needs release_tag and the NPM_TOKEN secret)
+#   release_tag create a GitHub release on this tag, e.g. v0.1.1 (empty: artifacts only)
+#
+# Dependencies are added for you: vscode needs lsp, and publish_npm needs wasm.
+#
+# Examples (GitHub CLI):
+#   gh workflow run release.yml                                   # cli + wasm, linux
+#   gh workflow run release.yml -f components=all -f targets=all  # everything
+#   gh workflow run release.yml -f components=cli -f targets=windows
+#   gh workflow run release.yml -f components=wasm -f publish_npm=true -f release_tag=v0.1.1
+#
+# A tag push (v*) builds all components for all targets, creates the GitHub release and
+# publishes npm when NPM_TOKEN exists. Package versions must match the tag.
 
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
     inputs:
+      components:
+        description: "cli, lsp, wasm, vscode, or all (comma-separated)"
+        type: string
+        default: "cli,wasm"
+      targets:
+        description: "linux, windows, or all (comma-separated)"
+        type: string
+        default: "linux"
       publish_npm:
-        description: "Publish the npm package (needs the NPM_TOKEN secret)"
+        description: "Publish @tsox/wasm to npm (needs release_tag and NPM_TOKEN)"
         type: boolean
         default: false
+      release_tag:
+        description: "Create a GitHub release on this tag, e.g. v0.1.1 (empty: artifacts only)"
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -27,15 +50,153 @@ env:
   RUST_TOOLCHAIN: "1.98.1"
 
 jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      cli: ${{ steps.plan.outputs.cli }}
+      lsp: ${{ steps.plan.outputs.lsp }}
+      wasm: ${{ steps.plan.outputs.wasm }}
+      vscode: ${{ steps.plan.outputs.vscode }}
+      npm: ${{ steps.plan.outputs.npm }}
+      release: ${{ steps.plan.outputs.release }}
+      tag: ${{ steps.plan.outputs.tag }}
+      version: ${{ steps.plan.outputs.version }}
+      binaries: ${{ steps.plan.outputs.binaries }}
+      binary_matrix: ${{ steps.plan.outputs.binary_matrix }}
+      vscode_matrix: ${{ steps.plan.outputs.vscode_matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Decide what to build and check versions
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+          IN_COMPONENTS: ${{ inputs.components }}
+          IN_TARGETS: ${{ inputs.targets }}
+          IN_NPM: ${{ inputs.publish_npm }}
+          IN_TAG: ${{ inputs.release_tag }}
+          HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          push_event=false
+          [ "$EVENT" = push ] && push_event=true
+
+          norm() { echo "$1" | tr 'A-Z' 'a-z' | tr -d ' '; }
+
+          if $push_event; then
+            tag="${REF#refs/tags/}"
+            components="cli,lsp,wasm,vscode"
+            targets="linux windows"
+            npm=true
+            release=true
+          else
+            tag="${IN_TAG:-}"
+            components=$(norm "${IN_COMPONENTS:-cli,wasm}")
+            targets=$(norm "${IN_TARGETS:-linux}")
+            npm="${IN_NPM:-false}"
+            release=false
+            [ -n "$tag" ] && release=true
+          fi
+
+          if [[ ",$components," == *,all,* ]]; then components="cli,lsp,wasm,vscode"; fi
+          if [[ ",$targets," == *,all,* ]]; then targets="linux windows"; else targets="${targets//,/ }"; fi
+
+          has() { [[ " ${components//,/ } " == *" $1 "* ]]; }
+          for c in ${components//,/ }; do
+            case "$c" in cli|lsp|wasm|vscode) ;; *) echo "::error::unknown component '$c' (use cli, lsp, wasm, vscode or all)"; exit 1 ;; esac
+          done
+          for t in $targets; do
+            case "$t" in linux|windows) ;; *) echo "::error::unknown target '$t' (use linux, windows or all)"; exit 1 ;; esac
+          done
+
+          cli=false; lsp=false; wasm=false; vscode=false
+          has cli && cli=true
+          has lsp && lsp=true
+          has wasm && wasm=true
+          has vscode && vscode=true
+          # Dependencies: the VS Code extension bundles tsox-lsp, and npm publishes wasm.
+          if [ "$vscode" = true ]; then lsp=true; fi
+          if [ "$npm" = true ]; then wasm=true; fi
+
+          if [ "$npm" = true ] && [ "$release" = false ]; then
+            echo "::error::publish_npm needs release_tag, so the npm version matches a tag"; exit 1
+          fi
+
+          if [ "$release" = true ]; then
+            case "$tag" in v[0-9]*) ;; *) echo "::error::release_tag must look like v0.1.1, got '$tag'"; exit 1 ;; esac
+            version="${tag#v}"
+          else
+            tag=""
+            version="dev-${SHA:0:7}"
+          fi
+
+          if [ "$npm" = true ] && [ "$HAS_NPM_TOKEN" != true ]; then
+            if $push_event; then
+              echo "::notice::NPM_TOKEN is not set, so the npm package is not published"; npm=false
+            else
+              echo "::error::publish_npm is ticked but the NPM_TOKEN secret is not set"; exit 1
+            fi
+          fi
+
+          if [ "$release" = true ]; then
+            cargo_v=$(awk -F'"' '/^version = /{print $2; exit}' Cargo.toml)
+            npm_v=$(node -p "require('./npm/tsox/package.json').version")
+            if [ "$cargo_v" != "$version" ] || [ "$npm_v" != "$version" ]; then
+              echo "::error::release $version needs Cargo.toml ($cargo_v) and npm/tsox/package.json ($npm_v) at $version"
+              exit 1
+            fi
+          fi
+
+          # Build the matrices for the chosen targets.
+          bm=""; vm=""
+          for t in $targets; do
+            case "$t" in
+              linux)
+                b='{"os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu","archive":"tar.gz"}'
+                v='{"target":"x86_64-unknown-linux-gnu","vsce":"linux-x64","exe":"tsox-lsp"}' ;;
+              windows)
+                b='{"os":"windows-latest","target":"x86_64-pc-windows-msvc","archive":"zip"}'
+                v='{"target":"x86_64-pc-windows-msvc","vsce":"win32-x64","exe":"tsox-lsp.exe"}' ;;
+            esac
+            bm="${bm:+$bm,}$b"
+            vm="${vm:+$vm,}$v"
+          done
+
+          binaries=false
+          if [ "$cli" = true ] || [ "$lsp" = true ]; then binaries=true; fi
+
+          {
+            echo "cli=$cli"; echo "lsp=$lsp"; echo "wasm=$wasm"; echo "vscode=$vscode"
+            echo "npm=$npm"; echo "release=$release"; echo "tag=$tag"; echo "version=$version"
+            echo "binaries=$binaries"
+            echo "binary_matrix={\"include\":[$bm]}"
+            echo "vscode_matrix={\"include\":[$vm]}"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Release plan"
+            echo "- version: \`$version\`"
+            echo "- components: cli=$cli lsp=$lsp wasm=$wasm vscode=$vscode"
+            echo "- targets: $targets"
+            echo "- GitHub release: $release (tag: ${tag:-none})"
+            echo "- npm publish: $npm"
+          } >> "$GITHUB_STEP_SUMMARY"
+
   binaries:
     name: Binaries (${{ matrix.target }})
+    needs: plan
+    if: needs.plan.outputs.binaries == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-latest,  target: x86_64-unknown-linux-gnu,  archive: tar.gz }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc,    archive: zip }
+      matrix: ${{ fromJSON(needs.plan.outputs.binary_matrix) }}
+    env:
+      TARGET: ${{ matrix.target }}
+      ARCHIVE_KIND: ${{ matrix.archive }}
+      BUILD_CLI: ${{ needs.plan.outputs.cli }}
+      BUILD_LSP: ${{ needs.plan.outputs.lsp }}
+      VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -45,33 +206,58 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: release-${{ matrix.target }}
-      - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }} -p tsox-cli -p tsox-lsp
-      - name: Package
+      - name: Build the selected binaries
         shell: bash
         run: |
           set -euo pipefail
-          name="tsox-${GITHUB_REF_NAME:-dev}-${{ matrix.target }}"
-          mkdir "$name"
-          ext=""; [ "${{ matrix.archive }}" = zip ] && ext=".exe"
-          cp "target/${{ matrix.target }}/release/tsox$ext" "target/${{ matrix.target }}/release/tsox-lsp$ext" "$name/"
-          cp LICENSE-MIT LICENSE-APACHE README.md "$name/"
-          if [ "${{ matrix.archive }}" = zip ]; then 7z a "$name.zip" "$name" >/dev/null; else tar czf "$name.tar.gz" "$name"; fi
-          echo "ARCHIVE=$name.${{ matrix.archive }}" >> "$GITHUB_ENV"
+          pkgs=()
+          if [ "$BUILD_CLI" = true ]; then pkgs+=(-p tsox-cli); fi
+          if [ "$BUILD_LSP" = true ]; then pkgs+=(-p tsox-lsp); fi
+          cargo build --release --locked --target "$TARGET" "${pkgs[@]}"
+      - name: Package the selected binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          exe_suffix=""
+          if [ "$ARCHIVE_KIND" = zip ]; then exe_suffix=".exe"; fi
+          mkdir -p dist
+          pack() {
+            local bin="$1"
+            local name="$bin-$VERSION-$TARGET"
+            mkdir "$name"
+            cp "target/$TARGET/release/$bin$exe_suffix" "$name/"
+            cp LICENSE-MIT LICENSE-APACHE README.md "$name/"
+            if [ "$ARCHIVE_KIND" = zip ]; then
+              7z a "dist/$name.zip" "$name" >/dev/null
+            else
+              tar czf "dist/$name.tar.gz" "$name"
+            fi
+            rm -rf "$name"
+          }
+          if [ "$BUILD_CLI" = true ]; then pack tsox; fi
+          if [ "$BUILD_LSP" = true ]; then pack tsox-lsp; fi
+          ls -la dist
       - name: Smoke test
         shell: bash
         run: |
-          ext=""; [ "${{ matrix.archive }}" = zip ] && ext=".exe"
-          "target/${{ matrix.target }}/release/tsox$ext" --version
-          "target/${{ matrix.target }}/release/tsox-lsp$ext" --version
+          set -euo pipefail
+          exe_suffix=""
+          if [ "$ARCHIVE_KIND" = zip ]; then exe_suffix=".exe"; fi
+          if [ "$BUILD_CLI" = true ]; then "target/$TARGET/release/tsox$exe_suffix" --version; fi
+          if [ "$BUILD_LSP" = true ]; then "target/$TARGET/release/tsox-lsp$exe_suffix" --version; fi
       - uses: actions/upload-artifact@v4
         with:
-          name: tsox-${{ matrix.target }}
-          path: ${{ env.ARCHIVE }}
+          name: binaries-${{ matrix.target }}
+          path: dist/*
 
   wasm:
     name: WebAssembly npm package
+    needs: plan
+    if: needs.plan.outputs.wasm == 'true'
     runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      RELEASE: ${{ needs.plan.outputs.release }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -92,20 +278,27 @@ jobs:
       - run: node npm/tests/smoke.js
       - name: Pack
         run: cd npm/tsox && npm pack
+      - name: Check the package version against the release
+        if: env.RELEASE == 'true'
+        run: |
+          set -euo pipefail
+          pkg_v=$(node -p "require('./npm/tsox/package.json').version")
+          if [ "$pkg_v" != "$VERSION" ]; then
+            echo "::error::npm/tsox/package.json is $pkg_v, the release is $VERSION"; exit 1
+          fi
       - uses: actions/upload-artifact@v4
         with:
-          name: tsox-npm
+          name: npm-package
           path: npm/tsox/*.tgz
 
   vscode:
-    name: VS Code extension
-    needs: binaries
+    name: VS Code extension (${{ matrix.vsce }})
+    needs: [plan, binaries]
+    if: needs.plan.outputs.vscode == 'true'
     runs-on: ubuntu-latest
     strategy:
-      matrix:
-        include:
-          - { target: x86_64-unknown-linux-gnu, vsce: linux-x64,  exe: tsox-lsp }
-          - { target: x86_64-pc-windows-msvc,   vsce: win32-x64,  exe: tsox-lsp.exe }
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.vscode_matrix) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -113,45 +306,32 @@ jobs:
           node-version: 22
       - uses: actions/download-artifact@v4
         with:
-          name: tsox-${{ matrix.target }}
+          name: binaries-${{ matrix.target }}
           path: dl
-      - name: Bundle the server and package
+      - name: Bundle the language server and package
         shell: bash
         working-directory: editors/vscode
         run: |
-          mkdir -p server dl-x
-          archive=$(ls ../../dl/*)
-          case "$archive" in *.zip) unzip -q "$archive" -d dl-x ;; *) tar xzf "$archive" -C dl-x ;; esac
-          cp dl-x/*/${{ matrix.exe }} server/
-          chmod +x server/${{ matrix.exe }}
+          set -euo pipefail
+          mkdir -p server extract
+          archive=$(ls ../../dl/tsox-lsp-*)
+          case "$archive" in
+            *.zip) unzip -q "$archive" -d extract ;;
+            *) tar xzf "$archive" -C extract ;;
+          esac
+          cp extract/tsox-lsp-*/${{ matrix.exe }} server/
+          chmod +x server/* || true
           npm ci --no-audit --no-fund || npm install --no-audit --no-fund
           npx vsce package --target ${{ matrix.vsce }} --allow-missing-repository
       - uses: actions/upload-artifact@v4
         with:
-          name: tsox-vscode-${{ matrix.vsce }}
+          name: vscode-${{ matrix.vsce }}
           path: editors/vscode/*.vsix
-
-  release:
-    name: GitHub release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [binaries, wasm, vscode]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: out
-          merge-multiple: true
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: out/*
-          generate_release_notes: true
 
   npm:
     name: Publish to npm
-    if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_npm
-    needs: wasm
+    needs: [plan, wasm]
+    if: needs.plan.outputs.npm == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -163,14 +343,33 @@ jobs:
           registry-url: https://registry.npmjs.org
       - uses: actions/download-artifact@v4
         with:
-          name: tsox-npm
+          name: npm-package
           path: pkg
       - name: Publish
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          if [ -z "$NODE_AUTH_TOKEN" ]; then
-            echo "NPM_TOKEN is not set: add it under Settings > Secrets and variables > Actions." >&2
-            exit 1
-          fi
-          npm publish ./pkg/*.tgz --access public --provenance
+        run: npm publish ./pkg/*.tgz --access public --provenance
+
+  release:
+    name: GitHub release
+    needs: [plan, binaries, wasm, vscode]
+    if: >-
+      always() &&
+      needs.plan.outputs.release == 'true' &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.plan.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          files: out/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true
