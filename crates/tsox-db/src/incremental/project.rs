@@ -1647,6 +1647,9 @@ impl IncrementalProject {
             unreadable_by_path.insert(path, !valid);
             sources.push(file);
         }
+        // A file that left the graph keeps no text.
+        let live: std::collections::HashSet<PathBuf> = unreadable_by_path.keys().cloned().collect();
+        db.retire_paths_except(&live);
         Ok((
             Bundle::new(graph, sources, unreadable),
             states,
