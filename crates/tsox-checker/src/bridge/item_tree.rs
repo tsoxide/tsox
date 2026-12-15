@@ -87,7 +87,10 @@ impl Item {
 
 /// Every item of the program in source order, members after their class.
 pub fn build(program: &Program<'_>) -> Vec<Item> {
-    let mut tree = Tree::default();
+    let mut tree = Tree {
+        resolver: Some(Resolver::new(program)),
+        ..Tree::default()
+    };
     for statement in &program.body {
         tree.statement(statement, &[]);
     }
@@ -178,18 +181,48 @@ pub fn items_of_source(
 
 // The identifier names a piece of the AST mentions, values and types alike.
 #[derive(Default)]
-struct Names(BTreeSet<Box<str>>);
+/// The checker's view of the file's top-level bindings. A reference names a top-level item only
+/// when it resolves to that binding, so a parameter that shadows an item, or a global, is not an edge.
+struct Resolver {
+    scoping: oxc_semantic::Scoping,
+    top: std::collections::HashMap<oxc_semantic::SymbolId, Box<str>>,
+}
 
-impl<'a> Visit<'a> for Names {
-    fn visit_identifier_reference(&mut self, it: &oxc_ast::ast::IdentifierReference<'a>) {
-        self.0.insert(it.name.as_str().into());
+impl Resolver {
+    fn new(program: &Program<'_>) -> Self {
+        let scoping = oxc_semantic::SemanticBuilder::new()
+            .build(program)
+            .semantic
+            .into_scoping();
+        let root = scoping.root_scope_id();
+        // Every symbol declared at the top: a name declared twice (an interface and a function, for
+        // example) has two symbols, and a reference to either must resolve to the item's name.
+        let top = scoping
+            .symbol_ids()
+            .filter(|symbol| scoping.symbol_scope_id(*symbol) == root)
+            .map(|symbol| (symbol, scoping.symbol_name(symbol).into()))
+            .collect();
+        Self { scoping, top }
+    }
+
+    fn top_name(&self, reference: &oxc_ast::ast::IdentifierReference<'_>) -> Option<Box<str>> {
+        let id = reference.reference_id.get()?;
+        let symbol = self.scoping.get_reference(id).symbol_id()?;
+        self.top.get(&symbol).cloned()
     }
 }
 
-fn names_of(visit: impl FnOnce(&mut Names)) -> Vec<Box<str>> {
-    let mut names = Names::default();
-    visit(&mut names);
-    names.0.into_iter().collect()
+struct Names<'r> {
+    set: BTreeSet<Box<str>>,
+    resolver: &'r Resolver,
+}
+
+impl<'a> Visit<'a> for Names<'_> {
+    fn visit_identifier_reference(&mut self, it: &oxc_ast::ast::IdentifierReference<'a>) {
+        if let Some(name) = self.resolver.top_name(it) {
+            self.set.insert(name);
+        }
+    }
 }
 
 fn merge(parts: Vec<Vec<Box<str>>>) -> Vec<Box<str>> {
@@ -199,6 +232,7 @@ fn merge(parts: Vec<Vec<Box<str>>>) -> Vec<Box<str>> {
 
 #[derive(Default)]
 struct Tree {
+    resolver: Option<Resolver>,
     items: Vec<Item>,
     /// How many items each path has so far, for the ordinal of the next one.
     seen: HashMap<Vec<Box<str>>, u32>,
@@ -219,6 +253,19 @@ fn combine(parts: &[u64]) -> u64 {
 }
 
 impl Tree {
+    fn names_of(&self, visit: impl FnOnce(&mut Names<'_>)) -> Vec<Box<str>> {
+        let resolver = self
+            .resolver
+            .as_ref()
+            .expect("the tree is built with its resolver");
+        let mut names = Names {
+            set: BTreeSet::new(),
+            resolver,
+        };
+        visit(&mut names);
+        names.set.into_iter().collect()
+    }
+
     fn push(
         &mut self,
         path: Vec<Box<str>>,
@@ -255,7 +302,7 @@ impl Tree {
             Statement::ExpressionStatement(it) => {
                 let path = join(parent, "<statement>");
                 let hash = hash_of(|p| it.print(p, Context::empty()));
-                let refs = names_of(|v| v.visit_expression_statement(it));
+                let refs = self.names_of(|v| v.visit_expression_statement(it));
                 self.push(
                     path,
                     ItemKind::Statement,
@@ -280,7 +327,7 @@ impl Tree {
             Declaration::TSInterfaceDeclaration(it) => {
                 let path = join(parent, it.id.name.as_str());
                 let hash = hash_of(|p| it.print(p, Context::empty()));
-                let refs = names_of(|v| v.visit_ts_interface_declaration(it));
+                let refs = self.names_of(|v| v.visit_ts_interface_declaration(it));
                 self.push(
                     path,
                     ItemKind::Interface,
@@ -292,7 +339,7 @@ impl Tree {
             Declaration::TSTypeAliasDeclaration(it) => {
                 let path = join(parent, it.id.name.as_str());
                 let hash = hash_of(|p| it.print(p, Context::empty()));
-                let refs = names_of(|v| v.visit_ts_type_alias_declaration(it));
+                let refs = self.names_of(|v| v.visit_ts_type_alias_declaration(it));
                 self.push(
                     path,
                     ItemKind::TypeAlias,
@@ -304,13 +351,13 @@ impl Tree {
             Declaration::TSEnumDeclaration(it) => {
                 let path = join(parent, it.id.name.as_str());
                 let hash = hash_of(|p| it.print(p, Context::empty()));
-                let refs = names_of(|v| v.visit_ts_enum_declaration(it));
+                let refs = self.names_of(|v| v.visit_ts_enum_declaration(it));
                 self.push(path, ItemKind::Enum, it.span, (hash, 0), (refs, Vec::new()));
             }
             Declaration::TSNamespaceDeclaration(it) => {
                 let path = join(parent, it.id.name.as_str());
                 let hash = hash_of(|p| it.print(p, Context::empty()));
-                let refs = names_of(|v| v.visit_ts_namespace_declaration(it));
+                let refs = self.names_of(|v| v.visit_ts_namespace_declaration(it));
                 self.push(
                     path,
                     ItemKind::Namespace,
@@ -353,7 +400,7 @@ impl Tree {
                 0
             },
         ]);
-        let signature_refs = names_of(|v| {
+        let signature_refs = self.names_of(|v| {
             if let Some(it) = &function.type_parameters {
                 v.visit_ts_type_parameter_declaration(it);
             }
@@ -362,7 +409,7 @@ impl Tree {
                 v.visit_ts_type_annotation(it);
             }
         });
-        let body_refs = names_of(|v| {
+        let body_refs = self.names_of(|v| {
             if let Some(it) = &function.body {
                 v.visit_function_body(it);
             }
@@ -396,7 +443,7 @@ impl Tree {
                 combine(&[acc, hash_of(|p| it.print(p, Context::empty()))])
             }),
         ]);
-        let class_refs = names_of(|v| {
+        let class_refs = self.names_of(|v| {
             if let Some(it) = &class.type_parameters {
                 v.visit_ts_type_parameter_declaration(it);
             }
@@ -452,7 +499,7 @@ impl Tree {
                             0
                         },
                     ]);
-                    let signature_refs = names_of(|v| {
+                    let signature_refs = self.names_of(|v| {
                         if let Some(it) = &function.type_parameters {
                             v.visit_ts_type_parameter_declaration(it);
                         }
@@ -461,7 +508,7 @@ impl Tree {
                             v.visit_ts_type_annotation(it);
                         }
                     });
-                    let body_refs = names_of(|v| {
+                    let body_refs = self.names_of(|v| {
                         if let Some(it) = &function.body {
                             v.visit_function_body(it);
                         }
@@ -499,12 +546,12 @@ impl Tree {
                         Some(hash) => (combine(&[base, hash]), init),
                         None => (combine(&[base, init]), 0),
                     };
-                    let annotation_refs = names_of(|v| {
+                    let annotation_refs = self.names_of(|v| {
                         if let Some(it) = &property.type_annotation {
                             v.visit_ts_type_annotation(it);
                         }
                     });
-                    let init_refs = names_of(|v| {
+                    let init_refs = self.names_of(|v| {
                         if let Some(it) = &property.value {
                             v.visit_expression(it);
                         }
@@ -533,7 +580,7 @@ impl Tree {
     // and never misses.
     fn fold_uncovered(&mut self, class_at: usize, element: &ClassElement<'_>) {
         let hash = hash_of(|p| element.print(p, Context::empty()));
-        let refs = names_of(|v| v.visit_class_element(element));
+        let refs = self.names_of(|v| v.visit_class_element(element));
         let class = &mut self.items[class_at];
         class.signature = combine(&[class.signature, hash]);
         class.body = combine(&[class.body, hash]);
@@ -562,12 +609,12 @@ impl Tree {
                 Some(hash) => (combine(&[kind, hash]), init),
                 None => (combine(&[kind, init]), 0),
             };
-            let annotation_refs = names_of(|v| {
+            let annotation_refs = self.names_of(|v| {
                 if let Some(it) = &declarator.type_annotation {
                     v.visit_ts_type_annotation(it);
                 }
             });
-            let init_refs = names_of(|v| {
+            let init_refs = self.names_of(|v| {
                 if let Some(it) = &declarator.init {
                     v.visit_expression(it);
                 }
@@ -1096,5 +1143,19 @@ mod tests {
                 hit.len()
             );
         }
+    }
+
+    #[test]
+    fn a_reference_is_an_edge_only_when_it_resolves_to_a_top_level_item() {
+        let items = items_of_source(
+            "const k = 1;\nfunction f(console: number) {\n  return console + k + Math.max(1, 2);\n}\n",
+            "t.ts",
+        )
+        .unwrap();
+        let f = items
+            .iter()
+            .find(|item| item.path[0].as_ref() == "f")
+            .unwrap();
+        assert_eq!(f.body_refs, vec![Box::<str>::from("k")]);
     }
 }
