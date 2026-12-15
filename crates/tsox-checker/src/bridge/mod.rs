@@ -74,6 +74,9 @@ pub struct CheckMetrics {
     #[cfg(feature = "insight-effects")]
     /// Experiment: discarded calls read from the checked types (`insight-effects` feature).
     pub typed_calls: Vec<experiments::typed::TypedCall>,
+    #[cfg(feature = "insight-effects")]
+    /// Experiment: for each value import, the local name's position and the exporting declarations.
+    pub import_origins: Vec<(u32, Vec<crate::keys::DeclKey>)>,
 }
 
 // The whole checking pipeline for one file, in the phases LLD 4.3 gives a unit: declare
@@ -544,6 +547,8 @@ fn publish(ctx: &mut CheckContext<'_, '_>) -> (Vec<Diagnostic>, CheckMetrics) {
         namespace: ctx.namespace.stats(),
         #[cfg(feature = "insight-effects")]
         typed_calls: std::mem::take(&mut ctx.typed_calls),
+        #[cfg(feature = "insight-effects")]
+        import_origins: std::mem::take(&mut ctx.import_origins),
     };
     tracing::info!(
         diagnostic_count = ctx.diagnostics.len(),
