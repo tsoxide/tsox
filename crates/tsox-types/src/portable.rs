@@ -979,6 +979,36 @@ pub trait DeclProvider {
 /// What a unit may import from: the declarations of the files it depends on, and which
 /// of them a module exports under a name. The driver implements it from the dependency
 /// units' outputs (LLD 6.2); a test implements it over a few `UnitOutput`s.
+/// The verdict a checked function is known to have, as another file sees it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum EffectVerdict {
+    Effectful,
+    Unknown,
+    NoKnownEffects,
+}
+
+/// One known effect, by a stable name. The names are part of the cache format: a new effect gets
+/// a new code, and an existing code keeps its meaning.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum EffectCode {
+    FileRead,
+    FileWrite,
+    ConsoleOutput,
+    Network,
+    MayThrow,
+    AlwaysThrows,
+    NeverReturns,
+    AsyncExecution,
+}
+
+/// What a checked function is known to do, as another file sees it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportEffects {
+    pub verdict: EffectVerdict,
+    pub effects: Vec<EffectCode>,
+    pub unknown_calls: usize,
+}
+
 pub trait ImportSource: DeclProvider {
     /// The declarations the module that `specifier` names, as written in the importing
     /// file, exports under `name`. More than one when the name is both a type and a
@@ -991,6 +1021,12 @@ pub trait ImportSource: DeclProvider {
     /// reports nothing.
     fn module_exports(&self, _specifier: &str) -> ModuleExports {
         ModuleExports::Unknown
+    }
+
+    /// What the declaration `key` is known to do. The default knows nothing, which leaves a
+    /// call to it unclassified.
+    fn export_effects(&self, _key: DeclKey) -> Option<ExportEffects> {
+        None
     }
 
     /// Every name the module behind `specifier` exports, with the declaration under each,

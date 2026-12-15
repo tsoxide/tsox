@@ -33,12 +33,24 @@ pub fn report(
         .filter(|(_, callee)| takes_callback(ctx.arena.get(*callee), ctx))
         .map(|(start, _)| *start)
         .collect();
+    // The records of imported declarations, keyed by where each import's local name is declared.
+    let mut import_records: std::collections::HashMap<u32, crate::portable::ExportEffects> =
+        std::collections::HashMap::new();
+    if let Some(imports) = ctx.imports {
+        use crate::portable::ImportSource as _;
+        for (local, keys) in &ctx.import_origins {
+            if let Some(record) = keys.iter().find_map(|key| imports.export_effects(*key)) {
+                import_records.insert(*local, record);
+            }
+        }
+    }
     for summary in effects::function_summaries_with_promises(
         source,
         program,
         scoping,
         &promises,
         &callback_calls,
+        &import_records,
     ) {
         let findings: Vec<String> = summary
             .effects
@@ -157,6 +169,94 @@ mod tests {
             .unwrap_or_else(|| panic!("f has no warning: {found:?}"));
         assert!(for_f.contains("FileWrite"), "{found:?}");
         assert!(for_f.contains("is unknown"), "{found:?}");
+    }
+
+    struct Imports {
+        record: crate::portable::ExportEffects,
+    }
+
+    impl crate::portable::DeclProvider for Imports {
+        fn decl(
+            &self,
+            _key: crate::keys::DeclKey,
+        ) -> Option<std::sync::Arc<crate::portable::PortableDecl>> {
+            None
+        }
+    }
+
+    impl crate::portable::ImportSource for Imports {
+        fn export_keys(&self, specifier: &str, name: &str) -> Vec<crate::keys::DeclKey> {
+            if specifier == "./a" && name == "f" {
+                vec![crate::keys::DeclKey::builtin("f")]
+            } else {
+                Vec::new()
+            }
+        }
+
+        fn export_effects(
+            &self,
+            key: crate::keys::DeclKey,
+        ) -> Option<crate::portable::ExportEffects> {
+            (key == crate::keys::DeclKey::builtin("f")).then(|| self.record.clone())
+        }
+    }
+
+    fn verdict_with_import(record: crate::portable::ExportEffects) -> Vec<String> {
+        let imports = Imports { record };
+        let env = crate::bridge::FileEnv {
+            imports: Some(&imports),
+            ..crate::bridge::FileEnv::default()
+        };
+        crate::bridge::experiments::enable_for_current_thread(true);
+        let mut arena = crate::arena::TypeArena::new();
+        let checked = crate::bridge::check_file(
+            "import { f } from \"./a\";\nexport function g(): void {\n  f();\n}\n",
+            "t.ts",
+            crate::types::FileId::ROOT,
+            &mut arena,
+            env,
+        )
+        .expect("checks")
+        .expect("checked");
+        crate::bridge::experiments::enable_for_current_thread(false);
+        checked
+            .0
+            .iter()
+            .filter(|d| d.code.to_string() == "TSR9301")
+            .map(|d| d.message.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_call_to_an_imported_function_takes_the_record_of_its_declaration() {
+        let found = verdict_with_import(crate::portable::ExportEffects {
+            verdict: crate::portable::EffectVerdict::Effectful,
+            effects: vec![crate::portable::EffectCode::FileWrite],
+            unknown_calls: 0,
+        });
+        let for_g = found
+            .iter()
+            .find(|m| m.contains("'g'"))
+            .unwrap_or_else(|| panic!("{found:?}"));
+        assert!(for_g.contains("is effectful"), "{found:?}");
+        assert!(for_g.contains("FileWrite"), "{found:?}");
+        assert!(for_g.contains("0 call(s) not classified"), "{found:?}");
+    }
+
+    #[test]
+    fn a_call_to_an_imported_function_with_unknown_calls_stays_unknown() {
+        let found = verdict_with_import(crate::portable::ExportEffects {
+            verdict: crate::portable::EffectVerdict::Unknown,
+            effects: vec![crate::portable::EffectCode::FileWrite],
+            unknown_calls: 1,
+        });
+        let for_g = found
+            .iter()
+            .find(|m| m.contains("'g'"))
+            .unwrap_or_else(|| panic!("{found:?}"));
+        assert!(for_g.contains("is unknown"), "{found:?}");
+        assert!(for_g.contains("FileWrite"), "{found:?}");
+        assert!(for_g.contains("1 call(s) not classified"), "{found:?}");
     }
 }
 

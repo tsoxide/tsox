@@ -22,6 +22,8 @@ use oxc_ast::ast::{
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_semantic::{Scoping, SymbolId};
+
+use crate::portable::{EffectCode, EffectVerdict, ExportEffects};
 use oxc_span::GetSpan;
 
 /// What a call is known or likely to do.
@@ -353,11 +355,41 @@ fn contracts_of(source: &str, program: &Program<'_>) -> HashMap<SymbolId, Contra
     contracts
 }
 
+/// The shared code for an effect, when the effect is part of the shared record.
+pub fn effect_code(effect: Effect) -> Option<EffectCode> {
+    match effect {
+        Effect::Call(CallEffect::FileRead) => Some(EffectCode::FileRead),
+        Effect::Call(CallEffect::FileWrite) => Some(EffectCode::FileWrite),
+        Effect::Call(CallEffect::ConsoleOutput) => Some(EffectCode::ConsoleOutput),
+        Effect::Call(CallEffect::Network) => Some(EffectCode::Network),
+        Effect::Control(ControlEffect::MayThrow) => Some(EffectCode::MayThrow),
+        Effect::Control(ControlEffect::AlwaysThrows) => Some(EffectCode::AlwaysThrows),
+        Effect::Contract(ContractEffect::NeverReturns) => Some(EffectCode::NeverReturns),
+        Effect::Contract(ContractEffect::AsyncExecution) => Some(EffectCode::AsyncExecution),
+        _ => None,
+    }
+}
+
+/// The checker's effect for a shared code.
+pub fn effect_from_code(code: EffectCode) -> Effect {
+    match code {
+        EffectCode::FileRead => Effect::Call(CallEffect::FileRead),
+        EffectCode::FileWrite => Effect::Call(CallEffect::FileWrite),
+        EffectCode::ConsoleOutput => Effect::Call(CallEffect::ConsoleOutput),
+        EffectCode::Network => Effect::Call(CallEffect::Network),
+        EffectCode::MayThrow => Effect::Control(ControlEffect::MayThrow),
+        EffectCode::AlwaysThrows => Effect::Control(ControlEffect::AlwaysThrows),
+        EffectCode::NeverReturns => Effect::Contract(ContractEffect::NeverReturns),
+        EffectCode::AsyncExecution => Effect::Contract(ContractEffect::AsyncExecution),
+    }
+}
+
 fn collect<'s>(
     source: &'s str,
     program: &Program<'_>,
     scoping: &'s Scoping,
     callback_calls: HashSet<u32>,
+    import_records: HashMap<u32, ExportEffects>,
 ) -> Collector<'s> {
     let mut collector = Collector {
         source,
@@ -377,6 +409,8 @@ fn collect<'s>(
         depth: 0,
         conditional_calls: HashSet::new(),
         callback_calls,
+        import_records,
+        partial_imports: HashSet::new(),
         callbacks: Vec::new(),
     };
     collector.visit_program(program);
@@ -385,7 +419,7 @@ fn collect<'s>(
 
 /// Every effect fact in `program`, in source order.
 pub fn effect_facts(source: &str, program: &Program<'_>, scoping: &Scoping) -> Vec<EffectFact> {
-    collect(source, program, scoping, HashSet::new()).facts
+    collect(source, program, scoping, HashSet::new(), HashMap::new()).facts
 }
 
 /// Whether a function's own calls and effects are all known. `NoKnownEffects` is not a purity
@@ -428,7 +462,14 @@ pub fn function_summaries(
     program: &Program<'_>,
     scoping: &Scoping,
 ) -> Vec<FunctionSummary> {
-    function_summaries_with_promises(source, program, scoping, &HashSet::new(), &HashSet::new())
+    function_summaries_with_promises(
+        source,
+        program,
+        scoping,
+        &HashSet::new(),
+        &HashSet::new(),
+        &HashMap::new(),
+    )
 }
 
 /// The same summaries, with `discarded_promises` (the call starts the checker types as a discarded
@@ -439,8 +480,15 @@ pub fn function_summaries_with_promises(
     scoping: &Scoping,
     discarded_promises: &HashSet<u32>,
     callback_calls: &HashSet<u32>,
+    import_records: &HashMap<u32, ExportEffects>,
 ) -> Vec<FunctionSummary> {
-    let collector = collect(source, program, scoping, callback_calls.clone());
+    let collector = collect(
+        source,
+        program,
+        scoping,
+        callback_calls.clone(),
+        import_records.clone(),
+    );
     let index_of: HashMap<SymbolId, usize> = collector
         .function_symbols
         .iter()
@@ -466,10 +514,12 @@ pub fn function_summaries_with_promises(
             }
         }
     }
+    // A call whose imported record reports unknown calls is not classified by its own effects.
     let mut classified: HashSet<u32> = collector
         .facts
         .iter()
         .filter(|fact| !matches!(fact.effect, Effect::Contract(_)))
+        .filter(|fact| !collector.partial_imports.contains(&fact.start))
         .map(|fact| fact.start)
         .collect();
     classified.extend(collector.no_effect_calls.iter().copied());
@@ -554,8 +604,13 @@ pub fn collect_for_gap(
     program: &Program<'_>,
     scoping: &Scoping,
 ) -> Vec<(String, &'static str)> {
-    let collector = collect(source, program, scoping, HashSet::new());
-    let classified: HashSet<u32> = collector.facts.iter().map(|fact| fact.start).collect();
+    let collector = collect(source, program, scoping, HashSet::new(), HashMap::new());
+    let classified: HashSet<u32> = collector
+        .facts
+        .iter()
+        .map(|fact| fact.start)
+        .filter(|start| !collector.partial_imports.contains(start))
+        .collect();
     let local: HashSet<SymbolId> = collector
         .function_symbols
         .iter()
@@ -666,6 +721,10 @@ struct Collector<'s> {
     depth: usize,
     /// Calls that sit inside a conditional construct of their own function.
     conditional_calls: HashSet<u32>,
+    /// The records of the imported declarations, keyed by the import's local position.
+    import_records: HashMap<u32, ExportEffects>,
+    /// Calls whose imported record reports unknown calls: their effects are known, the call is not.
+    partial_imports: HashSet<u32>,
     /// Callback arguments of array methods that call them: (call start, callback start).
     callbacks: Vec<(u32, u32)>,
     /// Calls whose checked signature takes a function, as reported by the checker.
@@ -707,6 +766,36 @@ impl Collector<'_> {
             }
         }
         self.top_throw_facts = remaining;
+    }
+
+    /// The effects of an imported callee, as its record says them. A contract does not pass to
+    /// callers, and a conditional call cannot make its caller always throw.
+    fn apply_imported_record(&mut self, start: u32, end: u32, record: &ExportEffects) {
+        for code in &record.effects {
+            let effect = effect_from_code(*code);
+            if matches!(effect, Effect::Contract(_)) {
+                continue;
+            }
+            let effect = if self.depth > 0 && effect == Effect::Control(ControlEffect::AlwaysThrows)
+            {
+                Effect::Control(ControlEffect::MayThrow)
+            } else {
+                effect
+            };
+            self.facts.push(EffectFact {
+                effect,
+                text: self.text(start, end),
+                start,
+                end,
+                source: EffectSource::SyntacticShape,
+                confidence: EffectConfidence::Known,
+            });
+        }
+        if record.unknown_calls == 0 && record.verdict != EffectVerdict::Unknown {
+            self.no_effect_calls.insert(start);
+        } else {
+            self.partial_imports.insert(start);
+        }
     }
 
     fn enter_body(&mut self, statements: &[Statement<'_>]) {
@@ -935,6 +1024,15 @@ impl<'a> Visit<'a> for Collector<'_> {
             Expression::Identifier(identifier) => self.symbol_of(identifier),
             _ => None,
         };
+        // A call to an imported function takes the record of the declaration it resolves to.
+        if let Expression::Identifier(ident) = callee {
+            if let Some(symbol) = self.symbol_of(ident) {
+                let declared_at = self.scoping.symbol_span(symbol).start;
+                if let Some(record) = self.import_records.get(&declared_at).cloned() {
+                    self.apply_imported_record(span.0, span.1, &record);
+                }
+            }
+        }
         self.calls.push((span.0, span.1, plain_symbol));
         if self.depth > 0 {
             self.conditional_calls.insert(span.0);
@@ -1560,6 +1658,7 @@ mod tests {
                 semantic.scoping(),
                 &promises,
                 &HashSet::new(),
+                &HashMap::new(),
             )
             .into_iter()
             .map(|s| (s.name, s.verdict, s.unknown_calls, s.effects))
@@ -1957,5 +2056,24 @@ mod tests {
             f.2, 0,
             "the call to fail is classified, so nothing is unknown"
         );
+    }
+
+    #[test]
+    fn effect_codes_round_trip_for_the_shared_record() {
+        let effects = [
+            Effect::Call(CallEffect::FileRead),
+            Effect::Call(CallEffect::FileWrite),
+            Effect::Call(CallEffect::ConsoleOutput),
+            Effect::Call(CallEffect::Network),
+            Effect::Control(ControlEffect::MayThrow),
+            Effect::Control(ControlEffect::AlwaysThrows),
+            Effect::Contract(ContractEffect::NeverReturns),
+            Effect::Contract(ContractEffect::AsyncExecution),
+        ];
+        for effect in effects {
+            let code = effect_code(effect).expect("a shared effect has a code");
+            assert_eq!(effect_from_code(code), effect, "{code:?}");
+        }
+        assert_eq!(effect_code(Effect::Call(CallEffect::Clock)), None);
     }
 }
