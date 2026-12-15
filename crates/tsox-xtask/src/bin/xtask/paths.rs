@@ -49,11 +49,17 @@ fn default_root() -> PathBuf {
 
 fn resolve(root: &Path, value: String) -> PathBuf {
     let path = PathBuf::from(value);
-    if path.is_absolute() { path } else { root.join(path) }
+    if path.is_absolute() {
+        path
+    } else {
+        root.join(path)
+    }
 }
 
 pub fn root() -> PathBuf {
-    default_root().canonicalize().expect("repository root (TSOX_ROOT)")
+    default_root()
+        .canonicalize()
+        .expect("repository root (TSOX_ROOT)")
 }
 
 pub fn tsox_bin() -> PathBuf {
@@ -68,7 +74,9 @@ pub fn tsox_bin_override() -> Option<PathBuf> {
 
 pub fn corpus_dir() -> PathBuf {
     let root = root();
-    setting("TSOX_CORPUS_DIR").or_else(|| setting("TSOX_CORPUS")).map_or_else(|| root.join(".corpus"), |v| resolve(&root, v))
+    setting("TSOX_CORPUS_DIR")
+        .or_else(|| setting("TSOX_CORPUS"))
+        .map_or_else(|| root.join(".corpus"), |v| resolve(&root, v))
 }
 
 pub fn reports_dir() -> Option<PathBuf> {

@@ -30,7 +30,11 @@ fn the_default_engine_gives_the_batch_answer() {
     let dir: PathBuf = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("default-engine");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("a.ts"), "export const n: number = 'x';\nexport function f() { return 1; }\n").unwrap();
+    fs::write(
+        dir.join("a.ts"),
+        "export const n: number = 'x';\nexport function f() { return 1; }\n",
+    )
+    .unwrap();
     fs::write(
         dir.join("b.ts"),
         "import { f } from './a';\nexport const s: string = f();\nconst m = new Map<string, number>();\nm.set(1, 2);\n",
