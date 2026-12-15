@@ -69,6 +69,19 @@ test("one build covers every file of the project", () => {
   assert.ok(later.files_in_graph >= afterFirst.files_in_graph, "the graph covers the project");
 });
 
+test("fast checks the same project cold, with the same diagnostics", () => {
+  const sample = () => ({
+    "/project/src/a.ts": "export const a: number = 'x';\nexport const d = document.title;\n",
+    "/project/src/b.ts": "import { a } from './a';\nexport const b: string = a;\n",
+  });
+  const incremental = new TsoxProject(sample(), { compilerOptions: { strict: true } });
+  const cold = new TsoxProject(sample(), { fast: true, compilerOptions: { strict: true } });
+  for (const path of ["/project/src/a.ts", "/project/src/b.ts"]) {
+    assert.deepEqual(cold.diagnostics(path), incremental.diagnostics(path), path);
+  }
+  assert.throws(() => new TsoxProject(sample(), { fast: "yes" }), /`fast` must be true or false/);
+});
+
 test("a change is recorded and applied on the next request", () => {
   const project = new TsoxProject(files(), { compilerOptions: { strict: true } });
   project.diagnostics("/project/src/a.ts");

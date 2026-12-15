@@ -245,7 +245,7 @@ pub struct TsoxProject {
     engine: project::Engine,
 }
 
-const PROJECT_OPTION_NAMES: &[&str] = &["root", "tsconfig", "compilerOptions"];
+const PROJECT_OPTION_NAMES: &[&str] = &["root", "tsconfig", "compilerOptions", "fast"];
 
 #[wasm_bindgen]
 impl TsoxProject {
@@ -258,6 +258,7 @@ impl TsoxProject {
         let mut root = "/project".to_string();
         let mut tsconfig: Option<String> = None;
         let mut compiler_options = "{}".to_string();
+        let mut fast = false;
         if !options.is_undefined() && !options.is_null() {
             let object: &js_sys::Object = options
                 .dyn_ref()
@@ -286,6 +287,12 @@ impl TsoxProject {
                 root = value;
             }
             tsconfig = text("tsconfig")?;
+            let value = get("fast")?;
+            if !value.is_undefined() && !value.is_null() {
+                fast = value
+                    .as_bool()
+                    .ok_or_else(|| JsValue::from_str("`fast` must be true or false"))?;
+            }
             let value = get("compilerOptions")?;
             if !value.is_undefined() && !value.is_null() {
                 compiler_options = js_sys::JSON::stringify(&value)
@@ -293,7 +300,7 @@ impl TsoxProject {
                     .into();
             }
         }
-        let engine = project::Engine::new(files, &root, tsconfig.as_deref(), &compiler_options)
+        let engine = project::Engine::new(files, &root, tsconfig.as_deref(), &compiler_options, fast)
             .map_err(|e| JsValue::from_str(&e))?;
         Ok(Self { engine })
     }

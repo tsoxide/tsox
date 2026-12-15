@@ -15,12 +15,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tsox::{EmbeddedLibraries, FileOutcome, Host, HostStat, IncrementalProject, LineIndex, MemoryHost};
 
+mod flat;
+pub use flat::Flat;
+
 use crate::WasmDiagnostic;
 
 // The project's files as the checker sees them, counting how many times one is read.
-struct Counting {
-    inner: Arc<MemoryHost>,
-    reads: AtomicUsize,
+pub(crate) struct Counting {
+    pub(crate) inner: Arc<MemoryHost>,
+    pub(crate) reads: AtomicUsize,
 }
 
 impl Host for Counting {
@@ -64,7 +67,7 @@ pub struct Stats {
     pub files_in_graph: usize,
 }
 
-pub struct Engine {
+pub struct Incremental {
     files: Arc<MemoryHost>,
     counting: Arc<Counting>,
     host: Arc<dyn Host>,
@@ -82,7 +85,7 @@ pub struct Engine {
     checks: usize,
 }
 
-impl Engine {
+impl Incremental {
     /// `files` maps absolute paths to text. `tsconfig` is the path of a config file inside
     /// `files`; with none, a `tsconfig.json` is made from `compiler_options_json` (the text of a
     /// `compilerOptions` object, `{}` for none) at `<root>/tsconfig.json`.
@@ -246,12 +249,62 @@ impl Engine {
 }
 
 // A path as the engine keys it: absolute, joined to the root when it is relative.
-fn absolute(root: &Path, path: &str) -> PathBuf {
+pub(crate) fn absolute(root: &Path, path: &str) -> PathBuf {
     let path = Path::new(path);
     if tsox::is_absolute_path(path) {
         path.to_path_buf()
     } else {
         root.join(path)
+    }
+}
+
+/// The engine `TsoxProject` uses: the incremental checker, or with `fast` the cold batch check.
+pub enum Engine {
+    Incremental(Incremental),
+    Flat(Flat),
+}
+
+impl Engine {
+    pub fn new(
+        files: BTreeMap<String, String>,
+        root: &str,
+        tsconfig: Option<&str>,
+        compiler_options_json: &str,
+        fast: bool,
+    ) -> Result<Self, String> {
+        Ok(if fast {
+            Engine::Flat(Flat::new(files, root, tsconfig, compiler_options_json)?)
+        } else {
+            Engine::Incremental(Incremental::new(files, root, tsconfig, compiler_options_json)?)
+        })
+    }
+
+    pub fn set_file(&mut self, path: &str, text: String) {
+        match self {
+            Engine::Incremental(engine) => engine.set_file(path, text),
+            Engine::Flat(engine) => engine.set_file(path, text),
+        }
+    }
+
+    pub fn remove_file(&mut self, path: &str) {
+        match self {
+            Engine::Incremental(engine) => engine.remove_file(path),
+            Engine::Flat(engine) => engine.remove_file(path),
+        }
+    }
+
+    pub fn stats(&self) -> Stats {
+        match self {
+            Engine::Incremental(engine) => engine.stats(),
+            Engine::Flat(engine) => engine.stats(),
+        }
+    }
+
+    pub fn diagnostics(&mut self, path: &str) -> Result<Vec<WasmDiagnostic>, String> {
+        match self {
+            Engine::Incremental(engine) => engine.diagnostics(path),
+            Engine::Flat(engine) => engine.diagnostics(path),
+        }
     }
 }
 
@@ -278,8 +331,8 @@ mod tests {
         map
     }
 
-    fn engine(extra_unrelated: usize) -> Engine {
-        Engine::new(
+    fn engine(extra_unrelated: usize) -> Incremental {
+        Incremental::new(
             files(extra_unrelated),
             "/project",
             None,
@@ -366,7 +419,7 @@ mod tests {
     fn a_new_file_can_satisfy_an_import_that_was_missing() {
         let mut map = files(0);
         map.remove("/project/src/b.ts");
-        let mut engine = Engine::new(map, "/project", None, r#"{"strict": true}"#).unwrap();
+        let mut engine = Incremental::new(map, "/project", None, r#"{"strict": true}"#).unwrap();
         let missing = engine.diagnostics("/project/src/a.ts").unwrap();
         assert!(
             messages(&missing)
@@ -391,7 +444,7 @@ mod tests {
 
     #[test]
     fn a_relative_root_is_refused() {
-        let error = Engine::new(BTreeMap::new(), "project", None, "{}")
+        let error = Incremental::new(BTreeMap::new(), "project", None, "{}")
             .err()
             .unwrap();
         assert!(error.contains("absolute"), "{error}");
@@ -444,7 +497,7 @@ mod tests {
             .cloned()
             .collect();
 
-        let mut engine = Engine::new(files, "/project", None, &options).unwrap();
+        let mut engine = Incremental::new(files, "/project", None, &options).unwrap();
         let mut text = String::new();
         for target in &targets {
             let list = engine.diagnostics(target).unwrap();
@@ -453,5 +506,29 @@ mod tests {
         }
         std::fs::write(out, text).unwrap();
         println!("{} files, stats {:?}", targets.len(), engine.stats());
+    }
+
+    // The cold and the incremental engines must agree: `fast` is a reference, not a second
+    // opinion. The sample uses a DOM global (so the DOM libraries are loaded) and a plain file
+    // (so they are not needed for it), across an import.
+    #[test]
+    fn fast_and_incremental_agree() {
+        let files: BTreeMap<String, String> = [
+            ("/project/a.ts", "export const a: number = 'x';\nexport const d = document.title;\n"),
+            ("/project/b.ts", "import { a } from './a';\nexport const b: string = a;\n"),
+            ("/project/c.ts", "export const c: number = [1, 2].map((n) => n * 2)[0];\n"),
+        ]
+        .into_iter()
+        .map(|(path, text)| (path.to_string(), text.to_string()))
+        .collect();
+        let options = "{\"strict\": true}";
+        let mut incremental = Engine::new(files.clone(), "/project", None, options, false).unwrap();
+        let mut fast = Engine::new(files, "/project", None, options, true).unwrap();
+        for path in ["/project/a.ts", "/project/b.ts", "/project/c.ts"] {
+            let left = format!("{:?}", incremental.diagnostics(path).unwrap());
+            let right = format!("{:?}", fast.diagnostics(path).unwrap());
+            assert_eq!(left, right, "{path}");
+        }
+        assert!(!incremental.diagnostics("/project/a.ts").unwrap().is_empty());
     }
 }
