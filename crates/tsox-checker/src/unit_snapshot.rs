@@ -85,6 +85,7 @@ impl UnitSnapshot {
             incomplete_reasons: self.incomplete_reasons,
             exports: self.exports,
             export_names: self.export_names,
+            export_effects: Vec::new(),
             exports_complete: self.exports_complete,
             ambient: self.ambient,
             umd_namespaces: self.umd_namespaces,

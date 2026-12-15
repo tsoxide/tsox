@@ -28,6 +28,8 @@ thiserror = { workspace = true }
 xxhash-rust = { workspace = true }
 
 [features]
+# Effect records for the cross-file layer. Off by default.
+insight-effects = ["tsox-checker/insight-effects"]
 # The hooks the query layer needs from the driver (check one unit, the memo). The Salsa
 # dependency itself lives in tsox-db; this only switches the hooks on.
 incremental = []

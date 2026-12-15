@@ -114,7 +114,7 @@ scratchpad = ["tsox-base/scratchpad"]
 
 # Item identity, what an edit affects, and the `tsox insight` command (docs/architecture/semantic-intelligence.md).
 inspect-analysis = ["tsox-checker/inspect-analysis"]
-insight-effects = ["tsox-checker/insight-effects"]
+insight-effects = ["tsox-checker/insight-effects", "tsox-project/insight-effects"]
 experimental = ["inspect-analysis", "insight-effects"]
 
 # (The `mimalloc` allocator feature belongs to the binary now: `-p tsox-cli --features mimalloc`.)

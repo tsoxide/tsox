@@ -37,21 +37,33 @@ pub fn report(
     let mut import_records: std::collections::HashMap<u32, crate::portable::ExportEffects> =
         std::collections::HashMap::new();
     if let Some(imports) = ctx.imports {
-        use crate::portable::ImportSource as _;
         for (local, keys) in &ctx.import_origins {
             if let Some(record) = keys.iter().find_map(|key| imports.export_effects(*key)) {
                 import_records.insert(*local, record);
             }
         }
     }
-    for summary in effects::function_summaries_with_promises(
+    let summaries = effects::function_summaries_with_promises(
         source,
         program,
         scoping,
         &promises,
         &callback_calls,
         &import_records,
-    ) {
+    );
+    // Each named function's record, for the files that import it. A name shared by two
+    // declarations has no single record, so it is left out.
+    let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for summary in &summaries {
+        *counts.entry(summary.name.as_str()).or_insert(0) += 1;
+    }
+    for summary in &summaries {
+        if counts.get(summary.name.as_str()) == Some(&1) && !summary.name.starts_with('(') {
+            ctx.export_effects
+                .push((summary.name.clone(), effects::export_record(summary)));
+        }
+    }
+    for summary in summaries.iter() {
         let findings: Vec<String> = summary
             .effects
             .iter()

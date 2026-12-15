@@ -78,6 +78,9 @@ pub struct CheckContext<'ast, 'src> {
     #[cfg(feature = "insight-effects")]
     /// Experiment: for each value import, the local name's position and the exporting declarations.
     pub import_origins: Vec<(u32, Vec<DeclKey>)>,
+    #[cfg(feature = "insight-effects")]
+    /// Experiment: the effect record of each exported function, by its name.
+    pub export_effects: Vec<(String, tsox_types::portable::ExportEffects)>,
     /// Constant members of the enums declared so far: (enum, member, value), in source order.
     /// Reads the backward flow walk narrowed: (variable name, type), in the order they were read.
     pub flow_reads: Vec<(Box<str>, crate::arena::TypeId)>,
@@ -636,6 +639,8 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
             call_callees: Vec::new(),
             #[cfg(feature = "insight-effects")]
             import_origins: Vec::new(),
+            #[cfg(feature = "insight-effects")]
+            export_effects: Vec::new(),
             flow_reads: Vec::new(),
             enum_values: Vec::new(),
             enum_member_names: Vec::new(),

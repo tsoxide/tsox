@@ -54,3 +54,10 @@ could not be classified. It is never read as safe.
 There is no labelled set of real bugs yet. The findings are supported by examples checked
 against source lines, not by a measured precision or recall. The corpus gate checks that
 output does not change; it does not measure whether findings are correct.
+
+## Across files
+
+A call to a function declared in another file takes that declaration's effect record, which the
+checker computes when the other file is checked. A record that says the callee has unknown calls
+keeps the call unknown. A run with the layer on does not read or write the cache, because a cached
+unit cannot carry its records.

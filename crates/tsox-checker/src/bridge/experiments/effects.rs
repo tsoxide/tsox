@@ -2077,3 +2077,25 @@ mod tests {
         assert_eq!(effect_code(Effect::Call(CallEffect::Clock)), None);
     }
 }
+
+/// The record another file sees for a checked function.
+pub fn export_record(summary: &FunctionSummary) -> crate::portable::ExportEffects {
+    let verdict = match summary.verdict {
+        Verdict::Effectful => EffectVerdict::Effectful,
+        Verdict::Unknown => EffectVerdict::Unknown,
+        Verdict::NoKnownEffects => EffectVerdict::NoKnownEffects,
+    };
+    let mut effects: Vec<EffectCode> = Vec::new();
+    for effect in &summary.effects {
+        if let Some(code) = effect_code(*effect) {
+            if !effects.contains(&code) {
+                effects.push(code);
+            }
+        }
+    }
+    crate::portable::ExportEffects {
+        verdict,
+        effects,
+        unknown_calls: summary.unknown_calls,
+    }
+}
