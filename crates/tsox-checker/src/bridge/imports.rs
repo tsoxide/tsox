@@ -564,11 +564,7 @@ fn any_for_multipart_members(
     let mut properties = object.properties.to_vec();
     let mut changed = false;
     for property in &mut properties {
-        let Some(display) = ctx
-            .arena
-            .display_name(property.type_id)
-            .map(str::to_string)
-        else {
+        let Some(display) = ctx.arena.display_name(property.type_id).map(str::to_string) else {
             continue;
         };
         let qualified = if display.contains('.') {
