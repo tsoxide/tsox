@@ -8,8 +8,13 @@
 //! |--------------|----------------------------------------------|----------------------------|
 //! | `TSOX_ROOT`  | the repository                               | where this crate lives     |
 //! | `TSOX_BIN`   | the tsox binary the corpus and probes run    | `target/release/tsox`      |
-//! | `TSOX_CORPUS`| where the corpus is fetched and split        | `.corpus`                  |
-//! | `TSOX_REPORTS`| where the corpus reports are written        | `<TSOX_CORPUS>/reports`    |
+//! | `TSOX_CORPUS_DIR`| where the corpus is fetched and split     | `.corpus`                  |
+//! | `TSOX_REPORTS`| where the corpus reports are written        | `<TSOX_CORPUS_DIR>/reports`|
+//!
+//! `cargo xtask harness` and the benchmarks read the same file: `TSOX_BIN` is the binary the
+//! harness measures, `TSOX_CORPUS_DIR` the corpus the benchmarks take files from.
+
+#![allow(dead_code)] // the harness binary shares this file and uses only part of it
 
 use std::path::{Path, PathBuf};
 
@@ -63,7 +68,7 @@ pub fn tsox_bin_override() -> Option<PathBuf> {
 
 pub fn corpus_dir() -> PathBuf {
     let root = root();
-    setting("TSOX_CORPUS").map_or_else(|| root.join(".corpus"), |v| resolve(&root, v))
+    setting("TSOX_CORPUS_DIR").or_else(|| setting("TSOX_CORPUS")).map_or_else(|| root.join(".corpus"), |v| resolve(&root, v))
 }
 
 pub fn reports_dir() -> Option<PathBuf> {

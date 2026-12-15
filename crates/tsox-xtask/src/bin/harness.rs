@@ -27,6 +27,9 @@
 //!
 //! Usage: `./scripts/harness.sh [PROJECT_DIR] [options]` (see `--help`). Linux and macOS, 64-bit.
 
+#[path = "xtask/paths.rs"]
+mod paths;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fmt::Write as _;
@@ -55,7 +58,7 @@ OPTIONS:
     --ref REF            Zustand branch, tag or commit when cloning (default main)
     --refresh            refetch the cached Zustand checkout at --ref
     --tsconfig FILE      tsconfig to use, relative to the project (default tsconfig.json)
-    --tsox PATH          tsox binary (default <target dir>/release/tsox)
+    --tsox PATH          tsox binary (default TSOX_BIN, else <target dir>/release/tsox)
     --tsc CMD            classic tsc command (default: typescript installed under .harness/tools)
     --tsgo CMD           tsgo command (default: native binary from typescript@7 under .harness/tools)
     --tsc-version V      typescript version to install for tsc (default 6.0.3)
@@ -1528,10 +1531,13 @@ fn prepare_tools(args: &Args, root: &Path, cwd: &Path) -> Result<Vec<Tool>, Stri
         .map(PathBuf::from)
         .unwrap_or_else(|| root.join("target"));
     let default_bin = target_dir.join("release").join("tsox");
-    let tsox_path = args
-        .tsox
-        .clone()
-        .unwrap_or_else(|| default_bin.to_string_lossy().into_owned());
+    // `--tsox`, then `TSOX_BIN` (environment or `.tsox-paths`), then the release build.
+    let tsox_path = args.tsox.clone().unwrap_or_else(|| {
+        paths::tsox_bin_override()
+            .unwrap_or(default_bin)
+            .to_string_lossy()
+            .into_owned()
+    });
     if !Path::new(&tsox_path).is_file() {
         return Err(format!(
             "tsox binary not found at {tsox_path}; build it with `cargo build --release --bin tsox` \
@@ -1539,7 +1545,7 @@ fn prepare_tools(args: &Args, root: &Path, cwd: &Path) -> Result<Vec<Tool>, Stri
         ));
     }
     let mut notes = Vec::new();
-    if tsox_path.contains("/debug/") {
+    if tsox_path.contains("/debug/") || tsox_path.contains("\\debug\\") {
         notes.push(
             "WARNING: debug build. Timing and memory are NOT meaningful; use a release build"
                 .to_owned(),

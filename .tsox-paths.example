@@ -4,5 +4,5 @@
 #
 # TSOX_ROOT=/path/to/the/repository
 # TSOX_BIN=target/corpus/tsox
-# TSOX_CORPUS=.corpus
+# TSOX_CORPUS_DIR=.corpus
 # TSOX_REPORTS=.corpus/reports

@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 //     `clean` files draw no diagnostic from tsc or tsox, `errors` files draw the same ones from both.
 //     These two time the quiet path and the diagnostic path apart, which a plain slice mixes;
 //   - a whole part (TSOX_CORPUS_PART, default part-01), the unit the map and CI work in.
-// Settings: TSOX_CORPUS_DIR (default <repo>/.corpus), TSOX_CORPUS_TAG (default v6.0.3),
+// Settings: TSOX_CORPUS_DIR (environment or .tsox-paths; default <repo>/.corpus), TSOX_CORPUS_TAG (default v6.0.3),
 // TSOX_CORPUS_LIMIT (files in a class, default per caller), TSOX_CORPUS_FETCH=1 fetches when the corpus is missing.
 // Cost: files are checked one at a time on their own (the flat mode of the binary), and a
 // file that does not read as UTF-8 is skipped.
@@ -36,9 +36,22 @@ fn tag_dir(tag: &str) -> String {
 }
 
 fn corpus_base() -> PathBuf {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    // The environment, then `TSOX_CORPUS_DIR=` in `.tsox-paths` (see .tsox-paths.example); a
+    // relative value is relative to the repository.
+    let from_file = std::fs::read_to_string(root.join(".tsox-paths"))
+        .ok()
+        .and_then(|text| {
+            text.lines().find_map(|line| {
+                let (key, value) = line.trim().split_once('=')?;
+                let value = value.trim().trim_matches('"');
+                (key.trim() == "TSOX_CORPUS_DIR" && !value.is_empty()).then(|| value.to_string())
+            })
+        });
     std::env::var_os("TSOX_CORPUS_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join(".corpus"))
+        .or_else(|| from_file.map(|value| root.join(value)))
+        .unwrap_or_else(|| root.join(".corpus"))
 }
 
 fn corpus_dir() -> PathBuf {
