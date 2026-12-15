@@ -980,6 +980,7 @@ pub trait DeclProvider {
 /// of them a module exports under a name. The driver implements it from the dependency
 /// units' outputs (LLD 6.2); a test implements it over a few `UnitOutput`s.
 /// The verdict a checked function is known to have, as another file sees it.
+#[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum EffectVerdict {
     Effectful,
@@ -989,6 +990,7 @@ pub enum EffectVerdict {
 
 /// One known effect, by a stable name. The names are part of the cache format: a new effect gets
 /// a new code, and an existing code keeps its meaning.
+#[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum EffectCode {
     FileRead,
@@ -1002,6 +1004,7 @@ pub enum EffectCode {
 }
 
 /// What a checked function is known to do, as another file sees it.
+#[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExportEffects {
     pub verdict: EffectVerdict,

@@ -2939,9 +2939,9 @@ fn check_file(project: &Project<'_>, worker: &mut Worker, id: FileId) -> Checked
                 let cache_key = dependency_cache_key(project, id, &name, &source);
                 #[cfg(feature = "snapshot")]
                 let mut entry = cache_key
-                    .filter(|_| !records_on())
                     .and_then(|(cache, key)| cache.load(key))
-                    .and_then(|bytes| tsox_checker::unit_snapshot::CacheEntry::decode(&bytes).ok());
+                    .and_then(|bytes| tsox_checker::unit_snapshot::CacheEntry::decode(&bytes).ok())
+                    .filter(|entry| !records_on() || entry.records_kept());
                 // A stored output is used only if the project answers every question it
                 // asked as it was answered then. The questions are put to a view of their
                 // own, so a variant that fails part-way leaves no reads behind.
@@ -3026,19 +3026,22 @@ fn check_file(project: &Project<'_>, worker: &mut Worker, id: FileId) -> Checked
                         options_read: output.options_read.bits(),
                         option_values: output.options_read.values(&graph.check_options()),
                         probes: recorder.into_records(),
-                        snapshot: tsox_checker::unit_snapshot::UnitSnapshot::capture(output),
+                        snapshot: tsox_checker::unit_snapshot::UnitSnapshot::capture(output)
+                            .with_records(records_on()),
                     });
                     if let Ok(bytes) = entry.encode() {
-                        if !records_on() {
-                            cache.store(key, &bytes);
-                        }
+                        cache.store(key, &bytes);
                     }
                 }
                 match checked {
                     Ok(output) => {
                         options_read = output.options_read;
                         incomplete_reasons = output.incomplete_reasons.clone();
-                        let effects = records_for(&output.export_names, &output.export_effects);
+                        let effects = records_for(
+                            &output.export_names,
+                            &output.exports,
+                            &output.export_effects,
+                        );
                         unit_exports = Some(UnitExports {
                             effects: Arc::new(effects),
                             names: Arc::new(output.export_names),
@@ -3434,17 +3437,32 @@ mod determinism_tests {
 /// is both a type and a value has no single record, so it gets none.
 fn records_for(
     names: &[(String, DeclKey)],
+    decls: &[tsox_types::portable::PortableDecl],
     records: &[(String, tsox_types::portable::ExportEffects)],
 ) -> Vec<(DeclKey, tsox_types::portable::ExportEffects)> {
     records
         .iter()
         .filter_map(|(name, record)| {
-            let mut keys = names
+            let keys: Vec<DeclKey> = names
                 .iter()
                 .filter(|(exported, _)| exported == name)
-                .map(|(_, key)| *key);
-            match (keys.next(), keys.next()) {
-                (Some(key), None) => Some((key, record.clone())),
+                .map(|(_, key)| *key)
+                .collect();
+            if let [key] = keys.as_slice() {
+                return Some((*key, record.clone()));
+            }
+            // A name that is both a type and a value: the record is the function's, when exactly one
+            // of its declarations is a function. Overloads are several functions, so they get none.
+            let functions: Vec<DeclKey> = keys
+                .into_iter()
+                .filter(|key| {
+                    decls.iter().any(|decl| {
+                        decl.key == *key && decl.kind == tsox_base::keys::DeclKind::Function
+                    })
+                })
+                .collect();
+            match functions.as_slice() {
+                [key] => Some((*key, record.clone())),
                 _ => None,
             }
         })

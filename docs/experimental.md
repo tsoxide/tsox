@@ -59,5 +59,8 @@ output does not change; it does not measure whether findings are correct.
 
 A call to a function declared in another file takes that declaration's effect record, which the
 checker computes when the other file is checked. A record that says the callee has unknown calls
-keeps the call unknown. A run with the layer on does not read or write the cache, because a cached
-unit cannot carry its records.
+keeps the call unknown. The records are kept in the cache: a run with the layer on reads only cache
+entries that were written with records, so a cached unit gives the same answer as a fresh check.
+
+A name that is both a type and a value takes the function's record. Overloads, which are several
+function declarations under one name, get no record, so a call to one stays unknown.
