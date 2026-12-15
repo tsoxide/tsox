@@ -15,6 +15,7 @@ mod coverage;
 mod flow_stress;
 mod layering;
 mod owners;
+mod paths;
 mod probes_data;
 mod split_conformance;
 
@@ -22,10 +23,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 pub fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .expect("repository root")
+    paths::root()
 }
 
 fn main() -> ExitCode {

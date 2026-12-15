@@ -73,10 +73,9 @@ struct Opts {
 }
 
 fn parse(args: &[String]) -> Opts {
-    let root = crate::root();
     let mut o = Opts {
         tag: DEFAULT_TAG.into(),
-        dest: root.join(".corpus"),
+        dest: crate::paths::corpus_dir(),
         reports: None,
         parts: vec![],
         positional: None,
@@ -132,7 +131,7 @@ fn reports_dir(o: &Opts) -> PathBuf {
     o.positional
         .clone()
         .or_else(|| o.reports.clone())
-        .unwrap_or_else(|| o.dest.join("reports"))
+        .unwrap_or_else(|| crate::paths::reports_dir().unwrap_or_else(|| o.dest.join("reports")))
 }
 
 // ---- fetch -------------------------------------------------------------------------------------
@@ -729,9 +728,7 @@ fn run_parts(o: &Opts) -> Result<u8, String> {
         fetch(o)?;
     }
     let root = crate::root();
-    let binary = std::env::var("TSOX_BIN")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| root.join("target/release/tsox"));
+    let binary = crate::paths::tsox_bin();
     if !binary.exists() {
         return Err(format!(
             "{} does not exist: cargo build --release --bin tsox --features module-resolution",

@@ -318,7 +318,7 @@ if (moduleMode && stat.isFile()) {
   );
   process.exit(2);
 }
-const scratchDir = fs.mkdtempSync("/tmp/tsox-compare-");
+const scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), "tsox-compare-"));
 let tsoxProjectRoot;
 
 if (stat.isFile()) {
