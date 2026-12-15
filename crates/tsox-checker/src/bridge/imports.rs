@@ -534,8 +534,66 @@ fn bind_global_value_name(
         }
     };
     if let Some(value) = value {
+        let value = any_for_multipart_members(ctx, source, name, value);
         ctx.global_values.insert(name.to_string(), value);
     }
+}
+
+// Problem: the value of a namespace written over several files (`Intl`) holds a variable per
+// file (`NumberFormat: NumberFormatConstructor`) typed by the interface of that file alone, so
+// the overloads other files add (es2020's `Locale` argument) are reported as errors.
+// Picked: a member whose type is an interface that the namespace writes in more than one part
+// reads as unknown, the way the top-level constructor variables do.
+// Cost: those constructors carry no type until their parts are merged inside the namespace.
+fn any_for_multipart_members(
+    ctx: &mut CheckContext<'_, '_>,
+    source: &dyn ImportSource,
+    name: &str,
+    value: crate::arena::TypeId,
+) -> crate::arena::TypeId {
+    if source.global_members(name).is_empty() {
+        return value;
+    }
+    let provider: &dyn DeclProvider = source;
+    let Type::Object(object) = ctx.arena.get(value) else {
+        return value;
+    };
+    if object.string_index.is_some() || object.number_index.is_some() {
+        return value;
+    }
+    let mut properties = object.properties.to_vec();
+    let mut changed = false;
+    for property in &mut properties {
+        let Some(display) = ctx
+            .arena
+            .display_name(property.type_id)
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        let qualified = if display.contains('.') {
+            display
+        } else {
+            format!("{name}.{display}")
+        };
+        let parts = source
+            .global_decls(&qualified)
+            .into_iter()
+            .filter(|&key| {
+                provider
+                    .decl(key)
+                    .is_some_and(|decl| decl.kind == DeclKind::Interface)
+            })
+            .count();
+        if parts > 1 || source.global_name_unmodelled(&qualified) {
+            property.type_id = ctx.arena.any();
+            changed = true;
+        }
+    }
+    if !changed {
+        return value;
+    }
+    ctx.arena.alloc(Type::Object(ObjectType::new(properties)))
 }
 
 // Problem: a namespace written in several files was bound as the value of one file's block, so

@@ -2314,6 +2314,7 @@ impl<'a> TypeNamespace<'a> {
             }
         }
 
+        let mut indexes: [Option<crate::types::IndexSignature>; 2] = [None, None];
         for element in &class.body.body {
             // `7n: string` is TS1539, reported where the name is written; tsc leaves such a
             // member out of the class, so the rest of the shape is still modelled.
@@ -2568,6 +2569,16 @@ impl<'a> TypeNamespace<'a> {
                     }
                 }
 
+                // `[x: string]: string` in a class body is the instance's index signature.
+                ClassElement::TSIndexSignature(signature) if !signature.r#static => {
+                    crate::type_annotation::read_index_signature(
+                        signature,
+                        self,
+                        arena,
+                        &mut indexes,
+                    );
+                }
+
                 _ => {}
             }
         }
@@ -2582,7 +2593,10 @@ impl<'a> TypeNamespace<'a> {
                 property.modifiers.readonly,
             );
         }
-        let own = arena.alloc(Type::Object(ObjectType::new(properties)));
+        let [string_index, number_index] = indexes;
+        let own = arena.alloc(Type::Object(
+            ObjectType::new(properties).with_indexes(string_index, number_index),
+        ));
         // `class C<T> extends Array<T>`: the instance is an array as well as what the class adds,
         // so it has the array's members and is assignable where an array is wanted.
         if let Some(heritage) = &class.heritage

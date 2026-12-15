@@ -688,7 +688,9 @@ pub(super) fn infer_computed_member_access_type(
 
     if let Type::Object(object) = ctx.arena.get(object_type) {
         let by_key = match ctx.arena.get(key_type) {
-            Type::String => object.string_index.as_ref().map(|i| i.value),
+            // A string literal that names no property of the object reads the string index, as
+            // tsc does (`c['']` on a class with `[x: string]: string`).
+            Type::String | Type::StringLiteral(_) => object.string_index.as_ref().map(|i| i.value),
             Type::Number | Type::NumberLiteral(_) => object
                 .number_index
                 .as_ref()
@@ -725,6 +727,9 @@ pub(super) fn infer_computed_member_access_type(
             Type::String | Type::Number | Type::Any
         );
         if plain_object && plain_key {
+            if !ctx.option(crate::check_options::OptionField::NoImplicitAny) {
+                return ctx.arena.any();
+            }
             ctx.error(
                 crate::diagnostic_messages::messages::element_implicitly_any(
                     &ctx.arena,
@@ -749,6 +754,10 @@ pub(super) fn infer_computed_member_access_type(
         && lookup_with_augmentation(ctx, object_type, &key.value).is_none()
         && !ctx.arena.is_promise(object_type)
     {
+        // Without noImplicitAny the access is `any`, with no report.
+        if !ctx.option(crate::check_options::OptionField::NoImplicitAny) {
+            return ctx.arena.any();
+        }
         ctx.error(
             crate::diagnostic_messages::messages::element_implicitly_any(
                 &ctx.arena,

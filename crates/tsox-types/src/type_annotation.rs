@@ -1572,7 +1572,7 @@ fn finish_object(
 }
 
 #[inline(never)]
-fn read_index_signature(
+pub(crate) fn read_index_signature(
     signature: &oxc_ast::ast::TSIndexSignature<'_>,
     namespace: &mut TypeNamespace,
     arena: &mut TypeArena,
