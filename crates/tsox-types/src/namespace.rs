@@ -2132,27 +2132,6 @@ impl<'a> TypeNamespace<'a> {
             .enumerate()
             .map(|(at, p)| (p.name.to_string(), at))
             .collect();
-        // A standard-library constructor interface (`DateConstructor`, `SetConstructor`, ...) is
-        // the value side of a `declare var`, and its construct signatures are what `new Date(...)`
-        // reads. The name is the library's own naming convention for it.
-        // Only one with no generic signature: inferring a type argument through a library
-        // signature (`Array.from`, `new DataView`) is not modelled, and a constructor read
-        // through an unmodelled signature reports members and arguments that are fine.
-        // A namespace's own constructors (`Intl.NumberFormat`) stay as they were.
-        let lib_constructor = !self.signatures_enabled
-            && self.scope_prefixes().is_empty()
-            && parts[0].id.name.ends_with("Constructor")
-            && parts[0].id.name.len() > "Constructor".len()
-            && parts.iter().all(|part| {
-                part.body.body.iter().all(|member| match member {
-                    TSSignature::TSCallSignatureDeclaration(sig) => sig.type_parameters.is_none(),
-                    TSSignature::TSConstructSignatureDeclaration(sig) => {
-                        sig.type_parameters.is_none()
-                    }
-                    TSSignature::TSMethodSignature(sig) => sig.type_parameters.is_none(),
-                    _ => true,
-                })
-            });
         for part in parts {
             let part_spans: FxHashMap<String, Span> = {
                 let mut spans = FxHashMap::default();
@@ -2162,8 +2141,6 @@ impl<'a> TypeNamespace<'a> {
                 spans
             };
             let members: Vec<&TSSignature> = part.body.body.iter().collect();
-            let saved_signatures = self.signatures_enabled;
-            self.signatures_enabled |= lib_constructor;
             // `Array` and `String` keep their other members when one cannot be represented.
             let lenient = matches!(parts[0].id.name.as_str(), "Array" | "String");
             let own = if lenient {
@@ -2171,7 +2148,6 @@ impl<'a> TypeNamespace<'a> {
             } else {
                 crate::type_annotation::resolve_object_members_with(&members, self, arena, true)
             };
-            self.signatures_enabled = saved_signatures;
             let own = own?;
             let (own_signatures, own) = split_signatures(arena, own);
             signatures.extend(own_signatures);
