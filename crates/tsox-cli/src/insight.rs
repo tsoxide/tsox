@@ -136,6 +136,7 @@ fn whole_file(file: &str, source: &str, items: &[Item]) -> Result<String, String
             format!("{} {}", kind(item.kind), label)
         };
         out.push_str(&format!("{heading}  ({scope}, {lines})\n"));
+        out.push_str(&format!("    id: {}\n", insight::short_id(item.id)));
         out.push_str(&format!(
             "    signature refs: {}\n",
             refs(&item.signature_refs)
@@ -247,6 +248,7 @@ fn outline(source: &str, items: &[Item], hashes: bool) -> String {
             format!("{} {}", kind(item.kind), item.label())
         };
         out.push_str(&format!("{heading}  ({scope}, {lines})\n"));
+        out.push_str(&format!("    id: {}\n", insight::short_id(item.id)));
         let mut uses: Vec<&str> = item
             .signature_refs
             .iter()

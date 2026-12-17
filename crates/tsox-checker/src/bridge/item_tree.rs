@@ -42,6 +42,9 @@ pub struct Item {
     pub path: Vec<Box<str>>,
     /// The number of earlier items with this path, so overloads and merged declarations differ.
     pub ordinal: u32,
+    /// The declaration's stable identity, as the project keys its declarations: the module, the
+    /// kind, the name and the ordinal. An interface and a function with one name differ here.
+    pub id: tsox_base::keys::DeclKey,
     pub kind: ItemKind,
     /// Written with `export`, so other files can read it.
     pub exported: bool,
@@ -87,7 +90,13 @@ impl Item {
 
 /// Every item of the program in source order, members after their class.
 pub fn build(program: &Program<'_>) -> Vec<Item> {
+    build_in(program, "")
+}
+
+/// The items of `program`, keyed under the module `file_name`.
+pub fn build_in(program: &Program<'_>, file_name: &str) -> Vec<Item> {
     let mut tree = Tree {
+        module: Some(tsox_base::keys::ModuleKey::project(file_name)),
         resolver: Some(Resolver::new(program)),
         ..Tree::default()
     };
@@ -160,13 +169,34 @@ pub fn imports_of_source(
 }
 
 /// Parses `source` and lists its items. The one entry point a front end needs.
+/// The first twelve hex digits of a declaration's key: the id a reader sees for an item.
+pub fn short_id(id: tsox_base::keys::DeclKey) -> String {
+    format!("{:032x}", id.as_u128())[..12].to_string()
+}
+
+/// The declaration kind an item is keyed under, the same one the project uses.
+fn decl_kind(kind: ItemKind) -> tsox_base::keys::DeclKind {
+    use tsox_base::keys::DeclKind;
+    match kind {
+        ItemKind::Function => DeclKind::Function,
+        ItemKind::Class => DeclKind::Class,
+        ItemKind::Variable | ItemKind::Statement => DeclKind::Var,
+        ItemKind::Interface => DeclKind::Interface,
+        ItemKind::TypeAlias => DeclKind::Alias,
+        ItemKind::Enum => DeclKind::Enum,
+        ItemKind::Namespace => DeclKind::Namespace,
+        ItemKind::Method => DeclKind::Function,
+        ItemKind::Property => DeclKind::Var,
+    }
+}
+
 pub fn items_of_source(
     source: &str,
     file_name: &str,
 ) -> Result<Vec<Item>, crate::error::CheckerError> {
     let allocator = oxc_allocator::Allocator::default();
     let parsed = super::parse::parse_with_syntax_errors(&allocator, source, file_name)?;
-    let mut items = build(&parsed.program);
+    let mut items = build_in(&parsed.program, file_name);
     // A repaired copy was parsed: its offsets go back to those of the source.
     if let Some(map) = &parsed.offsets {
         for item in &mut items {
@@ -233,6 +263,7 @@ fn merge(parts: Vec<Vec<Box<str>>>) -> Vec<Box<str>> {
 #[derive(Default)]
 struct Tree {
     resolver: Option<Resolver>,
+    module: Option<tsox_base::keys::ModuleKey>,
     items: Vec<Item>,
     /// How many items each path has so far, for the ordinal of the next one.
     seen: HashMap<Vec<Box<str>>, u32>,
@@ -277,9 +308,14 @@ impl Tree {
         let count = self.seen.entry(path.clone()).or_insert(0);
         let ordinal = *count;
         *count += 1;
+        let module = self
+            .module
+            .unwrap_or_else(|| tsox_base::keys::ModuleKey::project(""));
+        let id = tsox_base::keys::DeclKey::new(module, &path.join("."), decl_kind(kind), ordinal);
         self.items.push(Item {
             path,
             ordinal,
+            id,
             kind,
             exported: false,
             span: (span.start, span.end),
@@ -1157,5 +1193,24 @@ mod tests {
             .find(|item| item.path[0].as_ref() == "f")
             .unwrap();
         assert_eq!(f.body_refs, vec![Box::<str>::from("k")]);
+    }
+
+    #[test]
+    fn an_interface_and_a_function_with_one_name_have_different_ids() {
+        let items = items_of_source(
+            "export interface Session {\n  user: string;\n}\nexport function Session(user: string): void {}\n",
+            "api.ts",
+        )
+        .unwrap();
+        assert_eq!(items.len(), 2);
+        assert_ne!(items[0].id, items[1].id);
+    }
+
+    #[test]
+    fn an_id_does_not_change_when_only_the_body_changes() {
+        let old = items_of_source("export function f(x: number) { return x; }\n", "a.ts").unwrap();
+        let new =
+            items_of_source("export function f(x: number) { return x + 1; }\n", "a.ts").unwrap();
+        assert_eq!(old[0].id, new[0].id);
     }
 }
