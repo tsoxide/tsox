@@ -11,7 +11,41 @@ use std::process::ExitCode;
 use tsox::inspect as insight;
 use tsox::inspect::{Item, ItemKind};
 
-const USAGE: &str = "usage:\n  tsox inspect <file> [--hashes]\n  tsox inspect <old-file> <new-file> [importer...]\n  tsox inspect outline <file> [--hashes]\n  tsox inspect deps <file> <item>\n  tsox inspect diff <old-file> <new-file>\n  tsox inspect impact <old-file> <new-file> <other-file>...\n";
+const USAGE: &str = "usage:\n  tsox inspect <file> [--hashes]\n  tsox inspect impact <old-file> <new-file> --project <tsconfig.json>\n  tsox inspect <old-file> <new-file> [importer...]\n  tsox inspect outline <file> [--hashes]\n  tsox inspect deps <file> <item>\n  tsox inspect diff <old-file> <new-file>\n  tsox inspect impact <old-file> <new-file> <other-file>...\n";
+
+/// The files that depend on `edited` through the project's module graph, nearest first. Each one is
+/// found by the resolver that the project itself uses, not by comparing path strings.
+fn project_importers(config_file: &str, edited: &str) -> Result<Vec<String>, String> {
+    let config_path =
+        std::fs::canonicalize(config_file).map_err(|e| format!("{config_file}: {e}"))?;
+    let config =
+        tsox::ProjectConfig::load(&config_path).map_err(|e| format!("{config_file}: {e}"))?;
+    let entries = config.entry_files();
+    let resolver = tsox::ModuleResolver::with_tsconfig(config.config_file());
+    let graph = tsox::ModuleGraph::build(&entries, &resolver)
+        .map_err(|e| format!("{config_file}: {e}"))?
+        .with_root(config.root().to_path_buf())
+        .with_config(&config);
+    let edited_path = std::fs::canonicalize(edited).map_err(|e| format!("{edited}: {e}"))?;
+    let files = graph.files();
+    let start = files
+        .id(&edited_path)
+        .ok_or_else(|| format!("{edited} is not a file of {config_file}"))?;
+    let mut seen = std::collections::BTreeSet::from([start]);
+    let mut queue = std::collections::VecDeque::from([start]);
+    let mut importers = Vec::new();
+    while let Some(id) = queue.pop_front() {
+        for &dependent in graph.dependents(id) {
+            if seen.insert(dependent) {
+                if let Some(path) = files.path(dependent) {
+                    importers.push(path.display().to_string());
+                }
+                queue.push_back(dependent);
+            }
+        }
+    }
+    Ok(importers)
+}
 
 pub fn run(args: &[String]) -> ExitCode {
     let result = match args
@@ -26,6 +60,15 @@ pub fn run(args: &[String]) -> ExitCode {
         }
         ["deps", file, item] => items(file).map(|items| deps(&items, item)),
         ["diff", old, new] => items(old).and_then(|old| items(new).map(|new| diff(&old, &new))),
+        ["impact", old, new, "--project", config] => std::fs::canonicalize(new)
+            .map_err(|e| format!("{new}: {e}"))
+            .and_then(|new_path| {
+                let new_path = new_path.display().to_string();
+                project_importers(config, &new_path).and_then(|others| {
+                    let others: Vec<&str> = others.iter().map(String::as_str).collect();
+                    impact(old, &new_path, &others)
+                })
+            }),
         ["impact", old, new, others @ ..] if !others.is_empty() => impact(old, new, others),
         [file] | [file, "--hashes"] if !is_question(file) => {
             read(file).and_then(|(source, items)| whole_file(file, &source, &items))
