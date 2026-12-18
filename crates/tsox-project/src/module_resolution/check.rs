@@ -9,7 +9,9 @@ use crate::diagnostics::Diagnostic;
 use crate::error::CheckerError;
 use crate::fxhash::FxHashMap;
 use crate::keys::{DeclKey, DeclKind};
-use crate::portable::{DeclProvider, GlobalNamespace, ImportSource, ModuleExports, PortableDecl};
+use crate::portable::{
+    DeclProvider, GlobalNamespace, ImportSource, LostGlobal, ModuleExports, PortableDecl,
+};
 use crate::types::FileId;
 use crate::unit::{CancelToken, UnitContext, UnitError, Worker};
 
@@ -2714,21 +2716,17 @@ impl ImportSource for ImportsOf<'_> {
         self.project.collect_global_decls
     }
 
-    fn global_name_unmodelled(&self, name: &str) -> bool {
-        self.project.globals.unmodelled_globals.contains(name)
-    }
-
-    fn global_type_only_unmodelled(&self, name: &str) -> bool {
-        self.project.globals.unmodelled_type_names.contains(name)
-            && !self.project.globals.unmodelled_value_names.contains(name)
+    fn global_lost(&self, name: &str) -> Option<LostGlobal> {
+        let globals = &self.project.globals;
+        globals.unmodelled_globals.contains(name).then(|| LostGlobal {
+            type_only: globals.unmodelled_type_names.contains(name)
+                && !globals.unmodelled_value_names.contains(name),
+            generics: globals.unmodelled_generics.get(name).cloned(),
+        })
     }
 
     fn global_name_is_const(&self, name: &str) -> bool {
         self.project.globals.global_consts.contains(name)
-    }
-
-    fn global_generic_params(&self, name: &str) -> Option<Vec<(String, bool)>> {
-        self.project.globals.unmodelled_generics.get(name).cloned()
     }
 }
 

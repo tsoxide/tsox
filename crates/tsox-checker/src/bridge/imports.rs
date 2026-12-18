@@ -274,13 +274,13 @@ fn mark_unmodelled(
     name: &str,
     with_generics: bool,
 ) {
-    ctx.namespace.mark_unmodelled_global(name);
-    if source.global_type_only_unmodelled(name) {
-        ctx.namespace.mark_unmodelled_type_only(name);
+    let Some(mut lost) = source.global_lost(name) else {
+        return;
+    };
+    if !with_generics {
+        lost.generics = None;
     }
-    if with_generics && let Some(params) = source.global_generic_params(name) {
-        ctx.namespace.mark_unmodelled_generic(name, params);
-    }
+    ctx.namespace.mark_lost_global(name, lost);
 }
 
 pub(in crate::bridge) fn hidden_global_name(name: &str) -> String {

@@ -816,8 +816,16 @@ pub trait ImportSource: DeclProvider {
         true
     }
 
-    fn global_name_unmodelled(&self, _name: &str) -> bool {
-        false
+    /// What is known of the global `name` when the project declares it but part of it could not
+    /// be carried over; `None` when nothing was lost. The name exists, so a use of it is not a
+    /// missing name, but its type is not known.
+    fn global_lost(&self, _name: &str) -> Option<LostGlobal> {
+        None
+    }
+
+    /// Whether part of the global `name` could not be carried over (see `global_lost`).
+    fn global_name_unmodelled(&self, name: &str) -> bool {
+        self.global_lost(name).is_some()
     }
 
     /// The qualified names (`NS.I`) of what a global namespace `root` holds, sorted.
@@ -830,18 +838,17 @@ pub trait ImportSource: DeclProvider {
         false
     }
 
-    /// The type parameters (name, has a default) of a generic global whose declaration could
-    /// not be carried over, so a reference to it can still be checked for its number of type
-    /// arguments.
-    fn global_generic_params(&self, _name: &str) -> Option<Vec<(String, bool)>> {
-        None
-    }
+}
 
-    /// Whether every declaration of `name` that could not be carried over is a type (an
-    /// interface or an alias), so the name has no runtime value.
-    fn global_type_only_unmodelled(&self, _name: &str) -> bool {
-        false
-    }
+/// A global name the project declares but whose declaration could not be carried over.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct LostGlobal {
+    /// Every lost declaration is a type (an interface or an alias), so the name has no runtime
+    /// value and a use of it as a value is an error, not an unknown.
+    pub type_only: bool,
+    /// The type parameters (name, has a default) of a generic name, so a reference to it can
+    /// still be checked for its number of type arguments.
+    pub generics: Option<Vec<(String, bool)>>,
 }
 
 /// The UMD global binding contributed by one or more project exports.

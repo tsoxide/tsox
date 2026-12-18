@@ -142,15 +142,11 @@ pub struct TypeNamespace<'a> {
     /// way the global binding does not follow yet, so they stay unmodelled (and lenient).
     pub signatures_enabled: bool,
 
-    // Project globals this file uses whose declaration could not be carried over. They
-    // exist, so they are not reported as missing, but they have no type here.
-    unmodelled_globals: std::collections::HashSet<String>,
-    // Of those, the ones that are only a type: nothing declares a value of that name.
-    unmodelled_type_only: std::collections::HashSet<String>,
+    // Project globals this file uses whose declaration could not be carried over. They exist, so
+    // they are not reported as missing, but they have no type here. A generic one keeps its type
+    // parameters, so a reference can still be checked for its argument count.
+    lost_globals: std::collections::HashMap<String, crate::portable::LostGlobal>,
     own_global_interfaces: std::collections::HashSet<String>,
-    // The type parameters (name, has a default) of project globals that are generic but whose
-    // body could not be carried over, so a reference can still be checked for its argument count.
-    unmodelled_generics: std::collections::HashMap<String, Vec<(String, bool)>>,
     // Project globals declared `const`: a write to one is TS2588 even from another file.
     const_globals: std::collections::HashSet<String>,
 
@@ -485,10 +481,8 @@ impl<'a> TypeNamespace<'a> {
             entries: FxHashMap::default(),
             depth_cut: false,
             signatures_enabled: true,
-            unmodelled_globals: std::collections::HashSet::new(),
-            unmodelled_type_only: std::collections::HashSet::new(),
+            lost_globals: std::collections::HashMap::new(),
             own_global_interfaces: std::collections::HashSet::new(),
-            unmodelled_generics: std::collections::HashMap::new(),
             const_globals: std::collections::HashSet::new(),
             scope: Vec::new(),
             narrowed_by_conditional: Vec::new(),
@@ -719,12 +713,10 @@ impl<'a> TypeNamespace<'a> {
 
     /// Records that the project declares `name` globally but no type for it could be carried
     /// over.
-    pub fn mark_unmodelled_global(&mut self, name: &str) {
-        self.unmodelled_globals.insert(name.to_owned());
+    pub fn mark_lost_global(&mut self, name: &str, lost: crate::portable::LostGlobal) {
+        self.lost_globals.insert(name.to_owned(), lost);
     }
 
-    /// Records that an unmodelled global is only a type: it has no runtime value, so a use
-    /// of it as a value is an error and not an unknown.
     /// Records the global interfaces the file being checked declares itself, which merge with
     /// the library's declarations of the same name.
     pub fn set_own_global_interfaces(&mut self, names: &[String]) {
@@ -736,13 +728,10 @@ impl<'a> TypeNamespace<'a> {
         self.own_global_interfaces.contains(name)
     }
 
-    pub fn mark_unmodelled_type_only(&mut self, name: &str) {
-        self.unmodelled_type_only.insert(name.to_owned());
-    }
-
-    /// True when `name` is an unmodelled project global with no runtime value.
+    /// True when `name` is an unmodelled project global with no runtime value, so a use of it as a
+    /// value is an error and not an unknown.
     pub fn is_unmodelled_type_only(&self, name: &str) -> bool {
-        self.unmodelled_type_only.contains(name)
+        self.lost_globals.get(name).is_some_and(|lost| lost.type_only)
     }
 
     /// Records that the project declares `name` globally with `const`.
@@ -755,16 +744,9 @@ impl<'a> TypeNamespace<'a> {
         self.const_globals.contains(name)
     }
 
-    /// Records the type parameters of a generic global whose body could not be carried over.
-    /// Nothing is known about its type, but a reference to it still has to give the right
-    /// number of type arguments.
-    pub fn mark_unmodelled_generic(&mut self, name: &str, params: Vec<(String, bool)>) {
-        self.unmodelled_generics.insert(name.to_owned(), params);
-    }
-
     /// The `(required, total)` type argument counts of an unmodelled generic global.
     pub fn unmodelled_generic_arity(&self, name: &str) -> Option<(usize, usize)> {
-        let params = self.unmodelled_generics.get(name)?;
+        let params = self.lost_globals.get(name)?.generics.as_ref()?;
         Some((
             params
                 .iter()
@@ -777,14 +759,14 @@ impl<'a> TypeNamespace<'a> {
     /// An unmodelled generic global written with its parameter list (`Map<K, V>`), as tsc
     /// prints it in a diagnostic.
     pub fn unmodelled_generic_display(&self, name: &str) -> Option<String> {
-        let params = self.unmodelled_generics.get(name)?;
+        let params = self.lost_globals.get(name)?.generics.as_ref()?;
         let names: Vec<&str> = params.iter().map(|(param, _)| param.as_str()).collect();
         Some(format!("{name}<{}>", names.join(", ")))
     }
 
     /// True when `name` is a project global whose declaration could not be carried over.
     pub fn is_unmodelled_global(&self, name: &str) -> bool {
-        self.unmodelled_globals.contains(name)
+        self.lost_globals.contains_key(name)
     }
 
     pub fn contains(&self, name: &str) -> bool {
