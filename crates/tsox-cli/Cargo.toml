@@ -24,6 +24,8 @@ doc = false
 [dependencies]
 # The facade is the only tsox crate a front end depends on (cargo xtask layering).
 tsox = { path = "../..", default-features = false }
+# `TSOX_LOG=tsox::globals=debug tsox ...` prints what the checker decided and why.
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter"] }
 
 # The platform allocator stays on wasm32, so mimalloc is not even resolved for it.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

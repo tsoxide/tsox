@@ -184,6 +184,8 @@ fn bind_project_globals<'ast>(
         let builtin = !source.requires_registered_global_types()
             && crate::lib_global_types::is_lib_global_type(&name);
         if local || builtin {
+            let why = if builtin { "built-in name" } else { "declared in this file" };
+            tracing::debug!(target: "tsox::globals", %name, "not bound: {why}");
             continue;
         }
         let keys = source.global_decls(&name);
@@ -232,11 +234,20 @@ fn bind_project_global(
     let unmodelled = source.global_name_unmodelled(name);
     // A name the table lists is not bound from the parts that survive when one was dropped.
     if keys.is_empty() || (unmodelled && tsox_base::library_table::unmodelled_when_partial(name)) {
+        tracing::debug!(
+            target: "tsox::globals", %name, declarations = keys.len(), lost = unmodelled,
+            "not bound: {}",
+            if keys.is_empty() { "no declaration" } else { "a part was left out and the table lists the name" },
+        );
         if unmodelled {
             mark_unmodelled(ctx, source, name, true);
         }
         return;
     }
+    tracing::debug!(
+        target: "tsox::globals", %name, declarations = keys.len(), lost = unmodelled,
+        members = source.global_members(name).len(), "bound",
+    );
     bind_global_name(
         ctx,
         source,
@@ -488,9 +499,17 @@ fn whole_interface_value(
         if let crate::namespace::Resolution::Resolved(merged) =
             ctx.namespace.resolve(&hidden, &mut ctx.arena)
         {
+            tracing::debug!(
+                target: "tsox::globals", %name, %type_name, parts = parts.len(),
+                "value is the merged interface",
+            );
             return merged;
         }
     }
+    tracing::debug!(
+        target: "tsox::globals", %name, %type_name, parts = parts.len(), lost_part,
+        "value reads as unknown: a part is lost, own, or cannot be imported",
+    );
     ctx.arena.any()
 }
 
@@ -539,6 +558,11 @@ fn any_for_multipart_members(
         };
         let several = interface_parts(provider, &source.global_decls(&qualified)).len() > 1;
         if several || source.global_name_unmodelled(&qualified) {
+            tracing::debug!(
+                target: "tsox::globals", namespace = %name, member = %property.name,
+                interface = %qualified, several,
+                "member reads as unknown: its interface has several parts or a lost one",
+            );
             property.type_id = ctx.arena.any();
             changed = true;
         }

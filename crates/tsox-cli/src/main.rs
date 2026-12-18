@@ -110,6 +110,15 @@ fn main() -> ExitCode {
 }
 
 fn main_inner() -> ExitCode {
+    // Decisions of the checker are logged under targets such as `tsox::globals`; nothing is
+    // printed unless `TSOX_LOG` selects them (`TSOX_LOG=tsox::globals=debug`).
+    if env::var_os("TSOX_LOG").is_some() {
+        tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_env("TSOX_LOG"))
+            .with_writer(std::io::stderr)
+            .without_time()
+            .init();
+    }
     let args: Vec<String> = env::args().skip(1).collect();
 
     if args.iter().any(|arg| arg == "--version" || arg == "-V") {
