@@ -148,128 +148,138 @@ fn bind_project_globals<'ast>(
         .iter()
         .all(|member| member != "JSX.IntrinsicElements")
         && source.global_decls("JSX.IntrinsicElements").is_empty();
-    let mut names: Vec<String> = scoping
-        .root_unresolved_references()
-        .keys()
-        .map(|name| name.to_string())
-        .collect();
-    // Member lookup reads these interfaces without the program naming them: `string[]` and
-    // `"a".length` reference no `Array` or `String` identifier, and `import("./a")` makes a
-    // `Promise` without writing one, so they are bound here too.
-    for name in [
-        "Array", "String", "Number", "Boolean", "BigInt", "Object", "Function", "Promise",
-    ] {
-        if !names.iter().any(|n| n == name) {
-            names.push(name.to_string());
-        }
-    }
-    names.sort();
     let own = super::declare::own_global_block_names(program);
     let own_interfaces = super::declare::own_global_interface_names(program);
     ctx.namespace.set_own_global_interfaces(&own_interfaces);
-    for name in &own_interfaces {
-        if !names.contains(name) {
-            names.push(name.clone());
-        }
-    }
-    names.sort();
+    // The names the file leaves unresolved, in sorted order so what is bound does not depend on
+    // hash order. Member lookup reads some interfaces without the program naming them: `string[]`
+    // and `"a".length` reference no `Array` or `String` identifier, and `import("./a")` makes a
+    // `Promise` without writing one, so they are bound here too, and so is every interface the
+    // file itself extends.
+    let names: std::collections::BTreeSet<String> = scoping
+        .root_unresolved_references()
+        .keys()
+        .map(|name| name.to_string())
+        .chain(
+            ["Array", "String", "Number", "Boolean", "BigInt", "Object", "Function", "Promise"]
+                .map(String::from),
+        )
+        .chain(own_interfaces.iter().cloned())
+        .collect();
     for name in names {
         if source.global_name_is_const(&name) {
             ctx.namespace.mark_const_global(&name);
         }
-        if own.contains(&name) && !own_interfaces.contains(&name) {
-            continue;
-        }
+        let extends_own = own_interfaces.contains(&name);
         // A name this file declares in its own top-level scope is not a global to bind: oxc
         // leaves a value-position read of a type-only symbol (a local alias or interface, an
         // `import type`) unresolved, and binding the project's copy on top of the local one
         // would collide with it.
-        if !own_interfaces.contains(&name)
-            && scoping.get_root_binding(name.as_str().into()).is_some()
-        {
-            continue;
-        }
-        // Without a configured project library set, keep the historical built-in fallback
-        // used by standalone and comparison-harness checks. With a tsconfig attached, the
-        // selected .d.ts providers are authoritative: bind their real portable declarations
-        // instead of treating a registry hit as an opaque, pre-known name. This also makes
-        // `lib: []` and `noLib` meaningful: an unselected global type is no longer silently
-        // accepted merely because its name occurs in the generated registry.
-        if !source.requires_registered_global_types()
-            && crate::lib_global_types::is_lib_global_type(&name)
-        {
+        let local = !extends_own
+            && (own.contains(&name) || scoping.get_root_binding(name.as_str().into()).is_some());
+        // Without a configured project library set, keep the historical built-in fallback used
+        // by standalone and comparison-harness checks. With a tsconfig attached, the selected
+        // .d.ts providers are authoritative: their real portable declarations are bound, which
+        // also makes `lib: []` and `noLib` meaningful.
+        let builtin = !source.requires_registered_global_types()
+            && crate::lib_global_types::is_lib_global_type(&name);
+        if local || builtin {
             continue;
         }
         let keys = source.global_decls(&name);
-        if own_interfaces.contains(&name) {
-            // Declared here as well: the project's copies wait under a hidden name until the
-            // local declaration exists, and merge_own_global_interfaces joins them.
-            // One key is this file's own declaration: nothing to join, and nothing to read.
-            if keys.len() < 2 {
-                continue;
-            }
-            let hidden = hidden_global_name(&name);
-            for key in interface_parts(source, &keys) {
-                bind_key_as(ctx, source, key, &hidden, None, true);
-            }
-            // The program declares only the type side, so the library's value (`var Array`,
-            // the constructor) is still the name's value.
-            bind_global_value_name(ctx, source, &name, &keys);
-            continue;
+        if extends_own {
+            bind_extended_interface(ctx, source, &name, &keys);
+        } else {
+            bind_project_global(ctx, source, &name, &keys);
         }
-        // What a global namespace holds is read under its qualified names (`NS.I`), which a use
-        // of `NS` in a type position (`let x: NS.I`) names without ever writing `NS.I` as a
-        // name of its own.
-        for member in source.global_members(&name) {
-            let member_keys = source.global_decls(&member);
-            bind_global_name(ctx, source, &member, &member_keys, false);
+    }
+}
+
+// A name the file extends with an `interface` of its own: the project's copies wait under a
+// hidden name until the local declaration exists, and merge_own_global_interfaces joins them.
+// One key is this file's own declaration: nothing to join, and nothing to read.
+fn bind_extended_interface(
+    ctx: &mut CheckContext<'_, '_>,
+    source: &dyn ImportSource,
+    name: &str,
+    keys: &[DeclKey],
+) {
+    if keys.len() < 2 {
+        return;
+    }
+    let hidden = hidden_global_name(name);
+    for key in interface_parts(source, keys) {
+        bind_key_as(ctx, source, key, &hidden, None, true);
+    }
+    // The program declares only the type side, so the library's value (`var Array`, the
+    // constructor) is still the name's value.
+    bind_global_value_name(ctx, source, name, keys);
+}
+
+// One project global the file uses and does not declare.
+fn bind_project_global(
+    ctx: &mut CheckContext<'_, '_>,
+    source: &dyn ImportSource,
+    name: &str,
+    keys: &[DeclKey],
+) {
+    // What a global namespace holds is read under its qualified names (`NS.I`), which a use of
+    // `NS` in a type position (`let x: NS.I`) names without ever writing `NS.I` as a name of its
+    // own.
+    for member in source.global_members(name) {
+        bind_global_name(ctx, source, &member, &source.global_decls(&member), false);
+    }
+    let unmodelled = source.global_name_unmodelled(name);
+    // A name the table lists is not bound from the parts that survive when one was dropped.
+    if keys.is_empty() || (unmodelled && tsox_base::library_table::unmodelled_when_partial(name)) {
+        if unmodelled {
+            mark_unmodelled(ctx, source, name, true);
         }
-        // A name the table lists is not bound from the parts that survive when one was dropped.
-        let partial_is_unmodelled = tsox_base::library_table::unmodelled_when_partial(&name)
-            && source.global_name_unmodelled(&name);
-        if keys.is_empty() || partial_is_unmodelled {
-            if source.global_name_unmodelled(&name) {
-                ctx.namespace.mark_unmodelled_global(&name);
-                if source.global_type_only_unmodelled(&name) {
-                    ctx.namespace.mark_unmodelled_type_only(&name);
-                }
-                if let Some(params) = source.global_generic_params(&name) {
-                    ctx.namespace.mark_unmodelled_generic(&name, params);
-                }
-            }
-            continue;
-        }
-        bind_global_name(
-            ctx,
-            source,
-            &name,
-            &keys,
-            crate::lib_global_types::is_lib_global_type(&name),
-        );
-        // A namespace some of whose blocks were dropped is only partly known: an object of the
-        // blocks that did bind would report a member of a dropped block as missing (`Intl`
-        // without es5's constructors once es2016.intl is in the program). It reads as unknown.
-        if source.global_name_unmodelled(&name)
-            && !source.global_members(&name).is_empty()
-            && ctx.global_values.get(&name).is_some_and(|&value| {
-                matches!(
-                    ctx.arena.get(value),
-                    Type::Object(object) if object.string_index.is_none()
-                        && object.number_index.is_none()
-                )
-            })
-        {
-            ctx.global_values.remove(&name);
-        }
-        // Part of the name was dropped. If it was the runtime side (`declare var Error:
-        // ErrorConstructor`), the value exists but its type is not known, so a use reads as
-        // unknown instead of as a type used as a value. A value that did bind is found first.
-        if source.global_name_unmodelled(&name) {
-            ctx.namespace.mark_unmodelled_global(&name);
-            if source.global_type_only_unmodelled(&name) {
-                ctx.namespace.mark_unmodelled_type_only(&name);
-            }
-        }
+        return;
+    }
+    bind_global_name(
+        ctx,
+        source,
+        name,
+        keys,
+        crate::lib_global_types::is_lib_global_type(name),
+    );
+    if !unmodelled {
+        return;
+    }
+    // A namespace some of whose blocks were dropped is only partly known: an object of the blocks
+    // that did bind would report a member of a dropped block as missing (`Intl` without es5's
+    // constructors once es2016.intl is in the program). It reads as unknown.
+    if !source.global_members(name).is_empty()
+        && ctx.global_values.get(name).is_some_and(|&value| {
+            matches!(
+                ctx.arena.get(value),
+                Type::Object(object) if object.string_index.is_none()
+                    && object.number_index.is_none()
+            )
+        })
+    {
+        ctx.global_values.remove(name);
+    }
+    // Part of the name was dropped. If it was the runtime side (`declare var Error:
+    // ErrorConstructor`), the value exists but its type is not known, so a use reads as unknown
+    // instead of as a type used as a value. A value that did bind is found first.
+    mark_unmodelled(ctx, source, name, false);
+}
+
+// Records that the project declares `name` but part of it was left out of the library table.
+fn mark_unmodelled(
+    ctx: &mut CheckContext<'_, '_>,
+    source: &dyn ImportSource,
+    name: &str,
+    with_generics: bool,
+) {
+    ctx.namespace.mark_unmodelled_global(name);
+    if source.global_type_only_unmodelled(name) {
+        ctx.namespace.mark_unmodelled_type_only(name);
+    }
+    if with_generics && let Some(params) = source.global_generic_params(name) {
+        ctx.namespace.mark_unmodelled_generic(name, params);
     }
 }
 
