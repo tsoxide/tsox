@@ -1295,6 +1295,11 @@ fn collect_in<'ast>(
         {
             continue;
         }
+        // A later part of a merged interface is already inside the first part's body (and a
+        // redeclared alias is an error reported elsewhere): nothing is lost with it.
+        if item.index > 0 && matches!(item.node, Node::Interface | Node::Alias | Node::Class) {
+            continue;
+        }
         let built = match &item.node {
             Node::Interface | Node::Alias => interface_or_alias(ctx, module, item),
             Node::Function(f) => function(ctx, module, f, item),
@@ -1336,7 +1341,7 @@ fn collect_in<'ast>(
             Some(p) => pending.push(p),
             None if exported => {
                 tracing::debug!(
-                    target: "tsox::export", name = %item.name,
+                    target: "tsox::export", name = %item.name, kind = ?item.kind, index = item.index,
                     "dropped: its type could not be built or given a key",
                 );
                 note_dropped_generic(ctx, &item.name, item.kind, &mut table.dropped_generics);

@@ -1993,6 +1993,11 @@ fn resolve_query_arm(
         if query.type_arguments.is_some() {
             return None;
         }
+        // `typeof globalThis` is every global at once, which no one object here holds; it
+        // reads as `any`, as the value `globalThis` does.
+        if identifier.name == "globalThis" {
+            return Some(arena.any());
+        }
         return match namespace.resolve(&typeof_value_name(&identifier.name), arena) {
             Resolution::Resolved(type_id) => Some(type_id),
             Resolution::Circular | Resolution::NotFound => None,
