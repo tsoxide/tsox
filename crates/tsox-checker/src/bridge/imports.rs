@@ -1512,6 +1512,13 @@ fn bind_key_as<'ast>(
                                 binding_type = ctx.arena.alloc_named(slot, merged);
                             }
                         }
+                        if let Some(previous) = &previous_generic {
+                            ctx.importer.set_merged_generic(
+                                previous_keys.iter().copied().chain(std::iter::once(key)),
+                                merged,
+                                previous.params.iter().map(|param| param.id).collect(),
+                            );
+                        }
                         if let Some(previous) = previous_generic {
                             binding_params = previous.params.clone();
                             // The parts of one interface declared in several files may not

@@ -1039,6 +1039,10 @@ pub struct Importer {
     tparams: FxHashMap<TypeParameterId, TypeParamKey>,
     tparam_ids: FxHashMap<TypeParamKey, TypeParameterId>,
     pending: Vec<(TypeId, Arc<PortableDecl>)>,
+    // The parts of a generic interface declared in several files, once they are merged: the
+    // merged shape and the parameters it is written in. An application of any part is
+    // an application of the whole.
+    merged_generics: FxHashMap<DeclKey, (TypeId, Vec<TypeParameterId>)>,
 }
 
 impl KeyResolver for Importer {
@@ -1054,6 +1058,19 @@ impl KeyResolver for Importer {
 }
 
 impl Importer {
+    /// Records that the declarations in `parts` are one generic interface, `merged`, written
+    /// in `params`.
+    pub fn set_merged_generic(
+        &mut self,
+        parts: impl IntoIterator<Item = DeclKey>,
+        merged: TypeId,
+        params: Vec<TypeParameterId>,
+    ) {
+        for part in parts {
+            self.merged_generics.insert(part, (merged, params.clone()));
+        }
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -1438,8 +1455,19 @@ impl Importer {
                     {
                         arena.set_app_conditional(slot, *distributive);
                     }
-                    let args = args.iter().map(|&a| ids[a as usize]).collect();
-                    arena.alloc_app(slot, args, ids[*body as usize])
+                    let args: Vec<TypeId> = args.iter().map(|&a| ids[a as usize]).collect();
+                    match self.merged_generics.get(key) {
+                        Some((merged, params)) if params.len() == args.len() => {
+                            let bindings: Vec<_> =
+                                params.iter().copied().zip(args.iter().copied()).collect();
+                            let body = crate::semantic::substitute_bound_type_params(
+                                arena, *merged, &bindings,
+                            );
+                            arena.set_app_base(slot, *merged);
+                            arena.alloc_app(slot, args, body)
+                        }
+                        _ => arena.alloc_app(slot, args, ids[*body as usize]),
+                    }
                 }
                 PNode::Keyof(t) => arena.alloc(Type::Keyof(ids[*t as usize])),
                 PNode::IndexedAccess(object, index) => arena.alloc(Type::IndexedAccess(
