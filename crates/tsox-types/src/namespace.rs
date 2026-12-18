@@ -241,6 +241,7 @@ pub struct TypeNamespace<'a> {
     // already handed. A base that is not finished reads as an empty object, so reading the
     // interface now would inherit nothing; it is read when the base is done.
     deferred_interfaces: Vec<String>,
+    base_pending: bool,
     resume_refs: FxHashMap<String, TypeId>,
 
     // A class and an interface with the same name contribute to one instance type.
@@ -496,6 +497,7 @@ impl<'a> TypeNamespace<'a> {
             active_type_params: Vec::new(),
             merged_interface_parts: FxHashMap::default(),
             deferred_interfaces: Vec::new(),
+            base_pending: false,
             resume_refs: FxHashMap::default(),
             class_interface_parts: FxHashMap::default(),
             interface_property_issues: Vec::new(),
@@ -1154,6 +1156,7 @@ impl<'a> TypeNamespace<'a> {
             // inherit nothing and never say so. It is a cycle through the base's own members.
             if arena.is_resolving_ref(base) {
                 tracing::debug!(target: "tsox::members", "an interface base is still being resolved");
+                self.base_pending = true;
                 return None;
             }
             let inherited = match arena.get(base) {
@@ -1935,6 +1938,7 @@ impl<'a> TypeNamespace<'a> {
                 Some(id) => id,
                 None => {
                     let id = arena.alloc_ref();
+                    tracing::debug!(target: "tsox::members", %name, slot = ?arena.slot_of(id), "declaration slot");
                     if type_params.is_none_or(|params| params.params.is_empty()) {
                         arena.mark_closed_ref(id);
                     }
@@ -2011,7 +2015,21 @@ impl<'a> TypeNamespace<'a> {
                 }
                 (Resolution::Resolved(reference), Some(reference))
             }
+            (Some(reference), None)
+                if std::mem::take(&mut self.base_pending)
+                    && is_non_generic
+                    && matches!(kind, DeclKind::Interface(_)) =>
+            {
+                // A base started waiting after this interface began: keep the reference and
+                // read the body once the base is done.
+                entry.resolved = Some(reference);
+                self.resume_refs.insert(name.to_string(), reference);
+                self.deferred_interfaces.push(name.to_string());
+                tracing::debug!(target: "tsox::members", %name, "interface deferred after its base began waiting");
+                (Resolution::Resolved(reference), None)
+            }
             (Some(reference), None) => {
+                self.base_pending = false;
                 tracing::debug!(target: "tsox::members", %name, "declaration could not be read");
                 arena.fail_ref(reference);
                 entry.resolved = None;
