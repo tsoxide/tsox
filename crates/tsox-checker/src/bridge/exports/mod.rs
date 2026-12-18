@@ -1335,6 +1335,10 @@ fn collect_in<'ast>(
         match built.and_then(|p| register(&mut keys, ctx, p)) {
             Some(p) => pending.push(p),
             None if exported => {
+                tracing::debug!(
+                    target: "tsox::export", name = %item.name,
+                    "dropped: its type could not be built or given a key",
+                );
                 note_dropped_generic(ctx, &item.name, item.kind, &mut table.dropped_generics);
                 note_dropped_side(
                     &item.name,
@@ -1379,6 +1383,13 @@ fn collect_in<'ast>(
                 written.insert(p.key, (decl, p.exported_as));
             }
             None if !p.exported_as.is_empty() => {
+                if tracing::enabled!(target: "tsox::export", tracing::Level::DEBUG) {
+                    tracing::debug!(
+                        target: "tsox::export", name = %p.name,
+                        "dropped: its body names {}",
+                        first_unkeyed(&ctx.arena, &resolver, input.body),
+                    );
+                }
                 note_dropped_generic(ctx, &p.name, p.kind, &mut table.dropped_generics);
                 note_dropped_side(
                     &p.name,
@@ -1595,4 +1606,43 @@ fn predicate_pending(
         type_params: Vec::new(),
         exported_as: vec![name],
     })
+}
+
+// Why a declaration has no portable form, for the log: the first thing its body names that has no
+// stable key (a declaration the unit does not export, a type parameter of nothing).
+fn first_unkeyed<R: KeyResolver>(
+    arena: &crate::arena::TypeArena,
+    resolver: &R,
+    body: TypeId,
+) -> String {
+    struct First<'a, R: KeyResolver> {
+        inner: &'a R,
+        first: std::cell::RefCell<Option<String>>,
+    }
+    impl<R: KeyResolver> KeyResolver for First<'_, R> {
+        fn decl_key(&self, slot: DeclSlot) -> Option<DeclKey> {
+            let key = self.inner.decl_key(slot);
+            if key.is_none() && self.first.borrow().is_none() {
+                let name = self.inner.decl_name(slot).unwrap_or_else(|| "an unnamed declaration".into());
+                *self.first.borrow_mut() = Some(format!("`{name}`, which has no key"));
+            }
+            key
+        }
+        fn decl_name(&self, slot: DeclSlot) -> Option<String> {
+            self.inner.decl_name(slot)
+        }
+        fn type_param_key(&self, id: TypeParameterId) -> Option<TypeParamKey> {
+            let key = self.inner.type_param_key(id);
+            if key.is_none() && self.first.borrow().is_none() {
+                *self.first.borrow_mut() = Some("a type parameter with no key".into());
+            }
+            key
+        }
+        fn infer_binder(&self, id: TypeParameterId) -> Option<crate::stable_walk::InferBinder> {
+            self.inner.infer_binder(id)
+        }
+    }
+    let wrapper = First { inner: resolver, first: std::cell::RefCell::new(None) };
+    let _ = crate::stable_walk::StableHasher::new(arena, &wrapper).hash(body);
+    wrapper.first.into_inner().unwrap_or_else(|| "something the walk cannot write".into())
 }

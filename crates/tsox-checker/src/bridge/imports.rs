@@ -156,10 +156,14 @@ fn bind_project_globals<'ast>(
     // and `"a".length` reference no `Array` or `String` identifier, and `import("./a")` makes a
     // `Promise` without writing one, so they are bound here too, and so is every interface the
     // file itself extends.
-    let names: std::collections::BTreeSet<String> = scoping
+    let unresolved: std::collections::BTreeSet<String> = scoping
         .root_unresolved_references()
         .keys()
         .map(|name| name.to_string())
+        .collect();
+    let names: std::collections::BTreeSet<String> = unresolved
+        .iter()
+        .cloned()
         .chain(
             ["Array", "String", "Number", "Boolean", "BigInt", "Object", "Function", "Promise"]
                 .map(String::from),
@@ -193,6 +197,18 @@ fn bind_project_globals<'ast>(
             bind_extended_interface(ctx, source, &name, &keys);
         } else {
             bind_project_global(ctx, source, &name, &keys);
+        }
+    }
+    // A name written inside `namespace N { }` that the file does not declare itself reaches the root
+    // unresolved, and may be a member other files declare in `N` (`Intl`'s interfaces are spread
+    // over the lib files). It is bound as `N.name`, where the namespace's own scope looks first.
+    for (namespace, members) in super::declare::own_namespace_members(program) {
+        for name in unresolved.iter().filter(|name| !members.contains(*name)) {
+            let qualified = format!("{namespace}.{name}");
+            let keys = source.global_decls(&qualified);
+            if !keys.is_empty() {
+                bind_project_global(ctx, source, &qualified, &keys);
+            }
         }
     }
 }

@@ -87,6 +87,29 @@ pub(super) fn own_global_block_names(program: &Program<'_>) -> std::collections:
     names
 }
 
+// The top-level namespaces this file writes, with the names each block declares. A name written
+// inside `namespace N { }` may also be a member that another file declares in `N` (the
+// interfaces of `Intl` are spread over the lib files), which is told apart from this file's own
+// by this list.
+pub(super) fn own_namespace_members(
+    program: &Program<'_>,
+) -> std::collections::BTreeMap<String, std::collections::HashSet<String>> {
+    let mut out: std::collections::BTreeMap<String, std::collections::HashSet<String>> =
+        Default::default();
+    for (item, _) in items_in(&program.body) {
+        if let TopLevelItem::Namespace(namespace) = item {
+            let names = match &namespace.body {
+                TSNamespaceDeclarationBody::TSModuleBlock(block) => declared_names(&block.body),
+                TSNamespaceDeclarationBody::TSNamespaceDeclaration(inner) => {
+                    vec![inner.id.name.to_string()]
+                }
+            };
+            out.entry(namespace.id.name.to_string()).or_default().extend(names);
+        }
+    }
+    out
+}
+
 // The interfaces this file declares globally: those at the top of a script file and those
 // inside its `declare global { }` blocks. Other files may declare the same name, and the
 // declarations are one interface, so the project's copies are bound before this file's own.

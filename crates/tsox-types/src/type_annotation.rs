@@ -679,7 +679,14 @@ pub fn resolve_named_reference(
 ) -> Option<TypeId> {
     let base = match namespace.resolve(name, arena) {
         Resolution::Resolved(type_id) => type_id,
-        Resolution::Circular | Resolution::NotFound => return None,
+        Resolution::Circular => {
+            tracing::debug!(target: "tsox::members", %name, "type name is being resolved already (a cycle)");
+            return None;
+        }
+        Resolution::NotFound => {
+            tracing::debug!(target: "tsox::members", %name, "type name is not bound or its declaration was unreadable");
+            return None;
+        }
     };
 
     // A reference whose type argument count disagrees with its
@@ -1390,6 +1397,31 @@ pub fn resolve_object_members_lenient(
     Some(finish_object(arena, properties, indexes))
 }
 
+// Says, under `TSOX_LOG=tsox::members=debug`, which member leaves an interface or type literal
+// unreadable and why, then returns from the function with None.
+macro_rules! unread {
+    ($member:expr, $why:expr) => {{
+        tracing::debug!(target: "tsox::members", member = %signature_label($member), "unreadable: {}", $why);
+        return None;
+    }};
+}
+
+fn signature_label(member: &TSSignature) -> String {
+    match member {
+        TSSignature::TSPropertySignature(p) => match &p.key {
+            PropertyKey::StaticIdentifier(key) => key.name.to_string(),
+            _ => "[computed]".to_string(),
+        },
+        TSSignature::TSMethodSignature(m) => match &m.key {
+            PropertyKey::StaticIdentifier(key) => format!("{}()", key.name),
+            _ => "[computed]()".to_string(),
+        },
+        TSSignature::TSIndexSignature(_) => "[index signature]".to_string(),
+        TSSignature::TSCallSignatureDeclaration(_) => "(call signature)".to_string(),
+        TSSignature::TSConstructSignatureDeclaration(_) => "(construct signature)".to_string(),
+    }
+}
+
 pub fn resolve_object_members_with(
     members: &[&TSSignature],
     namespace: &mut TypeNamespace,
@@ -1425,7 +1457,10 @@ pub fn resolve_object_members_with(
                     {
                         format!("{}", key.value as u64).into()
                     }
-                    other => well_known_symbol_key(other)?.into(),
+                    other => match well_known_symbol_key(other) {
+                        Some(name) => name.into(),
+                        None => unread!(member, "a key that is not a name or a well-known symbol"),
+                    },
                 };
                 // The library's plain `readonly [Symbol.toStringTag]: string` (on `Set`, `Map`,
                 // `Promise`, ...) is on the part of an interface whose other parts hold the real
@@ -1437,12 +1472,17 @@ pub fn resolve_object_members_with(
                         matches!(annotation.type_annotation, TSType::TSStringKeyword(_))
                     })
                 {
-                    return None;
+                    unread!(member, "a part that only holds [Symbol.toStringTag]: string");
                 }
                 // A member written without a type (`x;`) is `any`, as in tsc, which reports the
                 // implicit any (TS7008) at the member and goes on with the rest of the type.
                 let type_id = match property.type_annotation.as_ref() {
-                    Some(annotation) => resolve_type_annotation(annotation, namespace, arena)?,
+                    Some(annotation) => {
+                        match resolve_type_annotation(annotation, namespace, arena) {
+                            Some(type_id) => type_id,
+                            None => unread!(member, "its type names something unresolvable"),
+                        }
+                    }
                     None => arena.any(),
                 };
                 PropertyEntry {
@@ -1458,14 +1498,17 @@ pub fn resolve_object_members_with(
                 }
             }
             TSSignature::TSMethodSignature(method) => {
-                resolve_method_signature(method, namespace, arena)?
+                match resolve_method_signature(method, namespace, arena) {
+                    Some(entry) => entry,
+                    None => unread!(member, "its signature is generic or names something unresolvable"),
+                }
             }
             // `[key: string]: V` or `[key: number]: V`. Another key type (a symbol, a
             // template literal) is not modelled, and a second signature of one kind
             // is an error tsc reports, so those leave the type unresolvable.
             TSSignature::TSIndexSignature(signature) => {
                 if !read_index_signature(signature, namespace, arena, &mut indexes) {
-                    return None;
+                    unread!(member, "its key type is not string or number, or it repeats");
                 }
                 continue;
             }
@@ -1474,7 +1517,7 @@ pub fn resolve_object_members_with(
                 // plain function types. Inferring a type argument through a library signature
                 // is not modelled, so a generic one leaves the type unresolvable there.
                 if !namespace.signatures_enabled && call.type_parameters.is_some() {
-                    return None;
+                    unread!(member, "a generic signature in a library file");
                 }
                 let scope = namespace.push_decl_type_params(arena, call.type_parameters.as_deref());
                 namespace.note_implicit_any_params(&call.params);
@@ -1486,9 +1529,12 @@ pub fn resolve_object_members_with(
                 let type_params =
                     resolve_function_type_params(call.type_parameters.as_deref(), namespace, arena);
                 namespace.pop_type_params(scope);
+                let Some(return_type) = return_type else {
+                    unread!(member, "its return type names something unresolvable");
+                };
                 signatures.push(arena.alloc(Type::Function(crate::types::FunctionType {
                     params,
-                    return_type: return_type?,
+                    return_type,
                     type_params,
                     is_untyped: false,
                     construct: false,
@@ -1497,7 +1543,7 @@ pub fn resolve_object_members_with(
             }
             TSSignature::TSConstructSignatureDeclaration(construct) => {
                 if !namespace.signatures_enabled && construct.type_parameters.is_some() {
-                    return None;
+                    unread!(member, "a generic signature in a library file");
                 }
                 let scope =
                     namespace.push_decl_type_params(arena, construct.type_parameters.as_deref());
@@ -1513,9 +1559,12 @@ pub fn resolve_object_members_with(
                     arena,
                 );
                 namespace.pop_type_params(scope);
+                let Some(return_type) = return_type else {
+                    unread!(member, "its return type names something unresolvable");
+                };
                 signatures.push(arena.alloc(Type::Function(crate::types::FunctionType {
                     params,
-                    return_type: return_type?,
+                    return_type,
                     type_params,
                     is_untyped: false,
                     construct: true,
@@ -1541,7 +1590,7 @@ pub fn resolve_object_members_with(
                 existing.type_id = overload;
                 continue;
             }
-            return None;
+            unread!(member, "a second member of the same name that is not an overload");
         }
         properties.push(entry);
     }

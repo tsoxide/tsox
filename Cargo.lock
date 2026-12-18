@@ -2277,6 +2277,7 @@ dependencies = [
  "oxc_span",
  "serde",
  "smallvec",
+ "tracing",
  "tsox-base",
 ]
 

@@ -1815,7 +1815,13 @@ impl<'a> TypeNamespace<'a> {
         // The declaration is read in the scope it was written in, whoever asks.
         let entry_scope = match self.entries.get(&registered) {
             Some(entry) => entry.scope.clone(),
-            None => return Resolution::NotFound,
+            None => {
+                tracing::debug!(
+                    target: "tsox::members", %name, %registered, scope = ?self.scope,
+                    "no declaration is registered under this name",
+                );
+                return Resolution::NotFound;
+            }
         };
         let outer = std::mem::replace(&mut self.scope, entry_scope);
         let resolution = self.resolve_entry(&registered, arena);
@@ -1941,6 +1947,7 @@ impl<'a> TypeNamespace<'a> {
                 (Resolution::Resolved(reference), Some(reference))
             }
             (Some(reference), None) => {
+                tracing::debug!(target: "tsox::members", %name, "declaration could not be read");
                 arena.fail_ref(reference);
                 entry.resolved = None;
                 (Resolution::NotFound, None)
@@ -1957,7 +1964,10 @@ impl<'a> TypeNamespace<'a> {
                 entry.resolved = Some(type_id);
                 (Resolution::Resolved(type_id), None)
             }
-            (None, None) => (Resolution::NotFound, None),
+            (None, None) => {
+                tracing::debug!(target: "tsox::members", %name, "declaration could not be read");
+                (Resolution::NotFound, None)
+            }
         };
 
         if let Some(base) = completed_reference {
