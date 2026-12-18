@@ -507,12 +507,30 @@ impl<'a, R: KeyResolver> Exporter<'a, R> {
                     name: self.resolver.decl_name(origin)?.into(),
                 }
             }
-            Type::App(slot, args, body) => PNode::App {
-                key: self.resolver.decl_key(*slot)?,
-                name: self.resolver.decl_name(*slot)?.into(),
-                args: self.all(args)?,
-                body: self.emit(*body)?,
-            },
+            Type::App(slot, args, body) => {
+                let key = self.resolver.decl_key(*slot)?;
+                let name = self.resolver.decl_name(*slot)?;
+                let args = self.all(args)?;
+                // The body of an application made inside its own declaration is a reference
+                // still waiting for that declaration's body: it has no key. It stands for
+                // the declaration, which the reader applies the arguments to again.
+                let body = match self.arena.raw(*body) {
+                    Type::Ref(waiting)
+                        if self.resolver.decl_key(*waiting).is_none()
+                            && let Some(origin) = self.arena.recursive_app_origin(*slot) =>
+                    {
+                        let node = PNode::DeclRef {
+                            key: self.resolver.decl_key(origin)?,
+                            name: self.resolver.decl_name(origin)?.into(),
+                        };
+                        let at = self.nodes.len() as u32;
+                        self.nodes.push(node);
+                        at
+                    }
+                    _ => self.emit(*body)?,
+                };
+                PNode::App { key, name: name.into(), args, body }
+            }
             other => match prim_of(other) {
                 Some(prim) => PNode::Prim(prim),
                 None => {
@@ -663,6 +681,13 @@ fn scan_infer_binders(
             }
         }
     }
+    if tracing::enabled!(target: "tsox::export", tracing::Level::DEBUG) {
+        for &id in &order {
+            if let Type::Conditional(c) = arena.raw(id) {
+                tracing::debug!(target: "tsox::export", infer = ?c.infer_params, "scanned conditional");
+            }
+        }
+    }
     // The name and the constraint come from the binder's own nodes; prefer one that has a
     // constraint, since the node made before the constraint was read does not.
     for &id in &order {
@@ -709,12 +734,14 @@ impl<R: KeyResolver> KeyResolver for InferScoped<'_, R> {
     // (`HTMLCollectionOf<Element>` inside `Element`) is an application of that declaration
     // too, and says so through `recursive_app_origin`.
     fn decl_key(&self, slot: DeclSlot) -> Option<DeclKey> {
-        self.inner.decl_key(slot).or_else(|| {
-            self.arena
-                .app_origin(slot)
-                .or_else(|| self.arena.recursive_app_origin(slot))
-                .and_then(|origin| self.inner.decl_key(origin))
-        })
+        self.inner
+            .decl_key(slot)
+            .or_else(|| {
+                self.arena
+                    .app_origin(slot)
+                    .or_else(|| self.arena.recursive_app_origin(slot))
+                    .and_then(|origin| self.inner.decl_key(origin))
+            })
     }
     fn decl_name(&self, slot: DeclSlot) -> Option<String> {
         self.inner.decl_name(slot).or_else(|| {
@@ -736,6 +763,24 @@ impl<R: KeyResolver> KeyResolver for InferScoped<'_, R> {
 
 /// None when the body mentions something with no stable key yet. The caller reports the
 /// export as unsupported, which makes the unit incomplete and never makes it wrong.
+/// Runs `f` with the resolver `export_decl` hashes through (the unit's keys plus the keys of
+/// the declaration's `infer` binders), so a diagnosis sees what the export saw.
+pub fn with_export_scope<R: KeyResolver, T>(
+    arena: &TypeArena,
+    resolver: &R,
+    input: &DeclInput<'_>,
+    f: impl FnOnce(&dyn KeyResolver, Option<DeclKey>) -> T,
+) -> T {
+    let mut roots = vec![input.body];
+    for tp in input.type_params {
+        roots.extend(tp.bound);
+        roots.extend(tp.default);
+    }
+    let scoped = InferScoped::new(arena, resolver, scan_infer_binders(arena, &roots, input.key));
+    let own = (is_typed_array(input.name) || input.kind == DeclKind::Interface).then_some(input.key);
+    f(&scoped, own)
+}
+
 pub fn export_decl<R: KeyResolver>(
     arena: &TypeArena,
     resolver: &R,

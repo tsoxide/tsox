@@ -1387,7 +1387,9 @@ fn collect_in<'ast>(
                     tracing::debug!(
                         target: "tsox::export", name = %p.name,
                         "dropped: its body names {}",
-                        first_unkeyed(&ctx.arena, &resolver, input.body),
+                        crate::portable::with_export_scope(&ctx.arena, &resolver, &input, |scoped, own| {
+                            first_unkeyed(&ctx.arena, scoped, own, input.body)
+                        }),
                     );
                 }
                 note_dropped_generic(ctx, &p.name, p.kind, &mut table.dropped_generics);
@@ -1610,17 +1612,18 @@ fn predicate_pending(
 
 // Why a declaration has no portable form, for the log: the first thing its body names that has no
 // stable key (a declaration the unit does not export, a type parameter of nothing).
-fn first_unkeyed<R: KeyResolver>(
+fn first_unkeyed(
     arena: &crate::arena::TypeArena,
-    resolver: &R,
+    resolver: &dyn KeyResolver,
+    own: Option<DeclKey>,
     body: TypeId,
 ) -> String {
-    struct First<'a, R: KeyResolver> {
+    struct First<'a> {
         arena: &'a crate::arena::TypeArena,
-        inner: &'a R,
+        inner: &'a dyn KeyResolver,
         first: std::cell::RefCell<Option<String>>,
     }
-    impl<R: KeyResolver> KeyResolver for First<'_, R> {
+    impl KeyResolver for First<'_> {
         fn decl_key(&self, slot: DeclSlot) -> Option<DeclKey> {
             let key = self.inner.decl_key(slot);
             if key.is_none() && self.first.borrow().is_none() {
@@ -1641,7 +1644,7 @@ fn first_unkeyed<R: KeyResolver>(
         fn type_param_key(&self, id: TypeParameterId) -> Option<TypeParamKey> {
             let key = self.inner.type_param_key(id);
             if key.is_none() && self.first.borrow().is_none() {
-                *self.first.borrow_mut() = Some("a type parameter with no key".into());
+                *self.first.borrow_mut() = Some(format!("a type parameter with no key ({id:?}, infer binder: {})", self.inner.infer_binder(id).is_some()));
             }
             key
         }
@@ -1650,6 +1653,10 @@ fn first_unkeyed<R: KeyResolver>(
         }
     }
     let wrapper = First { arena, inner: resolver, first: std::cell::RefCell::new(None) };
-    let _ = crate::stable_walk::StableHasher::new(arena, &wrapper).hash(body);
+    let mut hasher = crate::stable_walk::StableHasher::new(arena, &wrapper);
+    if let Some(own) = own {
+        hasher = hasher.for_declaration(own);
+    }
+    let _ = hasher.hash(body);
     wrapper.first.into_inner().unwrap_or_else(|| "something the walk cannot write".into())
 }

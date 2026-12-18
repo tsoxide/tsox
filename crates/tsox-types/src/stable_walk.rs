@@ -92,6 +92,19 @@ impl<'a, R: KeyResolver> StableHasher<'a, R> {
             return done;
         }
         let h = self.compute(id);
+        if h.is_none() && tracing::enabled!(target: "tsox::export", tracing::Level::TRACE) {
+            let shown = format!("{:?}", self.arena.raw(id));
+            let slot = match self.arena.raw(id) {
+                Type::Ref(slot) => Some((
+                    self.arena.slot_name(*slot),
+                    self.arena.app_origin(*slot),
+                    self.arena.recursive_app_origin(*slot),
+                    self.resolver.decl_key(*slot).is_some(),
+                )),
+                _ => None,
+            };
+            tracing::trace!(target: "tsox::export", node = %&shown[..shown.len().min(160)], ?slot, "no stable identity");
+        }
         self.cache[at] = Some(h);
         h
     }
