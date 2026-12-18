@@ -1616,6 +1616,7 @@ fn first_unkeyed<R: KeyResolver>(
     body: TypeId,
 ) -> String {
     struct First<'a, R: KeyResolver> {
+        arena: &'a crate::arena::TypeArena,
         inner: &'a R,
         first: std::cell::RefCell<Option<String>>,
     }
@@ -1623,7 +1624,13 @@ fn first_unkeyed<R: KeyResolver>(
         fn decl_key(&self, slot: DeclSlot) -> Option<DeclKey> {
             let key = self.inner.decl_key(slot);
             if key.is_none() && self.first.borrow().is_none() {
-                let name = self.inner.decl_name(slot).unwrap_or_else(|| "an unnamed declaration".into());
+                let name = self.inner.decl_name(slot).unwrap_or_else(|| {
+                    format!(
+                        "an unnamed declaration ({:?} {slot:?}, origin {:?})",
+                        self.arena.slot_name(slot),
+                        self.arena.app_origin(slot).and_then(|o| self.arena.slot_name(o))
+                    )
+                });
                 *self.first.borrow_mut() = Some(format!("`{name}`, which has no key"));
             }
             key
@@ -1642,7 +1649,7 @@ fn first_unkeyed<R: KeyResolver>(
             self.inner.infer_binder(id)
         }
     }
-    let wrapper = First { inner: resolver, first: std::cell::RefCell::new(None) };
+    let wrapper = First { arena, inner: resolver, first: std::cell::RefCell::new(None) };
     let _ = crate::stable_walk::StableHasher::new(arena, &wrapper).hash(body);
     wrapper.first.into_inner().unwrap_or_else(|| "something the walk cannot write".into())
 }

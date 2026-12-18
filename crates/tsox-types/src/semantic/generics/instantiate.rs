@@ -851,7 +851,27 @@ pub(super) fn free_generic_params(arena: &TypeArena, type_id: TypeId) -> Rc<[Fre
         }
     }
 
+    // Problem: a node that reaches a declaration still being resolved was settled with that
+    // declaration read as an empty object, and its answer can change when it is resolved.
+    // Picked: such a node's answer is returned but not remembered, so a cached answer never
+    // goes stale and no resolution has to empty the caches.
+    let mut pending: Vec<bool> = nodes.iter().map(|&node| arena.is_open_resolving_ref(node)).collect();
+    loop {
+        let mut changed = false;
+        for index in (0..nodes.len()).rev() {
+            if !pending[index] && parts[index].iter().any(|&part| pending[part]) {
+                pending[index] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
     for (index, (node, set)) in nodes.iter().zip(&sets).enumerate() {
+        if pending[index] {
+            continue;
+        }
         arena.remember_mentions_type_param(*node, !set.is_empty());
         if !set.is_empty() && fixed[index].is_none() {
             arena.remember_free_params(*node, Rc::from(set.clone()));

@@ -236,6 +236,12 @@ pub struct TypeNamespace<'a> {
     // DeclKind::Interface(decl); subsequent parts live here so DeclKind can remain
     // Copy and resolution can fold them together without changing every entry read.
     merged_interface_parts: FxHashMap<String, Vec<&'a TSInterfaceDeclaration<'a>>>,
+    // Interfaces whose body waits for a base that is still being resolved (`Element` names
+    // `HTMLElement` in a member, `HTMLElement` extends `Element`), and the reference each was
+    // already handed. A base that is not finished reads as an empty object, so reading the
+    // interface now would inherit nothing; it is read when the base is done.
+    deferred_interfaces: Vec<String>,
+    resume_refs: FxHashMap<String, TypeId>,
 
     // A class and an interface with the same name contribute to one instance type.
     // As with interface/interface merging, the class remains the primary entry and
@@ -489,6 +495,8 @@ impl<'a> TypeNamespace<'a> {
             satisfied_by_conditional: Vec::new(),
             active_type_params: Vec::new(),
             merged_interface_parts: FxHashMap::default(),
+            deferred_interfaces: Vec::new(),
+            resume_refs: FxHashMap::default(),
             class_interface_parts: FxHashMap::default(),
             interface_property_issues: Vec::new(),
             declaration_collisions: Vec::new(),
@@ -1137,7 +1145,17 @@ impl<'a> TypeNamespace<'a> {
         // An array base is kept as an array, as a class's is: the interface is `Array<E>` and
         // what it adds, so it is assignable where an array is wanted and indexes as one.
         for heritage in bases {
-            let base = crate::type_annotation::resolve_interface_base(heritage, self, arena)?;
+            let Some(base) = crate::type_annotation::resolve_interface_base(heritage, self, arena)
+            else {
+                tracing::debug!(target: "tsox::members", "an interface base could not be read");
+                return None;
+            };
+            // A base still waiting for its body reads as an empty object: the interface would
+            // inherit nothing and never say so. It is a cycle through the base's own members.
+            if arena.is_resolving_ref(base) {
+                tracing::debug!(target: "tsox::members", "an interface base is still being resolved");
+                return None;
+            }
             let inherited = match arena.get(base) {
                 Type::Object(object) => {
                     string_index = object.string_index.clone().or(string_index.take());
@@ -1153,8 +1171,12 @@ impl<'a> TypeNamespace<'a> {
                     }
                     Vec::new()
                 }
-                _ => return None,
+                other => {
+                    tracing::debug!(target: "tsox::members", base = ?other, name = ?heritage.type_name, "an interface base is not an object");
+                    return None;
+                }
             };
+            tracing::debug!(target: "tsox::members", at = heritage.span.start, count = inherited.len(), "interface base members");
             for property in inherited {
                 slots.put(property);
             }
@@ -1816,10 +1838,14 @@ impl<'a> TypeNamespace<'a> {
         let entry_scope = match self.entries.get(&registered) {
             Some(entry) => entry.scope.clone(),
             None => {
-                tracing::debug!(
-                    target: "tsox::members", %name, %registered, scope = ?self.scope,
-                    "no declaration is registered under this name",
-                );
+                // A hidden name is asked for to see whether a project copy was parked under
+                // it; having none is the usual answer, not a failure.
+                if !name.starts_with('\u{1}') {
+                    tracing::debug!(
+                        target: "tsox::members", %name, %registered, scope = ?self.scope,
+                        "no declaration is registered under this name",
+                    );
+                }
                 return Resolution::NotFound;
             }
         };
@@ -1842,6 +1868,26 @@ impl<'a> TypeNamespace<'a> {
         }
 
         let kind = entry.kind;
+
+        if let DeclKind::Interface(decl) = kind {
+            // Only a non-generic interface: an application of a generic one is substituted
+            // against its body, which would still be empty.
+            let non_generic = decl.type_parameters.as_deref().is_none_or(|p| p.params.is_empty());
+            if non_generic
+                && !self.resume_refs.contains_key(name)
+                && self.has_unfinished_base(decl, name, arena)
+            {
+                let id = arena.alloc_ref();
+                arena.mark_closed_ref(id);
+                if let Some(entry) = self.entries.get_mut(name) {
+                    entry.resolved = Some(id);
+                }
+                self.resume_refs.insert(name.to_string(), id);
+                self.deferred_interfaces.push(name.to_string());
+                tracing::debug!(target: "tsox::members", %name, "interface deferred until its base is resolved");
+                return Resolution::Resolved(id);
+            }
+        }
 
         // A generic interface or type alias's own `<T, ...>` list is pushed as a
         // shadow, exactly like a generic function's, before its body is resolved,
@@ -1885,7 +1931,16 @@ impl<'a> TypeNamespace<'a> {
                 matches!(body, TSType::TSTypeLiteral(_)) || has_guarded_self_reference(body, name));
 
         let reference = if self_referenceable {
-            let id = arena.alloc_ref();
+            let id = match self.resume_refs.remove(name) {
+                Some(id) => id,
+                None => {
+                    let id = arena.alloc_ref();
+                    if type_params.is_none_or(|params| params.params.is_empty()) {
+                        arena.mark_closed_ref(id);
+                    }
+                    id
+                }
+            };
             if let Some(entry) = self.entries.get_mut(name) {
                 entry.resolved = Some(id);
             }
@@ -1977,7 +2032,51 @@ impl<'a> TypeNamespace<'a> {
                 self.fail_deferred_instantiations(base, arena);
             }
         }
+        self.resume_deferred_interfaces(arena);
         resolution
+    }
+
+    // True when an `extends` of this interface (any merged part) names a declaration that is
+    // still being resolved.
+    fn has_unfinished_base(
+        &self,
+        decl: &TSInterfaceDeclaration<'a>,
+        name: &str,
+        arena: &TypeArena,
+    ) -> bool {
+        let merged = self.merged_interface_parts.get(name).map(Vec::as_slice).unwrap_or(&[]);
+        std::iter::once(decl)
+            .chain(merged.iter().copied())
+            .flat_map(|part| part.extends.iter())
+            .filter_map(|heritage| crate::type_annotation::dotted_type_name(&heritage.type_name))
+            .any(|base| {
+                let base = self.canonical(&base).into_owned();
+                base != name
+                    && self
+                        .entries
+                        .get(&base)
+                        .and_then(|entry| entry.resolved)
+                        .is_some_and(|id| arena.is_resolving_ref(id))
+            })
+    }
+
+    // Reads the deferred interfaces whose bases are all done, each into the reference it was
+    // already handed.
+    fn resume_deferred_interfaces(&mut self, arena: &mut TypeArena) {
+        while !self.deferred_interfaces.is_empty() {
+            let ready = self.deferred_interfaces.iter().position(|name| {
+                match self.entries.get(name).map(|entry| entry.kind) {
+                    Some(DeclKind::Interface(decl)) => !self.has_unfinished_base(decl, name, arena),
+                    _ => true,
+                }
+            });
+            let Some(at) = ready else { return };
+            let name = self.deferred_interfaces.remove(at);
+            if let Some(entry) = self.entries.get_mut(&name) {
+                entry.resolved = None;
+            }
+            self.resolve(&name, arena);
+        }
     }
 
     /// Resolves the instance shape of an anonymous class expression/declaration for

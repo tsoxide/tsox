@@ -890,6 +890,12 @@ fn check_type_argument_constraint(
     bindings: &[(TypeParameterId, TypeId)],
     span: oxc_span::Span,
 ) {
+    // Problem: this substitutes into the bound for every reference, and over the DOM library's
+    // one large cyclic graph that is most of the time the unit takes (it did not finish).
+    // Picked: a library unit does not check its own references; nobody reads its diagnostics.
+    if !namespace.signatures_enabled {
+        return;
+    }
     let (parameter_id, parameter_name) = parameter;
     let Some(constraint) = namespace.type_param_constraint(arena, parameter_id) else {
         return;
@@ -898,6 +904,13 @@ fn check_type_argument_constraint(
     let mut with_own: Vec<(TypeParameterId, TypeId)> = bindings.to_vec();
     with_own.push((parameter_id, argument));
     let constraint = crate::semantic::substitute_type_params(arena, constraint, &with_own);
+    // `keyof typeof Class`: a class's static side carries no static index signature here, so
+    // its keys are a subset of what tsc computes. Unchecked rather than invented.
+    if let Type::Keyof(source) = arena.get(constraint) {
+        if matches!(arena.get(*source), Type::Function(_)) {
+            return;
+        }
+    }
     if crate::semantic::contains_type_param(arena, constraint) {
         return;
     }
@@ -1459,6 +1472,12 @@ pub fn resolve_object_members_with(
                     }
                     other => match well_known_symbol_key(other) {
                         Some(name) => name.into(),
+                        None if !namespace.signatures_enabled => {
+                            // No property name reaches it, so leaving it out can only hide a
+                            // member nobody can read by name.
+                            tracing::debug!(target: "tsox::members", member = %signature_label(member), "skipped: a key that is not a name or a well-known symbol");
+                            continue;
+                        }
                         None => unread!(member, "a key that is not a name or a well-known symbol"),
                     },
                 };
@@ -1480,6 +1499,16 @@ pub fn resolve_object_members_with(
                     Some(annotation) => {
                         match resolve_type_annotation(annotation, namespace, arena) {
                             Some(type_id) => type_id,
+                            // Problem: one member that names a type nobody could read made the whole
+                            // interface unreadable, and in the DOM library that spread from
+                            // `CSSNumberish` to `Document` and took `document` with it.
+                            // Picked: in a library unit such a member reads as `any`: present
+                            // under its name, so nothing reports it missing, and no type to
+                            // report against.
+                            None if !namespace.signatures_enabled => {
+                                tracing::debug!(target: "tsox::members", member = %signature_label(member), "reads as any: its type names something unresolvable");
+                                arena.any()
+                            }
                             None => unread!(member, "its type names something unresolvable"),
                         }
                     }
@@ -1500,6 +1529,29 @@ pub fn resolve_object_members_with(
             TSSignature::TSMethodSignature(method) => {
                 match resolve_method_signature(method, namespace, arena) {
                     Some(entry) => entry,
+                    None if !namespace.signatures_enabled => {
+                        let name: Option<std::rc::Rc<str>> = match &method.key {
+                            PropertyKey::StaticIdentifier(key) => Some(key.name.to_string().into()),
+                            other => well_known_symbol_key(other).map(Into::into),
+                        };
+                        match name {
+                            Some(name) => {
+                                tracing::debug!(target: "tsox::members", member = %signature_label(member), "reads as any: its signature is generic or names something unresolvable");
+                                PropertyEntry {
+                                    order: Default::default(),
+                                    name,
+                                    type_id: arena.any(),
+                                    optional: method.optional,
+                                    is_method: true,
+                                    modifiers: Default::default(),
+                                }
+                            }
+                            None => {
+                                tracing::debug!(target: "tsox::members", member = %signature_label(member), "skipped: a method under a key that is not a name or a well-known symbol");
+                                continue;
+                            }
+                        }
+                    }
                     None => unread!(member, "its signature is generic or names something unresolvable"),
                 }
             }

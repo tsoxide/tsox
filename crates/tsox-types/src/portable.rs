@@ -151,6 +151,25 @@ pub enum PNode {
         name: Box<str>,
         bound: Option<u32>,
     },
+    Keyof(u32),
+    IndexedAccess(u32, u32),
+    Template {
+        texts: Box<[Box<str>]>,
+        types: Box<[u32]>,
+    },
+    StringMapping(u8, u32),
+    /// `{ [K in constraint as name_type]: value }`. The binder is named like an `infer`
+    /// one: by a key scoped to this node, which its `TypeParam` references carry too.
+    Mapped {
+        key: TypeParamKey,
+        name: Box<str>,
+        constraint: u32,
+        source: Option<u32>,
+        name_type: Option<u32>,
+        value: u32,
+        optional: u8,
+        readonly: u8,
+    },
 }
 
 #[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
@@ -199,6 +218,25 @@ pub struct DeclInput<'a> {
     pub kind: DeclKind,
     pub body: TypeId,
     pub type_params: &'a [TypeParamInput],
+}
+
+fn string_case_of(tag: u8) -> crate::types::StringCase {
+    use crate::types::StringCase::*;
+    match tag {
+        0 => Upper,
+        1 => Lower,
+        2 => Capitalize,
+        _ => Uncapitalize,
+    }
+}
+
+fn mapped_modifier_of(tag: u8) -> crate::types::MappedModifier {
+    use crate::types::MappedModifier::*;
+    match tag {
+        0 => Keep,
+        1 => Add,
+        _ => Remove,
+    }
 }
 
 fn prim_of(ty: &Type) -> Option<Prim> {
@@ -303,6 +341,35 @@ impl<'a, R: KeyResolver> Exporter<'a, R> {
                     false_type: self.emit(conditional.false_type)?,
                     distributive: conditional.distributive_param.is_some(),
                     infer: infer.into(),
+                }
+            }
+            Type::Keyof(t) => PNode::Keyof(self.emit(*t)?),
+            Type::IndexedAccess(object, index) => {
+                PNode::IndexedAccess(self.emit(*object)?, self.emit(*index)?)
+            }
+            Type::Template(template) => PNode::Template {
+                texts: template.texts.iter().map(|t| t.as_str().into()).collect(),
+                types: self.all(&template.types)?,
+            },
+            Type::StringMapping(case, t) => PNode::StringMapping(*case as u8, self.emit(*t)?),
+            Type::Mapped(m) => {
+                let key = self.resolver.type_param_key(m.key)?;
+                let binder = self.resolver.infer_binder(m.key)?;
+                PNode::Mapped {
+                    key,
+                    name: binder.name.as_str().into(),
+                    constraint: self.emit(m.constraint)?,
+                    source: match m.source {
+                        Some(t) => Some(self.emit(t)?),
+                        None => None,
+                    },
+                    name_type: match m.name_type {
+                        Some(t) => Some(self.emit(t)?),
+                        None => None,
+                    },
+                    value: self.emit(m.value)?,
+                    optional: m.optional as u8,
+                    readonly: m.readonly as u8,
                 }
             }
             Type::Tuple(elements) => {
@@ -446,7 +513,13 @@ impl<'a, R: KeyResolver> Exporter<'a, R> {
                 args: self.all(args)?,
                 body: self.emit(*body)?,
             },
-            other => PNode::Prim(prim_of(other)?),
+            other => match prim_of(other) {
+                Some(prim) => PNode::Prim(prim),
+                None => {
+                    tracing::debug!(target: "tsox::export", "cannot write the type {}", format!("{other:?}").chars().take(100).collect::<String>());
+                    return None;
+                }
+            },
         };
         let at = self.nodes.len() as u32;
         self.nodes.push(node);
@@ -538,6 +611,15 @@ fn scan_infer_binders(
                 children.push(*body);
             }
             Type::Named(_, inner) => children.push(*inner),
+            Type::Keyof(t) | Type::StringMapping(_, t) => children.push(*t),
+            Type::IndexedAccess(a, b) => children.extend([*a, *b]),
+            Type::Template(t) => children.extend(&t.types),
+            Type::Mapped(m) => {
+                children.push(m.constraint);
+                children.extend(m.source);
+                children.extend(m.name_type);
+                children.push(m.value);
+            }
             _ => {}
         }
         stack.extend(children.into_iter().rev());
@@ -546,6 +628,21 @@ fn scan_infer_binders(
     let mut found: FxHashMap<TypeParameterId, ScannedBinder> = FxHashMap::default();
     let mut ordinal = 0u32;
     for &id in &order {
+        if let Type::Mapped(m) = arena.raw(id) {
+            let scope = owner.child(INFER_SCOPE_BASE + ordinal);
+            ordinal += 1;
+            found.entry(m.key).or_insert_with(|| ScannedBinder {
+                key: TypeParamKey {
+                    owner: scope,
+                    index: 0,
+                },
+                binder: InferBinder {
+                    name: String::new(),
+                    bound: None,
+                },
+            });
+            continue;
+        }
         if let Type::Conditional(c) = arena.raw(id) {
             if c.infer_params.is_empty() {
                 continue;
@@ -608,10 +705,14 @@ impl<'r, R: KeyResolver> InferScoped<'r, R> {
 impl<R: KeyResolver> KeyResolver for InferScoped<'_, R> {
     // An application has a slot of its own that no key is registered under; it is the
     // declaration it applies that has one, so ask for that.
+    // A changed-argument reference made while its generic declaration was still being read
+    // (`HTMLCollectionOf<Element>` inside `Element`) is an application of that declaration
+    // too, and says so through `recursive_app_origin`.
     fn decl_key(&self, slot: DeclSlot) -> Option<DeclKey> {
         self.inner.decl_key(slot).or_else(|| {
             self.arena
                 .app_origin(slot)
+                .or_else(|| self.arena.recursive_app_origin(slot))
                 .and_then(|origin| self.inner.decl_key(origin))
         })
     }
@@ -619,6 +720,7 @@ impl<R: KeyResolver> KeyResolver for InferScoped<'_, R> {
         self.inner.decl_name(slot).or_else(|| {
             self.arena
                 .app_origin(slot)
+                .or_else(|| self.arena.recursive_app_origin(slot))
                 .and_then(|origin| self.inner.decl_name(origin))
         })
     }
@@ -1279,6 +1381,42 @@ impl Importer {
                     }
                     let args = args.iter().map(|&a| ids[a as usize]).collect();
                     arena.alloc_app(slot, args, ids[*body as usize])
+                }
+                PNode::Keyof(t) => arena.alloc(Type::Keyof(ids[*t as usize])),
+                PNode::IndexedAccess(object, index) => arena.alloc(Type::IndexedAccess(
+                    ids[*object as usize],
+                    ids[*index as usize],
+                )),
+                PNode::Template { texts, types } => {
+                    arena.alloc(Type::Template(crate::types::TemplateType {
+                        texts: texts.iter().map(|t| t.to_string()).collect(),
+                        types: types.iter().map(|&t| ids[t as usize]).collect(),
+                    }))
+                }
+                PNode::StringMapping(case, t) => arena.alloc(Type::StringMapping(
+                    string_case_of(*case),
+                    ids[*t as usize],
+                )),
+                PNode::Mapped {
+                    key,
+                    constraint,
+                    source,
+                    name_type,
+                    value,
+                    optional,
+                    readonly,
+                    ..
+                } => {
+                    let key = self.tparam_id(key.owner, key.index);
+                    arena.alloc(Type::Mapped(crate::types::MappedType {
+                        key,
+                        constraint: ids[*constraint as usize],
+                        source: source.map(|s| ids[s as usize]),
+                        name_type: name_type.map(|n| ids[n as usize]),
+                        value: ids[*value as usize],
+                        optional: mapped_modifier_of(*optional),
+                        readonly: mapped_modifier_of(*readonly),
+                    }))
                 }
                 PNode::TypeParam {
                     key,

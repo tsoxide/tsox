@@ -54,7 +54,9 @@ pub(super) fn interface_or_alias(
     if item.index > 0 {
         return None;
     }
-    let Resolution::Resolved(type_id) = ctx.namespace.resolve(&item.name, &mut ctx.arena) else {
+    let resolution = ctx.namespace.resolve(&item.name, &mut ctx.arena);
+    let Resolution::Resolved(type_id) = resolution else {
+        tracing::debug!(target: "tsox::export", name = %item.name, found = !matches!(resolution, Resolution::NotFound), "not built: the declaration did not resolve");
         return None;
     };
     // An interface, a class and a type-literal alias come back as a Ref, a named alias

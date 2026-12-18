@@ -199,6 +199,10 @@ pub struct TypeArena {
     // Ref that was still unfinished when it was scanned reads as "no parameter", and
     // every type built on top of it inherited that answer, so resolving one drops them
     // all. New slots need no invalidation: an id nobody has asked about is just absent.
+    // Declarations still being resolved whose body cannot mention a free type parameter
+    // (no parameter list of their own): what is remembered about a type reaching one cannot
+    // go stale when it is resolved.
+    closed_refs: FxHashMap<TypeId, ()>,
     param_scan: RefCell<Vec<u8>>,
 
     // The free type parameters of a type that has some, as settled by
@@ -332,6 +336,7 @@ impl TypeArena {
             interned: FxHashMap::default(),
             collided: FxHashMap::default(),
             interned_unions: FxHashMap::default(),
+            closed_refs: FxHashMap::default(),
             param_scan: RefCell::new(Vec::new()),
             free_param_sets: RefCell::new(FxHashMap::default()),
             equality_cache: FxHashMap::default(),
@@ -420,6 +425,11 @@ impl TypeArena {
     // A slot that exists to give a Named or an App a declaration to print, with no body
     // behind it. An alias and an enum each get one of their own, so two declarations
     // never share a name by accident.
+    /// The name a slot was allocated with, for logs.
+    pub fn slot_name(&self, slot: DeclSlot) -> Option<&str> {
+        self.decls.get(slot.0 as usize)?.name.as_deref()
+    }
+
     pub fn alloc_name(&mut self, name: impl Into<String>) -> DeclSlot {
         let slot = DeclSlot(self.decls.len() as u32);
         self.decls.push(DeclInfo {
@@ -1073,6 +1083,15 @@ impl TypeArena {
         }
     }
 
+    pub fn mark_closed_ref(&mut self, id: TypeId) {
+        self.closed_refs.insert(id, ());
+    }
+
+    /// A declaration still being resolved that may yet turn out to mention type parameters.
+    pub fn is_open_resolving_ref(&self, id: TypeId) -> bool {
+        self.is_resolving_ref(id) && !self.closed_refs.contains_key(&id)
+    }
+
     /// True while a declaration reference is still waiting for its body. Generic
     /// self-instantiations use this to leave a fix-up point when the declaration's
     /// arguments differ from the declaration's own type parameters.
@@ -1548,8 +1567,10 @@ impl TypeArena {
         );
         self.decls[slot.0 as usize].state = DeclState::Resolved(body);
         self.generation = self.generation.wrapping_add(1);
-        self.param_scan.get_mut().clear();
-        self.free_param_sets.get_mut().clear();
+        // The two parameter caches are not emptied here: they only ever hold an answer about a
+        // type that reaches no unfinished declaration (see free_generic_params), so resolving
+        // one cannot make an entry stale. Emptying them made a library with a thousand
+        // interfaces (the DOM) walk its whole type graph once per interface, and never finish.
         // Two unfinished declarations compare equal (both read as empty objects), and
         // that answer stops being true the moment either one is resolved.
         self.equality_cache.clear();
@@ -1773,6 +1794,7 @@ impl TypeArena {
         self.decls.clear();
         self.app_templates.clear();
         self.mapped_keys.clear();
+        self.closed_refs.clear();
         self.active_app_instantiations.clear();
         self.app_bases.clear();
         self.app_origin_bases.clear();

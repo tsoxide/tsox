@@ -90,6 +90,21 @@ pub enum NodeIn<'a> {
         infers: &'a [(TypeParamKey, Option<NodeHash>)],
     },
     Tuple(&'a [TupleIn]),
+    Keyof(NodeHash),
+    IndexedAccess(NodeHash, NodeHash),
+    Template(&'a [&'a str], &'a [NodeHash]),
+    StringMapping(u8, NodeHash),
+    /// `{ [K in constraint as name_type]: value }`: the binder's key, then the nodes, then
+    /// the two modifiers as 0 (kept), 1 (added) or 2 (removed).
+    Mapped {
+        key: TypeParamKey,
+        constraint: NodeHash,
+        source: Option<NodeHash>,
+        name_type: Option<NodeHash>,
+        value: NodeHash,
+        optional: u8,
+        readonly: u8,
+    },
     DeclRef(DeclKey),
     App(DeclKey, &'a [NodeHash]),
     TypeParam(TypeParamKey),
@@ -115,6 +130,44 @@ pub fn hash_node(node: &NodeIn<'_>) -> NodeHash {
         }
         NodeIn::Array(el) => {
             w.u8(0x20).raw128(el.as_u128());
+        }
+        NodeIn::Keyof(t) => {
+            w.u8(0x27).raw128(t.as_u128());
+        }
+        NodeIn::IndexedAccess(object, index) => {
+            w.u8(0x28).raw128(object.as_u128()).raw128(index.as_u128());
+        }
+        NodeIn::Template(texts, types) => {
+            w.u8(0x29).u32(texts.len() as u32);
+            for t in *texts {
+                w.str(t);
+            }
+            w.u32(types.len() as u32);
+            for h in *types {
+                w.raw128(h.as_u128());
+            }
+        }
+        NodeIn::StringMapping(case, t) => {
+            w.u8(0x2a).u8(*case).raw128(t.as_u128());
+        }
+        NodeIn::Mapped {
+            key,
+            constraint,
+            source,
+            name_type,
+            value,
+            optional,
+            readonly,
+        } => {
+            w.u8(0x2b).raw128(constraint.as_u128());
+            for part in [source, name_type] {
+                match part {
+                    Some(h) => w.u8(1).raw128(h.as_u128()),
+                    None => w.u8(0),
+                };
+            }
+            w.raw128(value.as_u128()).u8(*optional).u8(*readonly);
+            w.raw128(key.owner.as_u128()).u32(key.index);
         }
         NodeIn::Union(members) => {
             let mut sorted: Vec<u128> = members.iter().map(|h| h.as_u128()).collect();

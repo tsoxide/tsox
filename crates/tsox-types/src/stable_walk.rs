@@ -161,12 +161,47 @@ impl<'a, R: KeyResolver> StableHasher<'a, R> {
             }
             // No stable identity yet: a declaration that exports one is incomplete, which is
             // the answer a caller already handles, never a wrong one.
-            Type::Keyof(_)
-            | Type::IndexedAccess(..)
-            | Type::Mapped(_)
-            | Type::Template(_)
-            | Type::StringMapping(..)
-            | Type::Variadic(_) => return None,
+            Type::Variadic(_) => return None,
+            Type::Keyof(t) => {
+                let t = self.hash(*t)?;
+                return Some(hash_node(&NodeIn::Keyof(t)));
+            }
+            Type::IndexedAccess(object, index) => {
+                let object = self.hash(*object)?;
+                let index = self.hash(*index)?;
+                return Some(hash_node(&NodeIn::IndexedAccess(object, index)));
+            }
+            Type::Template(template) => {
+                let types = self.all(&template.types)?;
+                let texts: Vec<&str> = template.texts.iter().map(String::as_str).collect();
+                return Some(hash_node(&NodeIn::Template(&texts, &types)));
+            }
+            Type::StringMapping(case, t) => {
+                let t = self.hash(*t)?;
+                return Some(hash_node(&NodeIn::StringMapping(*case as u8, t)));
+            }
+            Type::Mapped(m) => {
+                let key = self.resolver.type_param_key(m.key)?;
+                let constraint = self.hash(m.constraint)?;
+                let source = match m.source {
+                    Some(t) => Some(self.hash(t)?),
+                    None => None,
+                };
+                let name_type = match m.name_type {
+                    Some(t) => Some(self.hash(t)?),
+                    None => None,
+                };
+                let value = self.hash(m.value)?;
+                return Some(hash_node(&NodeIn::Mapped {
+                    key,
+                    constraint,
+                    source,
+                    name_type,
+                    value,
+                    optional: m.optional as u8,
+                    readonly: m.readonly as u8,
+                }));
+            }
             Type::Tuple(elements) => {
                 let mut parts = Vec::with_capacity(elements.len());
                 for e in elements {
