@@ -517,7 +517,10 @@ impl<'a, R: KeyResolver> Exporter<'a, R> {
                 let body = match self.arena.raw(*body) {
                     Type::Ref(waiting)
                         if self.resolver.decl_key(*waiting).is_none()
-                            && let Some(origin) = self.arena.recursive_app_origin(*slot) =>
+                            && let Some(origin) = self
+                                .arena
+                                .app_origin(*slot)
+                                .or_else(|| self.arena.recursive_app_origin(*slot)) =>
                     {
                         let node = PNode::DeclRef {
                             key: self.resolver.decl_key(origin)?,
@@ -727,6 +730,12 @@ impl<'r, R: KeyResolver> InferScoped<'r, R> {
     }
 }
 
+impl<R: KeyResolver> InferScoped<'_, R> {
+    fn origin_of(&self, slot: DeclSlot) -> Option<DeclSlot> {
+        self.arena.app_origin(slot).or_else(|| self.arena.recursive_app_origin(slot))
+    }
+}
+
 impl<R: KeyResolver> KeyResolver for InferScoped<'_, R> {
     // An application has a slot of its own that no key is registered under; it is the
     // declaration it applies that has one, so ask for that.
@@ -734,22 +743,20 @@ impl<R: KeyResolver> KeyResolver for InferScoped<'_, R> {
     // (`HTMLCollectionOf<Element>` inside `Element`) is an application of that declaration
     // too, and says so through `recursive_app_origin`.
     fn decl_key(&self, slot: DeclSlot) -> Option<DeclKey> {
+        let origin = self.origin_of(slot);
         self.inner
             .decl_key(slot)
-            .or_else(|| {
-                self.arena
-                    .app_origin(slot)
-                    .or_else(|| self.arena.recursive_app_origin(slot))
-                    .and_then(|origin| self.inner.decl_key(origin))
-            })
+            .or_else(|| origin.and_then(|origin| self.inner.decl_key(origin)))
+            .or_else(|| self.arena.imported_key(slot).map(|(key, _)| *key))
+            .or_else(|| origin.and_then(|o| self.arena.imported_key(o)).map(|(key, _)| *key))
     }
     fn decl_name(&self, slot: DeclSlot) -> Option<String> {
-        self.inner.decl_name(slot).or_else(|| {
-            self.arena
-                .app_origin(slot)
-                .or_else(|| self.arena.recursive_app_origin(slot))
-                .and_then(|origin| self.inner.decl_name(origin))
-        })
+        let origin = self.origin_of(slot);
+        self.inner
+            .decl_name(slot)
+            .or_else(|| origin.and_then(|origin| self.inner.decl_name(origin)))
+            .or_else(|| self.arena.imported_key(slot).map(|(_, name)| name.clone()))
+            .or_else(|| origin.and_then(|o| self.arena.imported_key(o)).map(|(_, name)| name.clone()))
     }
     fn type_param_key(&self, id: TypeParameterId) -> Option<TypeParamKey> {
         self.inner
@@ -1165,6 +1172,7 @@ impl Importer {
         let slot = arena.slot_of(r)?;
         self.refs.insert(key, r);
         self.slot_keys.insert(slot, (key, decl.name.to_string()));
+        arena.set_imported_key(slot, key, &decl.name);
         self.pending.push((r, decl));
         Some(r)
     }
@@ -1176,6 +1184,7 @@ impl Importer {
         let s = arena.alloc_name(name);
         self.name_slots.insert(key, s);
         self.slot_keys.insert(s, (key, name.to_string()));
+        arena.set_imported_key(s, key, name);
         s
     }
 
@@ -1202,6 +1211,10 @@ impl Importer {
             arena.resolve_ref(reference, body);
             if decl.type_params.is_empty() {
                 arena.name_ref(reference, &*decl.name);
+            } else if let Some(slot) = arena.slot_of(reference) {
+                // An application of a generic interface is made from its body, and finds the
+                // declaration again through it.
+                arena.set_body_origin(body, slot);
             }
         }
     }
@@ -1416,6 +1429,7 @@ impl Importer {
                         arena.alloc_name(&**name)
                     };
                     self.slot_keys.insert(slot, (*key, name.to_string()));
+                    arena.set_imported_key(slot, *key, name);
                     // The declaration says whether this is an application of a conditional
                     // alias, which decides how it prints.
                     if let Some(origin) = provider.decl(*key)

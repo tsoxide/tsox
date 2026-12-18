@@ -269,6 +269,9 @@ pub struct TypeArena {
     // for writing one out as a plain reference to it. Kept apart from `app_bases`, which
     // relations read.
     app_origin_bases: FxHashMap<DeclSlot, TypeId>,
+    // The keys of imported declarations, by slot: a declaration imported by one importer is
+    // named by a type another importer's declaration holds (an application of `Exclude`).
+    imported_keys: FxHashMap<DeclSlot, (crate::keys::DeclKey, String)>,
 
     // Arrays written `readonly T[]` or `ReadonlyArray<T>`. Such an array is a slot of its own
     // with the content of `T[]`, so the id says it is readonly and everything that does not
@@ -350,6 +353,7 @@ impl TypeArena {
             active_app_instantiations: Vec::new(),
             app_bases: FxHashMap::default(),
             app_origin_bases: FxHashMap::default(),
+            imported_keys: FxHashMap::default(),
             readonly_arrays: Default::default(),
             body_origins: FxHashMap::default(),
             app_conditionals: FxHashMap::default(),
@@ -1194,6 +1198,14 @@ impl TypeArena {
         }
     }
 
+    pub fn set_imported_key(&mut self, slot: DeclSlot, key: crate::keys::DeclKey, name: &str) {
+        self.imported_keys.insert(slot, (key, name.to_string()));
+    }
+
+    pub fn imported_key(&self, slot: DeclSlot) -> Option<&(crate::keys::DeclKey, String)> {
+        self.imported_keys.get(&slot)
+    }
+
     pub fn set_app_origin_base(&mut self, application: DeclSlot, base: TypeId) {
         self.app_origin_bases.insert(application, base);
     }
@@ -1202,6 +1214,29 @@ impl TypeArena {
     pub fn recursive_app_origin(&self, application: DeclSlot) -> Option<DeclSlot> {
         let base = *self.app_origin_bases.get(&application)?;
         self.decl_parts(base).map(|(slot, _)| slot)
+    }
+
+    /// For diagnostics: the body a declaration slot resolved to, as text.
+    pub fn describe_slot_body(&self, slot: DeclSlot) -> String {
+        match self.decls.get(slot.0 as usize).map(|d| &d.state) {
+            Some(DeclState::Resolved(body)) => {
+                let shown = format!("{:?}", self.types.get(body.0 as usize));
+                format!("resolved to {}", &shown[..shown.len().min(200)])
+            }
+            Some(_) => "not resolved".into(),
+            None => "no such slot".into(),
+        }
+    }
+
+    /// For diagnostics: what the application's base is, as text.
+    pub fn describe_app_base(&self, application: DeclSlot) -> String {
+        match self.app_bases.get(&application) {
+            None => "no base recorded".into(),
+            Some(base) => {
+                let shown = format!("{:?}", self.types.get(base.0 as usize));
+                format!("base {}", &shown[..shown.len().min(90)])
+            }
+        }
     }
 
     pub fn set_app_base(&mut self, application: DeclSlot, base: TypeId) {
@@ -1798,6 +1833,7 @@ impl TypeArena {
         self.active_app_instantiations.clear();
         self.app_bases.clear();
         self.app_origin_bases.clear();
+        self.imported_keys.clear();
         self.readonly_arrays.clear();
         self.body_origins.clear();
         self.app_conditionals.clear();

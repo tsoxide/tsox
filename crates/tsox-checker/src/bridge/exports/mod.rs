@@ -1629,9 +1629,10 @@ fn first_unkeyed(
             if key.is_none() && self.first.borrow().is_none() {
                 let name = self.inner.decl_name(slot).unwrap_or_else(|| {
                     format!(
-                        "an unnamed declaration ({:?} {slot:?}, origin {:?})",
+                        "an unnamed declaration ({:?} {slot:?}, origin {:?}, {})",
                         self.arena.slot_name(slot),
-                        self.arena.app_origin(slot).and_then(|o| self.arena.slot_name(o))
+                        self.arena.app_origin(slot).and_then(|o| self.arena.slot_name(o)),
+                        format!("{}; {}", self.arena.describe_app_base(slot), self.arena.describe_slot_body(slot))
                     )
                 });
                 *self.first.borrow_mut() = Some(format!("`{name}`, which has no key"));

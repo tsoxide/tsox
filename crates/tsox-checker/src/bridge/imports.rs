@@ -1476,6 +1476,16 @@ fn bind_key_as<'ast>(
                         merge_imported_object_shapes(&mut ctx.arena, previous_type, merge_input)
                     {
                         binding_type = merged;
+                        // An application of a generic interface is made from this shape; it
+                        // finds the interface again through the first part's slot.
+                        if (previous_generic.is_some() || incoming_is_generic)
+                            && let Some(first) = previous_keys.first()
+                            && let Some(reference) =
+                                ctx.importer.import_decl(&mut ctx.arena, provider, *first)
+                            && let Some(slot) = ctx.arena.slot_of(reference)
+                        {
+                            ctx.arena.set_body_origin(merged, slot);
+                        }
                         // A variable typed by one part (`declare var Array: ArrayConstructor`)
                         // holds that part's own Ref, so every part's Ref is pointed at the
                         // merged shape; otherwise the members the other parts add are not
