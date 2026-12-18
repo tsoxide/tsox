@@ -573,7 +573,7 @@ fn any_for_multipart_members(
             format!("{name}.{display}")
         };
         let several = interface_parts(provider, &source.global_decls(&qualified)).len() > 1;
-        if several || source.global_name_unmodelled(&qualified) {
+        if source.global_name_unmodelled(&qualified) {
             tracing::debug!(
                 target: "tsox::globals", namespace = %name, member = %property.name,
                 interface = %qualified, several,

@@ -407,6 +407,21 @@ struct Globals {
 }
 
 impl Globals {
+    // Keeps only what a library file needs from its siblings: the members of namespaces that
+    // several library files write (`Intl.PluralRules`). The plain names stay unknown to it, as
+    // they are in the first round, so nothing else about how the library is read changes.
+    fn namespace_members_only(mut self) -> Globals {
+        self.global_names.retain(|name, _| name.contains('.'));
+        self.global_members.retain(|_, names| !names.is_empty());
+        self.global_namespaces.clear();
+        self.unmodelled_globals.clear();
+        self.unmodelled_generics.clear();
+        self.global_consts.clear();
+        self.unmodelled_type_names.clear();
+        self.unmodelled_value_names.clear();
+        self
+    }
+
     // The ambient module a specifier names: the block that names it exactly, else the pattern
     // module (`declare module "*.css"`) it matches. Of several patterns the one with the longest
     // part before the `*` wins, as in tsc, and a tie goes to the smaller pattern.
@@ -738,6 +753,46 @@ pub fn run_project(
                     .path(id)
                     .is_some_and(|path| path.starts_with(&library_directory))
             };
+            // Problem: a library file that names a type another library file declares inside the
+            // same namespace (`Intl.PluralRules`, es2018, used by es2020) saw nothing of it in
+            // the first round and dropped the declaration that used it.
+            // Picked: check those files once more against the namespace members alone.
+            let nested: Vec<FileId> = provider_units
+                .iter()
+                .filter(|(id, unit)| {
+                    is_library(*id) && unit.globals.iter().any(|g| !g.unmodelled.is_empty())
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            if !nested.is_empty() {
+                let library_units: Vec<(FileId, &UnitExports)> = provider_units
+                    .iter()
+                    .filter(|(id, _)| is_library(*id))
+                    .map(|(id, unit)| (*id, unit))
+                    .collect();
+                let members = Globals::build(graph, &library_units).namespace_members_only();
+                let nested_project = Project {
+                    graph,
+                    tables: RwLock::new(Tables::default()),
+                    globals: Arc::new(members),
+                    cancel,
+                    collect_global_decls: true,
+                    texts: options.texts,
+                    sequential: false,
+                    registry_applies: Default::default(),
+                    #[cfg(feature = "snapshot")]
+                    fingerprints: Default::default(),
+                    probe: None,
+                };
+                provider_units.retain(|(id, _)| !nested.contains(id));
+                reports.retain(|report| !nested.contains(&report.file_id));
+                for (report, unit_exports) in check_files(&nested_project, &nested) {
+                    if let Some(unit_exports) = unit_exports {
+                        provider_units.push((report.file_id, unit_exports));
+                    }
+                    reports.push(report);
+                }
+            }
             let again: Vec<FileId> = providers
                 .iter()
                 .copied()
