@@ -1568,9 +1568,6 @@ pub fn resolve_object_members_with(
                 // A library unit reads the signatures that have no type parameters: they are
                 // plain function types. Inferring a type argument through a library signature
                 // is not modelled, so a generic one leaves the type unresolvable there.
-                if !namespace.signatures_enabled && call.type_parameters.is_some() {
-                    unread!(member, "a generic signature in a library file");
-                }
                 let scope = namespace.push_decl_type_params(arena, call.type_parameters.as_deref());
                 namespace.note_implicit_any_params(&call.params);
                 let params = resolve_params_with_any_fallback(&call.params, namespace, arena);
@@ -1594,9 +1591,6 @@ pub fn resolve_object_members_with(
                 continue;
             }
             TSSignature::TSConstructSignatureDeclaration(construct) => {
-                if !namespace.signatures_enabled && construct.type_parameters.is_some() {
-                    unread!(member, "a generic signature in a library file");
-                }
                 let scope =
                     namespace.push_decl_type_params(arena, construct.type_parameters.as_deref());
                 namespace.note_implicit_any_params(&construct.params);

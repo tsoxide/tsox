@@ -21,7 +21,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::arena::{DeclSlot, TypeArena, TypeId};
-use crate::fxhash::FxHashMap;
+use crate::fxhash::{FxHashMap, FxHashSet};
 use crate::keys::{DeclKey, DeclKind, NodeHash, SigHash, StreamWriter, TypeParamKey};
 use crate::stable_hash::Prim;
 use crate::stable_walk::InferBinder;
@@ -1043,6 +1043,8 @@ pub struct Importer {
     // merged shape and the parameters it is written in. An application of any part is
     // an application of the whole.
     merged_generics: FxHashMap<DeclKey, (TypeId, Vec<TypeParameterId>)>,
+    // Aliases whose body is being read: one that applies itself is not read again from inside.
+    importing: FxHashSet<DeclKey>,
 }
 
 impl KeyResolver for Importer {
@@ -1089,7 +1091,11 @@ impl Importer {
         let ty = match decl.kind {
             DeclKind::Interface | DeclKind::Class => self.ref_for(arena, provider, key)?,
             DeclKind::Alias => {
+                if !self.importing.insert(key) {
+                    return None;
+                }
                 let body = self.body(arena, provider, &decl);
+                self.importing.remove(&key);
                 if decl.type_params.is_empty() {
                     let slot = self.name_slot(arena, key, &decl.name);
                     arena.alloc_named(slot, body)
@@ -1466,7 +1472,23 @@ impl Importer {
                             arena.set_app_base(slot, *merged);
                             arena.alloc_app(slot, args, body)
                         }
-                        _ => arena.alloc_app(slot, args, ids[*body as usize]),
+                        _ => {
+                            // An application re-made with other arguments (a signature's
+                            // `Set<T>` read at `T = any`) is rebuilt from its declaration, not
+                            // by substituting into the body written for the old arguments.
+                            if let Some(declaration) = provider.decl(*key)
+                                && declaration.type_params.len() == args.len()
+                                && !args.is_empty()
+                                && let Some(base) = self.import_decl(arena, provider, *key)
+                            {
+                                let params = (0..args.len())
+                                    .map(|index| self.tparam_id(*key, index as u32))
+                                    .collect();
+                                arena.set_decl_params(base, params);
+                                arena.set_app_base(slot, base);
+                            }
+                            arena.alloc_app(slot, args, ids[*body as usize])
+                        }
                     }
                 }
                 PNode::Keyof(t) => arena.alloc(Type::Keyof(ids[*t as usize])),

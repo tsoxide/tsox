@@ -138,7 +138,7 @@ fn growth_key(arena: &TypeArena, id: TypeId) -> Option<u64> {
     // with a member list is keyed by that list whichever way it arrives; only an
     // application with no such body is keyed by its declaration.
     if let Type::Object(object) = arena.get(current)
-        && object.properties.len() >= 4
+        && !object.properties.is_empty()
     {
         1u8.hash(&mut hasher);
         for property in object.properties.iter() {
@@ -150,8 +150,10 @@ fn growth_key(arena: &TypeArena, id: TypeId) -> Option<u64> {
         return Some(hasher.finish());
     }
     if let Type::App(slot, ..) = arena.raw(current) {
+        // Every application has a name slot of its own, so the declaration it applies is what
+        // the levels of a growing type share.
         0u8.hash(&mut hasher);
-        slot.hash(&mut hasher);
+        arena.app_origin(*slot).unwrap_or(*slot).hash(&mut hasher);
         return Some(hasher.finish());
     }
     None
