@@ -1955,6 +1955,16 @@ impl<'a> TypeNamespace<'a> {
         let scope = self.push_decl_type_params(arena, type_params);
 
         let resolved = match kind {
+            // `type BuiltinIteratorReturn = intrinsic`: the compiler picks the type from an
+            // option. Read as `any`, which never invents an error. The string mappings
+            // (`Uppercase<S>`) are intrinsic too, but they take a parameter and are named
+            // where they are used.
+            DeclKind::TypeAlias(body, params)
+                if matches!(body, oxc_ast::ast::TSType::TSIntrinsicKeyword(_))
+                    && params.is_none_or(|p| p.params.is_empty()) =>
+            {
+                Some(arena.any())
+            }
             DeclKind::TypeAlias(body, _) => resolve_ts_type(body, self, arena),
             DeclKind::Interface(decl) => {
                 let mut parts = vec![decl];
