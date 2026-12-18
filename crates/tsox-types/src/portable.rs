@@ -654,7 +654,7 @@ pub fn export_decl<R: KeyResolver>(
     // Only the library's typed arrays name themselves with other arguments inside their own
     // body (`slice(): Uint8Array<ArrayBuffer>`) and need the cut below; for any other
     // declaration such a part stays unrepresentable, as the other parts of its interface expect.
-    let own = is_typed_array(input.name).then_some(input.key);
+    let own = (is_typed_array(input.name) || input.kind == DeclKind::Interface).then_some(input.key);
     let mut ident = StableHasher::new(arena, resolver);
     if let Some(own) = own {
         ident = ident.for_declaration(own);

@@ -793,6 +793,55 @@ pub fn run_project(
                     reports.push(report);
                 }
             }
+            // Problem: the DOM files name the ES library everywhere (`ArrayIterator`, `Set`,
+            // `PropertyKey`) and nothing of it is visible in the first round, so the chain from
+            // one unreadable interface to the next dropped `Document`, and `document` with it.
+            // Picked: the DOM files depend on the ES files and never the reverse, so they are
+            // checked once more against the globals of the ES files alone, in full.
+            let dom_family = |id: FileId| {
+                graph
+                    .files()
+                    .path(id)
+                    .and_then(|path| path.file_name())
+                    .and_then(|name| name.to_str())
+                    .and_then(|name| name.strip_prefix("lib.")?.strip_suffix(".d.ts"))
+                    .is_some_and(tsox_base::standard_lib::is_dom_family_library)
+            };
+            let dom: Vec<FileId> = provider_units
+                .iter()
+                .map(|(id, _)| *id)
+                .filter(|id| is_library(*id) && dom_family(*id))
+                .collect();
+            
+            if !dom.is_empty() {
+                let es_units: Vec<(FileId, &UnitExports)> = provider_units
+                    .iter()
+                    .filter(|(id, _)| is_library(*id) && !dom_family(*id))
+                    .map(|(id, unit)| (*id, unit))
+                    .collect();
+                let es_globals = Globals::build(graph, &es_units);
+                let dom_project = Project {
+                    graph,
+                    tables: RwLock::new(Tables::default()),
+                    globals: Arc::new(es_globals),
+                    cancel,
+                    collect_global_decls: true,
+                    texts: options.texts,
+                    sequential: false,
+                    registry_applies: Default::default(),
+                    #[cfg(feature = "snapshot")]
+                    fingerprints: Default::default(),
+                    probe: None,
+                };
+                provider_units.retain(|(id, _)| !dom.contains(id));
+                reports.retain(|report| !dom.contains(&report.file_id));
+                for (report, unit_exports) in check_files(&dom_project, &dom) {
+                    if let Some(unit_exports) = unit_exports {
+                        provider_units.push((report.file_id, unit_exports));
+                    }
+                    reports.push(report);
+                }
+            }
             let again: Vec<FileId> = providers
                 .iter()
                 .copied()
