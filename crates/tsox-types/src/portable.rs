@@ -1489,7 +1489,26 @@ impl Importer {
                                 arena.set_app_base(slot, base);
                                 template = Some((base, params));
                             }
-                            let application = arena.alloc_app(slot, args, ids[*body as usize]);
+                            // An application whose exported body is the declaration itself (it was
+                            // still being read when the unit ended) is that declaration's own
+                            // generic body: read it at these arguments.
+                            let body_id = match &template {
+                                Some((base, params))
+                                    if ids[*body as usize] == *base
+                                        && arena.decl_parts(*base).is_some()
+                                        && !args.iter().any(|&a| {
+                                            crate::semantic::generics::contains_type_param(arena, a)
+                                        }) =>
+                                {
+                                    let bindings: Vec<_> =
+                                        params.iter().copied().zip(args.iter().copied()).collect();
+                                    crate::semantic::substitute_bound_type_params(
+                                        arena, *base, &bindings,
+                                    )
+                                }
+                                _ => ids[*body as usize],
+                            };
+                            let application = arena.alloc_app(slot, args, body_id);
                             // A later substitution into this application re-expands the
                             // declaration with the new arguments (`Omit<T, K>` inside a
                             // generic), as for an application written in the program.
