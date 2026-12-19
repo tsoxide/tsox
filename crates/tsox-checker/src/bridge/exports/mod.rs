@@ -1285,6 +1285,22 @@ fn collect_in<'ast>(
     // f(h: Hidden)`), and it can only be written out with a key if the resolver knows it.
     // A declaration that cannot be built is skipped when it is not exported, and marks
     // the table incomplete when it is.
+    // A declaration read while one it depends on was still being read can fail only for that
+    // reason. Reading the failed ones again, until a round recovers none, gives every
+    // declaration the answer it would have had with its dependencies already done, whichever
+    // order they were asked in.
+    let mut unread: Vec<usize> = (0..items.len())
+        .filter(|&i| {
+            items[i].index == 0 && matches!(items[i].node, Node::Interface | Node::Alias | Node::Class)
+        })
+        .collect();
+    for _ in 0..4 {
+        let before = unread.len();
+        unread.retain(|&i| interface_or_alias(ctx, module, &items[i]).is_none());
+        if unread.is_empty() || unread.len() == before {
+            break;
+        }
+    }
     for item in &items {
         let exported = !item.exported_as.is_empty();
         if !exported
