@@ -287,6 +287,7 @@ pub struct TypeArena {
     // The declared type parameters of a generic declaration, keyed by its base (the same
     // id `app_bases` holds), in declaration order. Variance is computed from these.
     decl_params: FxHashMap<TypeId, Vec<TypeParameterId>>,
+    decl_bases: FxHashMap<DeclSlot, Vec<(String, Vec<TypeId>)>>,
     // The name a generic declaration prints under, for an application made from it later.
     decl_names: FxHashMap<TypeId, String>,
     // Per generic declaration: how each parameter is used (see variance.rs). `None` means
@@ -358,6 +359,7 @@ impl TypeArena {
             body_origins: FxHashMap::default(),
             app_conditionals: FxHashMap::default(),
             decl_params: FxHashMap::default(),
+            decl_bases: FxHashMap::default(),
             decl_names: FxHashMap::default(),
             variance_cache: RefCell::new(FxHashMap::default()),
             variance_active: RefCell::new(Vec::new()),
@@ -1112,6 +1114,16 @@ impl TypeArena {
     // resolver which declaration it is, and the body, which is what gets exported.
     pub fn set_decl_params(&mut self, base: TypeId, parameters: Vec<TypeParameterId>) {
         self.decl_params.insert(base, parameters);
+    }
+
+    /// The bases an imported interface was declared to extend (name and arguments, in terms of
+    /// its own type parameters), for finding members its bases gain elsewhere.
+    pub fn set_decl_bases(&mut self, slot: DeclSlot, bases: Vec<(String, Vec<TypeId>)>) {
+        self.decl_bases.insert(slot, bases);
+    }
+
+    pub fn decl_bases(&self, slot: DeclSlot) -> &[(String, Vec<TypeId>)] {
+        self.decl_bases.get(&slot).map(Vec::as_slice).unwrap_or(&[])
     }
 
     pub fn set_decl_name(&mut self, base: TypeId, name: &str) {

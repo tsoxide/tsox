@@ -236,6 +236,11 @@ pub struct TypeNamespace<'a> {
     // DeclKind::Interface(decl); subsequent parts live here so DeclKind can remain
     // Copy and resolution can fold them together without changing every entry read.
     merged_interface_parts: FxHashMap<String, Vec<&'a TSInterfaceDeclaration<'a>>>,
+    // The `extends` list of each interface read, as written: the base's name and the type
+    // arguments given to it. The interface's own shape has the base's members copied in; this
+    // is what lets a member the base gains elsewhere (a `declare global` part in another file)
+    // be found through it later.
+    interface_bases: FxHashMap<String, Vec<(String, Vec<TypeId>)>>,
     // Interfaces whose body waits for a base that is still being resolved (`Element` names
     // `HTMLElement` in a member, `HTMLElement` extends `Element`), and the reference each was
     // already handed. A base that is not finished reads as an empty object, so reading the
@@ -496,6 +501,7 @@ impl<'a> TypeNamespace<'a> {
             satisfied_by_conditional: Vec::new(),
             active_type_params: Vec::new(),
             merged_interface_parts: FxHashMap::default(),
+            interface_bases: FxHashMap::default(),
             deferred_interfaces: Vec::new(),
             base_pending: false,
             resume_refs: FxHashMap::default(),
@@ -721,6 +727,14 @@ impl<'a> TypeNamespace<'a> {
         }
     }
 
+    /// The bases an interface was declared to extend, with their type arguments.
+    pub fn interface_bases(&self, name: &str) -> &[(String, Vec<TypeId>)] {
+        self.interface_bases
+            .get(name)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
     /// Records that the project declares `name` globally but no type for it could be carried
     /// over.
     pub fn mark_lost_global(&mut self, name: &str, lost: crate::portable::LostGlobal) {
@@ -741,7 +755,9 @@ impl<'a> TypeNamespace<'a> {
     /// True when `name` is an unmodelled project global with no runtime value, so a use of it as a
     /// value is an error and not an unknown.
     pub fn is_unmodelled_type_only(&self, name: &str) -> bool {
-        self.lost_globals.get(name).is_some_and(|lost| lost.type_only)
+        self.lost_globals
+            .get(name)
+            .is_some_and(|lost| lost.type_only)
     }
 
     /// Records that the project declares `name` globally with `const`.
@@ -1875,7 +1891,10 @@ impl<'a> TypeNamespace<'a> {
         if let DeclKind::Interface(decl) = kind {
             // Only a non-generic interface: an application of a generic one is substituted
             // against its body, which would still be empty.
-            let non_generic = decl.type_parameters.as_deref().is_none_or(|p| p.params.is_empty());
+            let non_generic = decl
+                .type_parameters
+                .as_deref()
+                .is_none_or(|p| p.params.is_empty());
             if non_generic
                 && !self.resume_refs.contains_key(name)
                 && self.has_unfinished_base(decl, name, arena)
@@ -2072,7 +2091,11 @@ impl<'a> TypeNamespace<'a> {
         name: &str,
         arena: &TypeArena,
     ) -> bool {
-        let merged = self.merged_interface_parts.get(name).map(Vec::as_slice).unwrap_or(&[]);
+        let merged = self
+            .merged_interface_parts
+            .get(name)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
         std::iter::once(decl)
             .chain(merged.iter().copied())
             .flat_map(|part| part.extends.iter())
@@ -2285,6 +2308,30 @@ impl<'a> TypeNamespace<'a> {
             let (own_signatures, own) = split_signatures(arena, own);
             signatures.extend(own_signatures);
             let bases: Vec<&oxc_ast::ast::TSInterfaceHeritage> = part.extends.iter().collect();
+            for heritage in &bases {
+                let Some(base_name) = crate::type_annotation::dotted_type_name(&heritage.type_name)
+                else {
+                    continue;
+                };
+                let arguments: Option<Vec<TypeId>> = heritage
+                    .type_arguments
+                    .as_ref()
+                    .map(|list| {
+                        list.params
+                            .iter()
+                            .map(|argument| {
+                                crate::type_annotation::resolve_ts_type(argument, self, arena)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_else(|| Some(Vec::new()));
+                if let Some(arguments) = arguments {
+                    self.interface_bases
+                        .entry(parts[0].id.name.to_string())
+                        .or_default()
+                        .push((base_name, arguments));
+                }
+            }
             let shape = if bases.is_empty() {
                 own
             } else {

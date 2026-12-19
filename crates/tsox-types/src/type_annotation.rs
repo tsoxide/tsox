@@ -1497,7 +1497,10 @@ pub fn resolve_object_members_with(
                         matches!(annotation.type_annotation, TSType::TSStringKeyword(_))
                     })
                 {
-                    unread!(member, "a part that only holds [Symbol.toStringTag]: string");
+                    unread!(
+                        member,
+                        "a part that only holds [Symbol.toStringTag]: string"
+                    );
                 }
                 // A member written without a type (`x;`) is `any`, as in tsc, which reports the
                 // implicit any (TS7008) at the member and goes on with the rest of the type.
@@ -1558,7 +1561,10 @@ pub fn resolve_object_members_with(
                             }
                         }
                     }
-                    None => unread!(member, "its signature is generic or names something unresolvable"),
+                    None => unread!(
+                        member,
+                        "its signature is generic or names something unresolvable"
+                    ),
                 }
             }
             // `[key: string]: V` or `[key: number]: V`. Another key type (a symbol, a
@@ -1566,7 +1572,10 @@ pub fn resolve_object_members_with(
             // is an error tsc reports, so those leave the type unresolvable.
             TSSignature::TSIndexSignature(signature) => {
                 if !read_index_signature(signature, namespace, arena, &mut indexes) {
-                    unread!(member, "its key type is not string or number, or it repeats");
+                    unread!(
+                        member,
+                        "its key type is not string or number, or it repeats"
+                    );
                 }
                 continue;
             }
@@ -1642,7 +1651,10 @@ pub fn resolve_object_members_with(
                 existing.type_id = overload;
                 continue;
             }
-            unread!(member, "a second member of the same name that is not an overload");
+            unread!(
+                member,
+                "a second member of the same name that is not an overload"
+            );
         }
         properties.push(entry);
     }

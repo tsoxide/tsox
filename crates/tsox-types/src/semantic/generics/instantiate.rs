@@ -855,7 +855,10 @@ pub(super) fn free_generic_params(arena: &TypeArena, type_id: TypeId) -> Rc<[Fre
     // declaration read as an empty object, and its answer can change when it is resolved.
     // Picked: such a node's answer is returned but not remembered, so a cached answer never
     // goes stale and no resolution has to empty the caches.
-    let mut pending: Vec<bool> = nodes.iter().map(|&node| arena.is_open_resolving_ref(node)).collect();
+    let mut pending: Vec<bool> = nodes
+        .iter()
+        .map(|&node| arena.is_open_resolving_ref(node))
+        .collect();
     loop {
         let mut changed = false;
         for index in (0..nodes.len()).rev() {

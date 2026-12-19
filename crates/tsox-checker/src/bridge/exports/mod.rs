@@ -1398,6 +1398,11 @@ fn collect_in<'ast>(
             kind: p.kind,
             body: p.body,
             type_params: &p.type_params,
+            bases: if p.kind == DeclKind::Interface {
+                ctx.namespace.interface_bases(&p.name)
+            } else {
+                &[]
+            },
         };
         match export_decl(&ctx.arena, &resolver, &input) {
             Some(decl) => {
@@ -1444,6 +1449,7 @@ fn collect_in<'ast>(
             kind: DeclKind::Var,
             body: *ty,
             type_params: &[],
+            bases: &[],
         };
         if let Some(decl) = export_decl(&ctx.arena, &resolver, &input) {
             let loose = decl.body.nodes.iter().any(|node| {

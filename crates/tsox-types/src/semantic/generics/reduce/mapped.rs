@@ -128,8 +128,12 @@ pub fn reduce_mapped(arena: &mut TypeArena, mapped: crate::types::MappedType) ->
     if mapped.name_type.is_none()
         && let Type::Union(members) = arena.get(mapped.constraint).clone()
         && members.len() == 2
-        && members.iter().any(|m| matches!(arena.get(*m), Type::String))
-        && members.iter().any(|m| matches!(arena.get(*m), Type::Number))
+        && members
+            .iter()
+            .any(|m| matches!(arena.get(*m), Type::String))
+        && members
+            .iter()
+            .any(|m| matches!(arena.get(*m), Type::Number))
     {
         let readonly = false;
         let mut signature = |arena: &mut TypeArena, key| crate::types::IndexSignature {

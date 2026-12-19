@@ -273,6 +273,9 @@ fn lookup_with_augmentation(
     if let Some(found) = first {
         return Some(found);
     }
+    if let Some(found) = lookup_through_bases(ctx, type_id, property_name, 0) {
+        return Some(found);
+    }
     // Everything but `any` is also an `Object`.
     if interface != "Object"
         && let Some(found) =
@@ -866,4 +869,56 @@ fn global_type_name(arena: &crate::arena::TypeArena, type_id: TypeId) -> Option<
         "symbol" => "Symbol".to_string(),
         _ => name.to_string(),
     })
+}
+
+// The interface behind `type_id` copies the members of each base it extends as its declaring
+// unit saw them. A member the base gained in another file (`IteratorObject`'s helpers, added by a
+// `declare global` part) is not among them, so it is asked of the base's merged global parts, with
+// the arguments the interface gave the base.
+fn lookup_through_bases(
+    ctx: &mut CheckContext<'_, '_>,
+    type_id: TypeId,
+    property_name: &str,
+    depth: u32,
+) -> Option<TypeId> {
+    if depth > 6 {
+        return None;
+    }
+    let (slot, bindings) = if let Some(base) = ctx.arena.app_base_of(type_id) {
+        let (slot, _) = ctx.arena.decl_parts(base)?;
+        let parameters = ctx.arena.decl_params(base).map(<[_]>::to_vec).unwrap_or_default();
+        let arguments = ctx.arena.app_parts(type_id).map(|(_, a)| a.to_vec()).unwrap_or_default();
+        if parameters.len() != arguments.len() {
+            return None;
+        }
+        (slot, parameters.into_iter().zip(arguments).collect::<Vec<_>>())
+    } else {
+        (ctx.arena.slot_of(type_id)?, Vec::new())
+    };
+    let bases = ctx.arena.decl_bases(slot).to_vec();
+    for (name, base_arguments) in bases {
+        let base_arguments: Vec<TypeId> = base_arguments
+            .into_iter()
+            .map(|argument| {
+                crate::semantic::substitute_bound_type_params(
+                    &mut ctx.arena,
+                    argument,
+                    &bindings,
+                )
+            })
+            .collect();
+        let Some(hidden) = crate::bridge::imports::bind_base_global(ctx, &name) else {
+            continue;
+        };
+        if let Some(found) = ctx.namespace.augmentation_member_on(
+            &hidden,
+            property_name,
+            &base_arguments,
+            None,
+            &mut ctx.arena,
+        ) {
+            return Some(found);
+        }
+    }
+    None
 }

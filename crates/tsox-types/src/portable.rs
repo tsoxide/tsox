@@ -200,7 +200,20 @@ pub struct PortableDecl {
     pub kind: DeclKind,
     pub name: Box<str>,
     pub type_params: Box<[PTypeParam]>,
+    /// For an interface, the bases it was declared to extend. The body already holds their
+    /// members as the declaring unit saw them; this is how a member a base gains in another
+    /// unit is found through the interface.
+    pub bases: Box<[PBase]>,
     pub body: PortableType,
+}
+
+/// One `extends Name<args>` of an interface.
+#[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct PBase {
+    pub name: Box<str>,
+    /// The type arguments, as indices into the declaration's `body.nodes`.
+    pub args: Box<[u32]>,
 }
 
 // -- export ---------------------------------------------------------------------------
@@ -218,6 +231,7 @@ pub struct DeclInput<'a> {
     pub kind: DeclKind,
     pub body: TypeId,
     pub type_params: &'a [TypeParamInput],
+    pub bases: &'a [(String, Vec<TypeId>)],
 }
 
 fn string_case_of(tag: u8) -> crate::types::StringCase {
@@ -532,7 +546,12 @@ impl<'a, R: KeyResolver> Exporter<'a, R> {
                     }
                     _ => self.emit(*body)?,
                 };
-                PNode::App { key, name: name.into(), args, body }
+                PNode::App {
+                    key,
+                    name: name.into(),
+                    args,
+                    body,
+                }
             }
             other => match prim_of(other) {
                 Some(prim) => PNode::Prim(prim),
@@ -558,6 +577,7 @@ fn sig_hash(
     bounds: &[Option<NodeHash>],
     defaults: &[Option<NodeHash>],
     body: NodeHash,
+    bases: u128,
 ) -> SigHash {
     let mut w = StreamWriter::new();
     w.u8(0x5A).u8(kind as u8).u32(bounds.len() as u32);
@@ -574,6 +594,7 @@ fn sig_hash(
         };
     }
     w.raw128(body.as_u128());
+    w.raw128(bases);
     SigHash::from_u128(w.finish())
 }
 
@@ -732,7 +753,9 @@ impl<'r, R: KeyResolver> InferScoped<'r, R> {
 
 impl<R: KeyResolver> InferScoped<'_, R> {
     fn origin_of(&self, slot: DeclSlot) -> Option<DeclSlot> {
-        self.arena.app_origin(slot).or_else(|| self.arena.recursive_app_origin(slot))
+        self.arena
+            .app_origin(slot)
+            .or_else(|| self.arena.recursive_app_origin(slot))
     }
 }
 
@@ -748,7 +771,11 @@ impl<R: KeyResolver> KeyResolver for InferScoped<'_, R> {
             .decl_key(slot)
             .or_else(|| origin.and_then(|origin| self.inner.decl_key(origin)))
             .or_else(|| self.arena.imported_key(slot).map(|(key, _)| *key))
-            .or_else(|| origin.and_then(|o| self.arena.imported_key(o)).map(|(key, _)| *key))
+            .or_else(|| {
+                origin
+                    .and_then(|o| self.arena.imported_key(o))
+                    .map(|(key, _)| *key)
+            })
     }
     fn decl_name(&self, slot: DeclSlot) -> Option<String> {
         let origin = self.origin_of(slot);
@@ -756,7 +783,11 @@ impl<R: KeyResolver> KeyResolver for InferScoped<'_, R> {
             .decl_name(slot)
             .or_else(|| origin.and_then(|origin| self.inner.decl_name(origin)))
             .or_else(|| self.arena.imported_key(slot).map(|(_, name)| name.clone()))
-            .or_else(|| origin.and_then(|o| self.arena.imported_key(o)).map(|(_, name)| name.clone()))
+            .or_else(|| {
+                origin
+                    .and_then(|o| self.arena.imported_key(o))
+                    .map(|(_, name)| name.clone())
+            })
     }
     fn type_param_key(&self, id: TypeParameterId) -> Option<TypeParamKey> {
         self.inner
@@ -783,8 +814,13 @@ pub fn with_export_scope<R: KeyResolver, T>(
         roots.extend(tp.bound);
         roots.extend(tp.default);
     }
-    let scoped = InferScoped::new(arena, resolver, scan_infer_binders(arena, &roots, input.key));
-    let own = (is_typed_array(input.name) || input.kind == DeclKind::Interface).then_some(input.key);
+    let scoped = InferScoped::new(
+        arena,
+        resolver,
+        scan_infer_binders(arena, &roots, input.key),
+    );
+    let own =
+        (is_typed_array(input.name) || input.kind == DeclKind::Interface).then_some(input.key);
     f(&scoped, own)
 }
 
@@ -808,7 +844,8 @@ pub fn export_decl<R: KeyResolver>(
     // Only the library's typed arrays name themselves with other arguments inside their own
     // body (`slice(): Uint8Array<ArrayBuffer>`) and need the cut below; for any other
     // declaration such a part stays unrepresentable, as the other parts of its interface expect.
-    let own = (is_typed_array(input.name) || input.kind == DeclKind::Interface).then_some(input.key);
+    let own =
+        (is_typed_array(input.name) || input.kind == DeclKind::Interface).then_some(input.key);
     let mut ident = StableHasher::new(arena, resolver);
     if let Some(own) = own {
         ident = ident.for_declaration(own);
@@ -857,12 +894,27 @@ pub fn export_decl<R: KeyResolver>(
             default,
         });
     }
+    // A base whose arguments cannot be written is left out: the body is complete without it.
+    let mut bases: Vec<PBase> = Vec::new();
+    let mut bases_hash = StreamWriter::new();
+    for (name, arguments) in input.bases {
+        let hashes: Option<Vec<NodeHash>> = arguments.iter().map(|&a| ex.ident.hash(a)).collect();
+        let Some(hashes) = hashes else { continue };
+        let args: Option<Vec<u32>> = arguments.iter().map(|&a| ex.emit(a)).collect();
+        let Some(args) = args else { continue };
+        bases_hash.str(name).u32(hashes.len() as u32);
+        for hash in hashes {
+            bases_hash.raw128(hash.as_u128());
+        }
+        bases.push(PBase { name: name.as_str().into(), args: args.into() });
+    }
     Some(PortableDecl {
         key: input.key,
-        sig: sig_hash(input.kind, &bound_hashes, &default_hashes, body_hash),
+        sig: sig_hash(input.kind, &bound_hashes, &default_hashes, body_hash, bases_hash.finish()),
         kind: input.kind,
         name: input.name.into(),
         type_params: type_params.into(),
+        bases: bases.into(),
         body: PortableType {
             nodes: ex.nodes.into(),
             root,
@@ -991,7 +1043,6 @@ pub trait ImportSource: DeclProvider {
     fn global_name_is_const(&self, _name: &str) -> bool {
         false
     }
-
 }
 
 /// A global name the project declares but whose declaration could not be carried over.
@@ -1230,8 +1281,22 @@ impl Importer {
     // references ends: a key already in `refs` is never queued twice.
     fn drain(&mut self, arena: &mut TypeArena, provider: &dyn DeclProvider) {
         while let Some((reference, decl)) = self.pending.pop() {
-            let body = self.body(arena, provider, &decl);
+            let ids = self.body_ids(arena, provider, &decl);
+            let body = ids[decl.body.root as usize];
             arena.resolve_ref(reference, body);
+            if !decl.bases.is_empty()
+                && let Some(slot) = arena.slot_of(reference)
+            {
+                let bases = decl
+                    .bases
+                    .iter()
+                    .map(|base| {
+                        let args = base.args.iter().map(|&a| ids[a as usize]).collect();
+                        (base.name.to_string(), args)
+                    })
+                    .collect();
+                arena.set_decl_bases(slot, bases);
+            }
             if decl.type_params.is_empty() {
                 arena.name_ref(reference, &*decl.name);
             } else if let Some(slot) = arena.slot_of(reference) {
@@ -1539,10 +1604,9 @@ impl Importer {
                         types: types.iter().map(|&t| ids[t as usize]).collect(),
                     }))
                 }
-                PNode::StringMapping(case, t) => arena.alloc(Type::StringMapping(
-                    string_case_of(*case),
-                    ids[*t as usize],
-                )),
+                PNode::StringMapping(case, t) => {
+                    arena.alloc(Type::StringMapping(string_case_of(*case), ids[*t as usize]))
+                }
                 PNode::Mapped {
                     key,
                     constraint,
@@ -1698,6 +1762,7 @@ mod tests {
             kind,
             body,
             type_params: &[],
+            bases: &[],
         };
         export_decl(arena, keys, &input).expect("exportable")
     }
@@ -1760,6 +1825,7 @@ mod tests {
                 kind: DeclKind::Function,
                 body: imported,
                 type_params: &[],
+                bases: &[],
             },
         )
         .expect("exports again");
@@ -2064,6 +2130,7 @@ mod tests {
                     kind: DeclKind::Function,
                     body,
                     type_params: &tps,
+                    bases: &[],
                 },
             )
             .unwrap();
@@ -2116,6 +2183,7 @@ mod tests {
                 kind: DeclKind::Interface,
                 body: generic_body,
                 type_params: &tps,
+                bases: &[],
             },
         )
         .unwrap();
@@ -2152,6 +2220,7 @@ mod tests {
                 kind: DeclKind::Function,
                 body: ty,
                 type_params: &[],
+                bases: &[],
             },
         )
         .unwrap();
@@ -2198,6 +2267,7 @@ mod tests {
             kind: DeclKind::Function,
             body,
             type_params: &[],
+            bases: &[],
         };
         assert!(export_decl(&a, &Keys::default(), &input).is_none());
     }
@@ -2304,6 +2374,7 @@ mod tests {
                 kind: DeclKind::Function,
                 body,
                 type_params: &declared,
+                bases: &[],
             },
         )
         .expect("generic signature has stable parameter keys");
@@ -2376,6 +2447,7 @@ mod tests {
                 kind: DeclKind::Alias,
                 body,
                 type_params: &params,
+                bases: &[],
             },
         )
         .expect("exportable")
@@ -2603,6 +2675,7 @@ mod tests {
                     bound: None,
                     default: None,
                 }],
+                bases: &[],
             },
         )
         .expect("exports again");

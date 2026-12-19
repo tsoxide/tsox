@@ -310,6 +310,35 @@ fn mark_unmodelled(
     ctx.namespace.mark_lost_global(name, lost);
 }
 
+/// The name under which every library part of the global interface `name` is bound together, for
+/// finding a member an interface's base gained in another file. None when the program has no
+/// providers or none declares the interface.
+pub(in crate::bridge) fn bind_base_global(
+    ctx: &mut CheckContext<'_, '_>,
+    name: &str,
+) -> Option<String> {
+    let source = ctx.imports?;
+    let hidden = format!("\u{1}base {name}");
+    let bound = |ctx: &mut CheckContext<'_, '_>| {
+        matches!(
+            ctx.namespace.resolve(&hidden, &mut ctx.arena),
+            crate::namespace::Resolution::Resolved(_)
+        )
+    };
+    if bound(ctx) {
+        return Some(hidden);
+    }
+    let provider: &dyn DeclProvider = source;
+    let parts = interface_parts(provider, &source.global_decls(name));
+    if parts.is_empty() {
+        return None;
+    }
+    for key in parts {
+        bind_key_as(ctx, source, key, &hidden, None, true);
+    }
+    bound(ctx).then_some(hidden)
+}
+
 pub(in crate::bridge) fn hidden_global_name(name: &str) -> String {
     format!("\u{1}global {name}")
 }
