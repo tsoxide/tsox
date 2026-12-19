@@ -2088,6 +2088,20 @@ impl<'a> TypeNamespace<'a> {
             })
     }
 
+    /// Reads every interface still waiting for a base once nothing else is being resolved: a
+    /// base that never finished (or finished by another path) must not leave a body unread.
+    pub fn flush_deferred(&mut self, arena: &mut TypeArena) {
+        self.resume_deferred_interfaces(arena);
+        while let Some(name) = self.deferred_interfaces.first().cloned() {
+            self.deferred_interfaces.remove(0);
+            if let Some(entry) = self.entries.get_mut(&name) {
+                entry.resolved = None;
+            }
+            self.resolve(&name, arena);
+            self.resume_deferred_interfaces(arena);
+        }
+    }
+
     // Reads the deferred interfaces whose bases are all done, each into the reference it was
     // already handed.
     fn resume_deferred_interfaces(&mut self, arena: &mut TypeArena) {

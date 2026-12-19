@@ -1367,6 +1367,7 @@ fn collect_in<'ast>(
         }
     }
 
+    ctx.namespace.flush_deferred(&mut ctx.arena);
     let resolver = WithImports {
         unit: &keys,
         imported: &ctx.importer,
@@ -1533,6 +1534,9 @@ fn collect_in<'ast>(
             table.decls.push(decl);
         }
     }
+    // Whatever order the declarations were met in (it follows which bodies were read), they
+    // are handed on in one: two readings of the same unit must give the same table.
+    table.decls.sort_by_key(|decl| decl.key);
     // A namespace re-export has both a value side (`ns.member`) and a type namespace
     // (`ns.Type`). Preserve the source declarations' stable keys rather than copying
     // their shapes into declarations owned by the barrel file.
