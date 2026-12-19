@@ -306,6 +306,12 @@ fn check_named_member(
     if let crate::types::Type::Object(object) = ctx.arena.get(object_type)
         && let Some(property) = object.properties.iter().find(|p| *p.name == *property_name)
         && !property.optional
+        // tsc lets `any`, `unknown` and `never` through: they stand for a type that may be
+        // `undefined`.
+        && !matches!(
+            ctx.arena.get(property.type_id),
+            crate::types::Type::Any | crate::types::Type::Unknown | crate::types::Type::Never
+        )
     {
         ctx.error(
             crate::diagnostic_messages::messages::delete_operand_required(),

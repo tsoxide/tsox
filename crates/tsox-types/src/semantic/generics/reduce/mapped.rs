@@ -124,6 +124,26 @@ pub fn reduce_mapped(arena: &mut TypeArena, mapped: crate::types::MappedType) ->
         }
     }
 
+    // `string | number` keys (what `keyof any` reads as) give both index signatures.
+    if mapped.name_type.is_none()
+        && let Type::Union(members) = arena.get(mapped.constraint).clone()
+        && members.len() == 2
+        && members.iter().any(|m| matches!(arena.get(*m), Type::String))
+        && members.iter().any(|m| matches!(arena.get(*m), Type::Number))
+    {
+        let readonly = false;
+        let mut signature = |arena: &mut TypeArena, key| crate::types::IndexSignature {
+            key_name: "key".into(),
+            value: substitute_bound_type_params(arena, mapped.value, &[(mapped.key, key)]),
+            readonly,
+        };
+        let (string, number) = (arena.alloc(Type::String), arena.alloc(Type::Number));
+        let (string_index, number_index) = (signature(arena, string), signature(arena, number));
+        return arena.alloc(Type::Object(
+            ObjectType::new(Vec::new()).with_indexes(Some(string_index), Some(number_index)),
+        ));
+    }
+
     if mapped.name_type.is_none()
         && matches!(arena.get(mapped.constraint), Type::String | Type::Number)
     {
