@@ -1492,6 +1492,7 @@ pub fn resolve_object_members_with(
                 // the other parts would be reported missing, so such a part stays unrepresentable
                 // as before. A literal tag (the typed arrays') distinguishes types and is kept.
                 if &*name == "@@toStringTag"
+                    && members.len() == 1
                     && property.type_annotation.as_ref().is_some_and(|annotation| {
                         matches!(annotation.type_annotation, TSType::TSStringKeyword(_))
                     })
