@@ -219,6 +219,21 @@ fn lookup_with_augmentation(
             let constraint = *constraint;
             return lookup_with_augmentation(ctx, constraint, property_name);
         }
+        // `Readonly<T>` with `T extends C` has the members of `C`: the mapped type only copies
+        // them, with the same optionality.
+        Type::Mapped(mapped)
+            if mapped.name_type.is_none()
+                && matches!(mapped.optional, crate::types::MappedModifier::Keep)
+                && matches!(mapped.source.map(|s| ctx.arena.get(s)),
+                    Some(Type::GenericParameter(_, _, Some(_)))) =>
+        {
+            let Some(Type::GenericParameter(_, _, Some(constraint))) =
+                mapped.source.map(|s| ctx.arena.get(s).clone())
+            else {
+                return None;
+            };
+            return lookup_with_augmentation(ctx, constraint, property_name);
+        }
         Type::Array(element) => ("Array", vec![*element]),
         // A tuple has the members of an array of its elements, past its own length.
         Type::Tuple(elements) => {

@@ -531,6 +531,11 @@ pub fn resolve_ts_type(
             {
                 return Some(crate::semantic::generics::reduce_keyof(arena, operand));
             }
+            // Every key a value can have; there is no symbol type to include.
+            if matches!(arena.get(operand), Type::Any) {
+                let (string, number) = (arena.alloc(Type::String), arena.alloc(Type::Number));
+                return Some(arena.alloc_union(vec![string, number]));
+            }
             let keys = concrete_keys(arena, operand)?;
             let members: Vec<TypeId> = keys
                 .iter()

@@ -634,6 +634,19 @@ fn is_subtype_uncached(
         {
             true
         }
+        // `{ [P in K]: X }` with a generic K is related to `{ [key: string]: Y }` when X is
+        // related to Y, whatever K stands for.
+        (Type::Mapped(m), Type::Object(target))
+            if target.properties.is_empty()
+                && target.number_index.is_none()
+                && m.name_type.is_none()
+                && target.string_index.as_ref().is_some_and(|index| {
+                    crate::semantic::generics::contains_type_param(arena, m.constraint)
+                        && is_subtype_inner(arena, m.value, index.value, seen, binders)
+                }) =>
+        {
+            true
+        }
         // `{}` has no members to contradict a mapped type whose members are all optional.
         (Type::Object(source), Type::Mapped(m))
             if source.properties.is_empty()

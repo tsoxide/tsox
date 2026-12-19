@@ -1476,18 +1476,36 @@ impl Importer {
                             // An application re-made with other arguments (a signature's
                             // `Set<T>` read at `T = any`) is rebuilt from its declaration, not
                             // by substituting into the body written for the old arguments.
+                            let mut template = None;
                             if let Some(declaration) = provider.decl(*key)
                                 && declaration.type_params.len() == args.len()
                                 && !args.is_empty()
                                 && let Some(base) = self.import_decl(arena, provider, *key)
                             {
-                                let params = (0..args.len())
+                                let params: Vec<_> = (0..args.len())
                                     .map(|index| self.tparam_id(*key, index as u32))
                                     .collect();
-                                arena.set_decl_params(base, params);
+                                arena.set_decl_params(base, params.clone());
                                 arena.set_app_base(slot, base);
+                                template = Some((base, params));
                             }
-                            arena.alloc_app(slot, args, ids[*body as usize])
+                            let application = arena.alloc_app(slot, args, ids[*body as usize]);
+                            // A later substitution into this application re-expands the
+                            // declaration with the new arguments (`Omit<T, K>` inside a
+                            // generic), as for an application written in the program.
+                            // Only for an alias: an interface's body is its own object and
+                            // re-expanding it changes nothing but its identity.
+                            if let Some((base, params)) = template
+                                && provider.decl(*key).is_some_and(|d| {
+                                    !matches!(
+                                        d.body.nodes.get(d.body.root as usize),
+                                        Some(PNode::Object { .. }) | None
+                                    )
+                                })
+                            {
+                                arena.register_app_template(application, base, params);
+                            }
+                            application
                         }
                     }
                 }
