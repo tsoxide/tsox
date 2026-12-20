@@ -2144,8 +2144,19 @@ impl<'a> TypeNamespace<'a> {
     /// base that never finished (or finished by another path) must not leave a body unread.
     pub fn flush_deferred(&mut self, arena: &mut TypeArena) {
         self.resume_deferred_interfaces(arena);
+        // Bases that wait on each other (`A extends B`, `B extends A`) never become ready; each
+        // name is forced once, and a second wait is a cycle that is read as it stands.
+        let mut forced: Vec<String> = Vec::new();
         while let Some(name) = self.deferred_interfaces.first().cloned() {
             self.deferred_interfaces.remove(0);
+            let again = forced.contains(&name);
+            forced.push(name.clone());
+            if again {
+                if let Some(id) = self.resume_refs.remove(&name) {
+                    arena.fail_ref(id);
+                }
+                continue;
+            }
             if let Some(entry) = self.entries.get_mut(&name) {
                 entry.resolved = None;
             }
