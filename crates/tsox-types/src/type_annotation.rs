@@ -193,10 +193,6 @@ pub fn resolve_ts_type(
         TSType::TSStringKeyword(_) => Some(arena.string()),
         TSType::TSBooleanKeyword(_) => Some(arena.boolean()),
         TSType::TSBigIntKeyword(_) => Some(arena.bigint()),
-        // There is no symbol type: it reads as `any`, which loses errors and invents none. Left
-        // unread it dropped every library member that mentions one (`SymbolConstructor`, then
-        // `Symbol` and the `toStringTag` part of `Map` and `Set` with it).
-        TSType::TSSymbolKeyword(_) => Some(arena.any()),
         TSType::TSNullKeyword(_) => Some(arena.null()),
         TSType::TSUndefinedKeyword(_) => Some(arena.undefined()),
         TSType::TSAnyKeyword(_) => Some(arena.any()),
@@ -1591,7 +1587,7 @@ pub fn resolve_object_members_with(
                 namespace.note_implicit_any_params(&call.params);
                 let params = resolve_params_with_any_fallback(&call.params, namespace, arena);
                 let return_type = match call.return_type.as_ref() {
-                    Some(annotation) => resolve_type_annotation(annotation, namespace, arena),
+                    Some(annotation) => signature_return(annotation, namespace, arena),
                     None => Some(arena.any()),
                 };
                 let type_params =
@@ -1615,7 +1611,7 @@ pub fn resolve_object_members_with(
                 namespace.note_implicit_any_params(&construct.params);
                 let params = resolve_params_with_any_fallback(&construct.params, namespace, arena);
                 let return_type = match construct.return_type.as_ref() {
-                    Some(annotation) => resolve_type_annotation(annotation, namespace, arena),
+                    Some(annotation) => signature_return(annotation, namespace, arena),
                     None => Some(arena.any()),
                 };
                 let type_params = resolve_function_type_params(
@@ -2042,5 +2038,19 @@ fn resolve_query_arm(
     match namespace.resolve(&name, arena) {
         Resolution::Resolved(type_id) => Some(type_id),
         Resolution::Circular | Resolution::NotFound => None,
+    }
+}
+
+// A library signature that returns `symbol` (`SymbolConstructor`'s call signature) would be left
+// unread, and the declaration with it, because there is no symbol type. It returns `any` there:
+// errors are lost, none invented. A `symbol` annotation elsewhere stays as it was.
+fn signature_return(
+    annotation: &TSTypeAnnotation,
+    namespace: &mut TypeNamespace,
+    arena: &mut TypeArena,
+) -> Option<TypeId> {
+    match annotation.type_annotation {
+        TSType::TSSymbolKeyword(_) => Some(arena.any()),
+        _ => resolve_type_annotation(annotation, namespace, arena),
     }
 }
