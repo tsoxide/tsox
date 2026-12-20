@@ -112,14 +112,23 @@ fn main() -> ExitCode {
 fn main_inner() -> ExitCode {
     // Decisions of the checker are logged under targets such as `tsox::globals`; nothing is
     // printed unless `TSOX_LOG` selects them (`TSOX_LOG=tsox::globals=debug`).
-    if env::var_os("TSOX_LOG").is_some() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    // `--explain-drops` shows, for every library declaration that could not be carried over, why
+    // (the part of its body that had no stable key). It reads cold, so nothing is replayed from a
+    // cache, and prints only the export and global-binding decisions.
+    let explain_drops = args.iter().any(|arg| arg == "--explain-drops");
+    if env::var_os("TSOX_LOG").is_some() || explain_drops {
+        let filter = if env::var_os("TSOX_LOG").is_some() {
+            tracing_subscriber::EnvFilter::from_env("TSOX_LOG")
+        } else {
+            tracing_subscriber::EnvFilter::new("tsox::export=debug,tsox::globals=debug")
+        };
         tracing_subscriber::fmt()
-            .with_env_filter(tracing_subscriber::EnvFilter::from_env("TSOX_LOG"))
+            .with_env_filter(filter)
             .with_writer(std::io::stderr)
             .without_time()
             .init();
     }
-    let args: Vec<String> = env::args().skip(1).collect();
 
     if args.iter().any(|arg| arg == "--version" || arg == "-V") {
         println!("tsox {}", env!("CARGO_PKG_VERSION"));
@@ -728,7 +737,7 @@ fn parse_options(args: &[String]) -> Option<Options> {
     let project = parse_project_arg(args)?;
     Some(Options {
         project,
-        flat: args.iter().any(|arg| arg == "--flat"),
+        flat: args.iter().any(|arg| arg == "--flat" || arg == "--explain-drops"),
         cycles: args.iter().any(|arg| arg == "--cycles"),
         partial: args.iter().any(|arg| arg == "--partial"),
         eager_libs: args.iter().any(|arg| arg == "--eager-libs"),
@@ -740,7 +749,12 @@ fn parse_options(args: &[String]) -> Option<Options> {
             && !args.iter().any(|arg| {
                 matches!(
                     arg.as_str(),
-                    "--flat" | "--no-incremental" | "--cycles" | "--partial" | "--eager-libs"
+                    "--flat"
+                        | "--no-incremental"
+                        | "--cycles"
+                        | "--partial"
+                        | "--eager-libs"
+                        | "--explain-drops"
                 )
             }),
         no_cycle_recheck: args.iter().any(|arg| arg == "--no-cycle-recheck"),
