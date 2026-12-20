@@ -3,19 +3,32 @@
 // `DOM_ONLY_GLOBALS` (names only the DOM-family files declare). Both are sorted.
 use std::{collections::BTreeSet, env, fs, path::Path};
 
-const DOM_FAMILY: [&str; 5] =
-    ["dom", "dom.iterable", "dom.asynciterable", "webworker.importscripts", "scripthost"];
+const DOM_FAMILY: [&str; 5] = [
+    "dom",
+    "dom.iterable",
+    "dom.asynciterable",
+    "webworker.importscripts",
+    "scripthost",
+];
 
 fn is_es(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix("es") else { return false };
+    let Some(rest) = name.strip_prefix("es") else {
+        return false;
+    };
     let year = rest.split('.').next().unwrap_or("");
-    matches!(year, "5" | "2015" | "2016" | "2017" | "2018" | "2019" | "2020") && !name.ends_with(".full")
+    matches!(
+        year,
+        "5" | "2015" | "2016" | "2017" | "2018" | "2019" | "2020"
+    ) && !name.ends_with(".full")
 }
 
 // The name a top-level declaration line introduces, if it is a type or a value declaration.
 fn declared(line: &str, types_only: bool) -> Option<&str> {
     let line = line.strip_prefix("declare ").unwrap_or(line);
-    let mut words = line.strip_prefix("abstract ").unwrap_or(line).split_whitespace();
+    let mut words = line
+        .strip_prefix("abstract ")
+        .unwrap_or(line)
+        .split_whitespace();
     let kind = words.next()?;
     let ok = match kind {
         "interface" | "type" | "class" | "enum" => true,
@@ -23,7 +36,9 @@ fn declared(line: &str, types_only: bool) -> Option<&str> {
         _ => false,
     };
     let name = words.next()?;
-    let end = name.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).unwrap_or(name.len());
+    let end = name
+        .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .unwrap_or(name.len());
     (ok && end > 0).then(|| &name[..end])
 }
 
@@ -49,7 +64,12 @@ fn main() {
     let (mut es_all, mut dom_all, mut types) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     for entry in fs::read_dir(dir).unwrap() {
         let file = entry.unwrap().file_name().into_string().unwrap();
-        let Some(stem) = file.strip_prefix("lib.").and_then(|f| f.strip_suffix(".d.ts")) else { continue };
+        let Some(stem) = file
+            .strip_prefix("lib.")
+            .and_then(|f| f.strip_suffix(".d.ts"))
+        else {
+            continue;
+        };
         let dom = DOM_FAMILY.contains(&stem);
         if !(dom || is_es(stem) || stem == "decorators" || stem == "decorators.legacy") {
             continue;

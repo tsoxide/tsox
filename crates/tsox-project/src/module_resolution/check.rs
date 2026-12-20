@@ -812,7 +812,7 @@ pub fn run_project(
                 .map(|(id, _)| *id)
                 .filter(|id| is_library(*id) && dom_family(*id))
                 .collect();
-            
+
             if !dom.is_empty() {
                 let es_units: Vec<(FileId, &UnitExports)> = provider_units
                     .iter()
@@ -2822,11 +2822,14 @@ impl ImportSource for ImportsOf<'_> {
 
     fn global_lost(&self, name: &str) -> Option<LostGlobal> {
         let globals = &self.project.globals;
-        globals.unmodelled_globals.contains(name).then(|| LostGlobal {
-            type_only: globals.unmodelled_type_names.contains(name)
-                && !globals.unmodelled_value_names.contains(name),
-            generics: globals.unmodelled_generics.get(name).cloned(),
-        })
+        globals
+            .unmodelled_globals
+            .contains(name)
+            .then(|| LostGlobal {
+                type_only: globals.unmodelled_type_names.contains(name)
+                    && !globals.unmodelled_value_names.contains(name),
+                generics: globals.unmodelled_generics.get(name).cloned(),
+            })
     }
 
     fn global_name_is_const(&self, name: &str) -> bool {

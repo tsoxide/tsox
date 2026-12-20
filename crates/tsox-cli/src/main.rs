@@ -737,7 +737,9 @@ fn parse_options(args: &[String]) -> Option<Options> {
     let project = parse_project_arg(args)?;
     Some(Options {
         project,
-        flat: args.iter().any(|arg| arg == "--flat" || arg == "--explain-drops"),
+        flat: args
+            .iter()
+            .any(|arg| arg == "--flat" || arg == "--explain-drops"),
         cycles: args.iter().any(|arg| arg == "--cycles"),
         partial: args.iter().any(|arg| arg == "--partial"),
         eager_libs: args.iter().any(|arg| arg == "--eager-libs"),
