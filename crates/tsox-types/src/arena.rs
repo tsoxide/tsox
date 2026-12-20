@@ -432,6 +432,15 @@ impl TypeArena {
     // behind it. An alias and an enum each get one of their own, so two declarations
     // never share a name by accident.
     /// The name a slot was allocated with, for logs.
+    /// The key and name of a prelude alias (`Awaited`, `Exclude`, ...) that the checker declared
+    /// itself because no library declaration was there to read. These have no position in any
+    /// file, so they are named by what they are: the same alias in every unit.
+    pub fn prelude_alias_key(&self, slot: DeclSlot) -> Option<(crate::keys::DeclKey, &str)> {
+        let name = self.slot_name(slot)?;
+        crate::prelude::alias(name)?;
+        Some((crate::keys::DeclKey::builtin(name), name))
+    }
+
     pub fn slot_name(&self, slot: DeclSlot) -> Option<&str> {
         self.decls.get(slot.0 as usize)?.name.as_deref()
     }

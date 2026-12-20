@@ -506,6 +506,13 @@ impl<'a, R: KeyResolver> Exporter<'a, R> {
                     bound,
                 }
             }
+            Type::Ref(slot)
+                if self.resolver.decl_key(*slot).is_none()
+                    && self.arena.prelude_alias_key(*slot).is_some()
+                    && self.arena.resolved_slot_body(*slot).is_none() =>
+            {
+                PNode::Prim(Prim::Any)
+            }
             Type::Ref(slot) if self.resolver.decl_key(*slot).is_none() => {
                 // No key to name it by: write out what it stands for, ending a cycle at `any`.
                 let body = self.arena.resolved_slot_body(*slot)?;
@@ -535,8 +542,13 @@ impl<'a, R: KeyResolver> Exporter<'a, R> {
                 }
             }
             Type::App(slot, args, body) => {
-                let key = self.resolver.decl_key(*slot)?;
-                let name = self.resolver.decl_name(*slot)?;
+                let (key, name) = match self.resolver.decl_key(*slot) {
+                    Some(key) => (key, self.resolver.decl_name(*slot)?),
+                    None => {
+                        let (key, name) = self.arena.prelude_alias_key(*slot)?;
+                        (key, name.to_string())
+                    }
+                };
                 let args = self.all(args)?;
                 // The body of an application made inside its own declaration is a reference
                 // still waiting for that declaration's body: it has no key. It stands for

@@ -348,6 +348,13 @@ impl<'a, R: KeyResolver> StableHasher<'a, R> {
             Type::Ref(slot) => match self.resolver.decl_key(*slot) {
                 Some(key) => NodeIn::DeclRef(key),
                 None => {
+                    // The declaration a prelude alias's own body names while it is being read:
+                    // the recursion ends there, as `any`.
+                    if self.arena.prelude_alias_key(*slot).is_some()
+                        && self.arena.resolved_slot_body(*slot).is_none()
+                    {
+                        return Some(hash_node(&NodeIn::Prim(Prim::Any)));
+                    }
                     let body = self.arena.resolved_slot_body(*slot)?;
                     if !self.unroll(*slot) {
                         return Some(hash_node(&NodeIn::Prim(Prim::Any)));
@@ -369,7 +376,10 @@ impl<'a, R: KeyResolver> StableHasher<'a, R> {
                 NodeIn::DeclRef(self.resolver.decl_key(origin)?)
             }
             Type::App(slot, args, _body) => {
-                let key = self.resolver.decl_key(*slot)?;
+                let key = self
+                    .resolver
+                    .decl_key(*slot)
+                    .or_else(|| self.arena.prelude_alias_key(*slot).map(|(key, _)| key))?;
                 let hs = self.all(args)?;
                 return Some(hash_node(&NodeIn::App(key, &hs)));
             }
