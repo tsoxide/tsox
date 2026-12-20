@@ -104,7 +104,9 @@ pub(super) fn own_namespace_members(
                     vec![inner.id.name.to_string()]
                 }
             };
-            out.entry(namespace.id.name.to_string()).or_default().extend(names);
+            out.entry(namespace.id.name.to_string())
+                .or_default()
+                .extend(names);
         }
     }
     out

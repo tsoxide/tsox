@@ -919,11 +919,20 @@ pub fn export_decl<R: KeyResolver>(
         for hash in hashes {
             bases_hash.raw128(hash.as_u128());
         }
-        bases.push(PBase { name: name.as_str().into(), args: args.into() });
+        bases.push(PBase {
+            name: name.as_str().into(),
+            args: args.into(),
+        });
     }
     Some(PortableDecl {
         key: input.key,
-        sig: sig_hash(input.kind, &bound_hashes, &default_hashes, body_hash, bases_hash.finish()),
+        sig: sig_hash(
+            input.kind,
+            &bound_hashes,
+            &default_hashes,
+            body_hash,
+            bases_hash.finish(),
+        ),
         kind: input.kind,
         name: input.name.into(),
         type_params: type_params.into(),

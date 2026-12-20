@@ -15,6 +15,7 @@
 // missing (the project driver does, when no configuration could be hiding it), and a name
 // missing from a partial module is still silent.
 
+use crate::namespace::Parked;
 use oxc_semantic::Scoping;
 use oxc_span::{GetSpan, Span};
 
@@ -165,8 +166,10 @@ fn bind_project_globals<'ast>(
         .iter()
         .cloned()
         .chain(
-            ["Array", "String", "Number", "Boolean", "BigInt", "Object", "Function", "Promise"]
-                .map(String::from),
+            [
+                "Array", "String", "Number", "Boolean", "BigInt", "Object", "Function", "Promise",
+            ]
+            .map(String::from),
         )
         .chain(own_interfaces.iter().cloned())
         .collect();
@@ -188,7 +191,11 @@ fn bind_project_globals<'ast>(
         let builtin = !source.requires_registered_global_types()
             && crate::lib_global_types::is_lib_global_type(&name);
         if local || builtin {
-            let why = if builtin { "built-in name" } else { "declared in this file" };
+            let why = if builtin {
+                "built-in name"
+            } else {
+                "declared in this file"
+            };
             tracing::debug!(target: "tsox::globals", %name, "not bound: {why}");
             continue;
         }
@@ -225,7 +232,7 @@ fn bind_extended_interface(
     if keys.len() < 2 {
         return;
     }
-    let hidden = hidden_global_name(name);
+    let hidden = Parked::Global.name(name);
     for key in interface_parts(source, keys) {
         bind_key_as(ctx, source, key, &hidden, None, true);
     }
@@ -318,14 +325,8 @@ pub(in crate::bridge) fn bind_base_global(
     name: &str,
 ) -> Option<String> {
     let source = ctx.imports?;
-    let hidden = format!("\u{1}base {name}");
-    let bound = |ctx: &mut CheckContext<'_, '_>| {
-        matches!(
-            ctx.namespace.resolve(&hidden, &mut ctx.arena),
-            crate::namespace::Resolution::Resolved(_)
-        )
-    };
-    if bound(ctx) {
+    let hidden = Parked::Base.name(name);
+    if parked_value(ctx, &hidden).is_some() {
         return Some(hidden);
     }
     let provider: &dyn DeclProvider = source;
@@ -333,14 +334,27 @@ pub(in crate::bridge) fn bind_base_global(
     if parts.is_empty() {
         return None;
     }
-    for key in parts {
-        bind_key_as(ctx, source, key, &hidden, None, true);
-    }
-    bound(ctx).then_some(hidden)
+    bind_parts_as(ctx, source, &parts, &hidden).map(|_| hidden)
 }
 
-pub(in crate::bridge) fn hidden_global_name(name: &str) -> String {
-    format!("\u{1}global {name}")
+/// Binds every part under the parked name, so they read as one interface, and reads it.
+fn bind_parts_as(
+    ctx: &mut CheckContext<'_, '_>,
+    source: &dyn ImportSource,
+    parts: &[DeclKey],
+    hidden: &str,
+) -> Option<crate::arena::TypeId> {
+    for &key in parts {
+        bind_key_as(ctx, source, key, hidden, None, true);
+    }
+    parked_value(ctx, hidden)
+}
+
+fn parked_value(ctx: &mut CheckContext<'_, '_>, hidden: &str) -> Option<crate::arena::TypeId> {
+    match ctx.namespace.resolve(hidden, &mut ctx.arena) {
+        crate::namespace::Resolution::Resolved(value) => Some(value),
+        _ => None,
+    }
 }
 
 // Problem: `interface G` declared in two script files (or in a `declare global` block) is one
@@ -359,7 +373,7 @@ pub(super) fn merge_own_global_interfaces<'ast>(
         return;
     }
     for name in super::declare::own_global_interface_names(program) {
-        let hidden = hidden_global_name(&name);
+        let hidden = Parked::Global.name(&name);
         if ctx
             .namespace
             .declared_type_param_arity(&name)
@@ -402,10 +416,11 @@ fn bind_global_name<'ast>(
     let provider: &dyn DeclProvider = source;
     if !has_unimportable_part(ctx, provider, &interface_parts(provider, keys)) {
         for &key in keys {
-            if provider
-                .decl(key)
-                .is_some_and(|d| d.kind.symbol_spaces().contains(crate::keys::SymbolSpaces::TYPE))
-            {
+            if provider.decl(key).is_some_and(|d| {
+                d.kind
+                    .symbol_spaces()
+                    .contains(crate::keys::SymbolSpaces::TYPE)
+            }) {
                 bind_key_as(ctx, source, key, name, None, type_only);
             }
         }
@@ -417,7 +432,11 @@ fn bind_global_name<'ast>(
 fn interface_parts(provider: &dyn DeclProvider, keys: &[DeclKey]) -> Vec<DeclKey> {
     keys.iter()
         .copied()
-        .filter(|&key| provider.decl(key).is_some_and(|d| d.kind == DeclKind::Interface))
+        .filter(|&key| {
+            provider
+                .decl(key)
+                .is_some_and(|d| d.kind == DeclKind::Interface)
+        })
         .collect()
 }
 
@@ -428,9 +447,11 @@ fn has_unimportable_part(
     parts: &[DeclKey],
 ) -> bool {
     parts.len() > 1
-        && parts
-            .iter()
-            .any(|&key| ctx.importer.import_decl(&mut ctx.arena, provider, key).is_none())
+        && parts.iter().any(|&key| {
+            ctx.importer
+                .import_decl(&mut ctx.arena, provider, key)
+                .is_none()
+        })
 }
 
 // Binds only the runtime/value side of a global name. Keeping this separate from the type
@@ -536,14 +557,9 @@ fn whole_interface_value(
     if !lost_part && parts.len() <= 1 {
         return first;
     }
-    let hidden = format!("\u{1}merged {type_name}");
+    let hidden = Parked::Merged.name(&type_name);
     if !lost_part && all_importable(ctx, provider, &parts) {
-        for &key in &parts {
-            bind_key_as(ctx, source, key, &hidden, None, true);
-        }
-        if let crate::namespace::Resolution::Resolved(merged) =
-            ctx.namespace.resolve(&hidden, &mut ctx.arena)
-        {
+        if let Some(merged) = bind_parts_as(ctx, source, &parts, &hidden) {
             tracing::debug!(
                 target: "tsox::globals", %name, %type_name, parts = parts.len(),
                 "value is the merged interface",
@@ -563,9 +579,11 @@ fn all_importable(
     provider: &dyn DeclProvider,
     parts: &[DeclKey],
 ) -> bool {
-    parts
-        .iter()
-        .all(|&key| ctx.importer.import_decl(&mut ctx.arena, provider, key).is_some())
+    parts.iter().all(|&key| {
+        ctx.importer
+            .import_decl(&mut ctx.arena, provider, key)
+            .is_some()
+    })
 }
 
 // Problem: the value of a namespace written over several files (`Intl`) holds a variable per

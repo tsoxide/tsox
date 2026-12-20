@@ -1291,7 +1291,8 @@ fn collect_in<'ast>(
     // order they were asked in.
     let mut unread: Vec<usize> = (0..items.len())
         .filter(|&i| {
-            items[i].index == 0 && matches!(items[i].node, Node::Interface | Node::Alias | Node::Class)
+            items[i].index == 0
+                && matches!(items[i].node, Node::Interface | Node::Alias | Node::Class)
         })
         .collect();
     for _ in 0..4 {
@@ -1662,8 +1663,14 @@ fn first_unkeyed(
                     format!(
                         "an unnamed declaration ({:?} {slot:?}, origin {:?}, {})",
                         self.arena.slot_name(slot),
-                        self.arena.app_origin(slot).and_then(|o| self.arena.slot_name(o)),
-                        format!("{}; {}", self.arena.describe_app_base(slot), self.arena.describe_slot_body(slot))
+                        self.arena
+                            .app_origin(slot)
+                            .and_then(|o| self.arena.slot_name(o)),
+                        format!(
+                            "{}; {}",
+                            self.arena.describe_app_base(slot),
+                            self.arena.describe_slot_body(slot)
+                        )
                     )
                 });
                 *self.first.borrow_mut() = Some(format!("`{name}`, which has no key"));
@@ -1676,7 +1683,10 @@ fn first_unkeyed(
         fn type_param_key(&self, id: TypeParameterId) -> Option<TypeParamKey> {
             let key = self.inner.type_param_key(id);
             if key.is_none() && self.first.borrow().is_none() {
-                *self.first.borrow_mut() = Some(format!("a type parameter with no key ({id:?}, infer binder: {})", self.inner.infer_binder(id).is_some()));
+                *self.first.borrow_mut() = Some(format!(
+                    "a type parameter with no key ({id:?}, infer binder: {})",
+                    self.inner.infer_binder(id).is_some()
+                ));
             }
             key
         }
@@ -1684,11 +1694,18 @@ fn first_unkeyed(
             self.inner.infer_binder(id)
         }
     }
-    let wrapper = First { arena, inner: resolver, first: std::cell::RefCell::new(None) };
+    let wrapper = First {
+        arena,
+        inner: resolver,
+        first: std::cell::RefCell::new(None),
+    };
     let mut hasher = crate::stable_walk::StableHasher::new(arena, &wrapper);
     if let Some(own) = own {
         hasher = hasher.for_declaration(own);
     }
     let _ = hasher.hash(body);
-    wrapper.first.into_inner().unwrap_or_else(|| "something the walk cannot write".into())
+    wrapper
+        .first
+        .into_inner()
+        .unwrap_or_else(|| "something the walk cannot write".into())
 }

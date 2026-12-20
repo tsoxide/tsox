@@ -122,6 +122,35 @@ pub struct InterfacePropertyIssue {
     pub related_span: Option<Span>,
 }
 
+/// The names a namespace keeps for its own bookkeeping. A program cannot write one (they start
+/// with a control character), and they stay out of listings and of the "not registered" trace.
+/// Each holds every library part of one global interface, joined:
+/// - `Global`: the project's copies, parked by the global binder until the file's own
+///   declarations exist and can be joined with them;
+/// - `Merged`: the library's parts, for a value whose type is a multi-part interface;
+/// - `Base`: the library's parts, for a member an interface's base gained in another file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Parked {
+    Global,
+    Merged,
+    Base,
+}
+
+impl Parked {
+    pub fn name(self, interface: &str) -> String {
+        let tag = match self {
+            Self::Global => "global",
+            Self::Merged => "merged",
+            Self::Base => "base",
+        };
+        format!("\u{1}{tag} {interface}")
+    }
+
+    pub fn is_parked(name: &str) -> bool {
+        name.starts_with('\u{1}')
+    }
+}
+
 pub struct TypeNamespace<'a> {
     // The file whose names this namespace resolves. Every generic parameter the
     // namespace declares carries it (see TypeParameterId), so two files checked against
@@ -1859,7 +1888,7 @@ impl<'a> TypeNamespace<'a> {
             None => {
                 // A hidden name is asked for to see whether a project copy was parked under
                 // it; having none is the usual answer, not a failure.
-                if !name.starts_with('\u{1}') {
+                if !Parked::is_parked(name) {
                     tracing::debug!(
                         target: "tsox::members", %name, %registered, scope = ?self.scope,
                         "no declaration is registered under this name",

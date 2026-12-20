@@ -224,8 +224,10 @@ fn lookup_with_augmentation(
         Type::Mapped(mapped)
             if mapped.name_type.is_none()
                 && matches!(mapped.optional, crate::types::MappedModifier::Keep)
-                && matches!(mapped.source.map(|s| ctx.arena.get(s)),
-                    Some(Type::GenericParameter(_, _, Some(_)))) =>
+                && matches!(
+                    mapped.source.map(|s| ctx.arena.get(s)),
+                    Some(Type::GenericParameter(_, _, Some(_)))
+                ) =>
         {
             let Some(Type::GenericParameter(_, _, Some(constraint))) =
                 mapped.source.map(|s| ctx.arena.get(s).clone())
@@ -261,7 +263,7 @@ fn lookup_with_augmentation(
             &mut ctx.arena,
         )
         .or_else(|| {
-            let hidden = crate::bridge::imports::hidden_global_name(interface);
+            let hidden = crate::namespace::Parked::Global.name(interface);
             ctx.namespace.augmentation_member_on(
                 &hidden,
                 property_name,
@@ -886,12 +888,23 @@ fn lookup_through_bases(
     }
     let (slot, bindings) = if let Some(base) = ctx.arena.app_base_of(type_id) {
         let (slot, _) = ctx.arena.decl_parts(base)?;
-        let parameters = ctx.arena.decl_params(base).map(<[_]>::to_vec).unwrap_or_default();
-        let arguments = ctx.arena.app_parts(type_id).map(|(_, a)| a.to_vec()).unwrap_or_default();
+        let parameters = ctx
+            .arena
+            .decl_params(base)
+            .map(<[_]>::to_vec)
+            .unwrap_or_default();
+        let arguments = ctx
+            .arena
+            .app_parts(type_id)
+            .map(|(_, a)| a.to_vec())
+            .unwrap_or_default();
         if parameters.len() != arguments.len() {
             return None;
         }
-        (slot, parameters.into_iter().zip(arguments).collect::<Vec<_>>())
+        (
+            slot,
+            parameters.into_iter().zip(arguments).collect::<Vec<_>>(),
+        )
     } else {
         (ctx.arena.slot_of(type_id)?, Vec::new())
     };
@@ -900,11 +913,7 @@ fn lookup_through_bases(
         let base_arguments: Vec<TypeId> = base_arguments
             .into_iter()
             .map(|argument| {
-                crate::semantic::substitute_bound_type_params(
-                    &mut ctx.arena,
-                    argument,
-                    &bindings,
-                )
+                crate::semantic::substitute_bound_type_params(&mut ctx.arena, argument, &bindings)
             })
             .collect();
         let Some(hidden) = crate::bridge::imports::bind_base_global(ctx, &name) else {

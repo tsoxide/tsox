@@ -136,7 +136,7 @@ pub fn reduce_mapped(arena: &mut TypeArena, mapped: crate::types::MappedType) ->
             .any(|m| matches!(arena.get(*m), Type::Number))
     {
         let readonly = false;
-        let mut signature = |arena: &mut TypeArena, key| crate::types::IndexSignature {
+        let signature = |arena: &mut TypeArena, key| crate::types::IndexSignature {
             key_name: "key".into(),
             value: substitute_bound_type_params(arena, mapped.value, &[(mapped.key, key)]),
             readonly,

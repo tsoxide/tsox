@@ -371,7 +371,10 @@ impl ImportSource for RecordingImports<'_> {
 
     fn global_lost(&self, name: &str) -> Option<LostGlobal> {
         let answer = self.inner.global_lost(name);
-        self.note(|| ProbeCall::GlobalLost(name.to_string()), || fp_hashed(&answer));
+        self.note(
+            || ProbeCall::GlobalLost(name.to_string()),
+            || fp_hashed(&answer),
+        );
         answer
     }
 
