@@ -1229,6 +1229,15 @@ impl TypeArena {
     }
 
     /// For diagnostics: the body a declaration slot resolved to, as text.
+    /// The body of a declaration that has been read, for one that has no stable key and is
+    /// written out as what it stands for.
+    pub fn resolved_slot_body(&self, slot: DeclSlot) -> Option<TypeId> {
+        match self.decls.get(slot.0 as usize).map(|d| &d.state) {
+            Some(DeclState::Resolved(body)) => Some(*body),
+            _ => None,
+        }
+    }
+
     pub fn describe_slot_body(&self, slot: DeclSlot) -> String {
         match self.decls.get(slot.0 as usize).map(|d| &d.state) {
             Some(DeclState::Resolved(body)) => {

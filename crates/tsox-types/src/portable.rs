@@ -506,6 +506,19 @@ impl<'a, R: KeyResolver> Exporter<'a, R> {
                     bound,
                 }
             }
+            Type::Ref(slot) if self.resolver.decl_key(*slot).is_none() => {
+                // No key to name it by: write out what it stands for, ending a cycle at `any`.
+                let body = self.arena.resolved_slot_body(*slot)?;
+                if !self.full.unroll(*slot) {
+                    PNode::Prim(Prim::Any)
+                } else {
+                    self.ident.unroll(*slot);
+                    let at = self.emit(body);
+                    self.ident.roll_back();
+                    self.full.roll_back();
+                    return at;
+                }
+            }
             Type::Ref(slot) => PNode::DeclRef {
                 key: self.resolver.decl_key(*slot)?,
                 name: self.resolver.decl_name(*slot)?.into(),
