@@ -1103,6 +1103,28 @@ impl<'a> TypeNamespace<'a> {
         parts
     }
 
+    /// True for an interface whose only part is the library's plain
+    /// `readonly [Symbol.toStringTag]: string`. It is left unread on purpose (see
+    /// `type_annotation`), the real members being in another unit, so not reading it loses
+    /// nothing and must not count as a lost declaration.
+    pub fn is_string_tag_only(&self, name: &str) -> bool {
+        use oxc_ast::ast::{TSSignature, TSType};
+        let Some(DeclKind::Interface(decl)) = self.entries.get(name).map(|entry| entry.kind) else {
+            return false;
+        };
+        if self.merged_interface_parts.contains_key(name) {
+            return false;
+        }
+        let [TSSignature::TSPropertySignature(property)] = &decl.body.body[..] else {
+            return false;
+        };
+        crate::type_annotation::well_known_symbol_key(&property.key)
+            .is_some_and(|key| key == "@@toStringTag")
+            && property.type_annotation.as_ref().is_some_and(|annotation| {
+                matches!(annotation.type_annotation, TSType::TSStringKeyword(_))
+            })
+    }
+
     pub fn declared_type_param_decl(
         &self,
         name: &str,

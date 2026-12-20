@@ -193,6 +193,10 @@ pub fn resolve_ts_type(
         TSType::TSStringKeyword(_) => Some(arena.string()),
         TSType::TSBooleanKeyword(_) => Some(arena.boolean()),
         TSType::TSBigIntKeyword(_) => Some(arena.bigint()),
+        // There is no symbol type: it reads as `any`, which loses errors and invents none. Left
+        // unread it dropped every library member that mentions one (`SymbolConstructor`, then
+        // `Symbol` and the `toStringTag` part of `Map` and `Set` with it).
+        TSType::TSSymbolKeyword(_) => Some(arena.any()),
         TSType::TSNullKeyword(_) => Some(arena.null()),
         TSType::TSUndefinedKeyword(_) => Some(arena.undefined()),
         TSType::TSAnyKeyword(_) => Some(arena.any()),

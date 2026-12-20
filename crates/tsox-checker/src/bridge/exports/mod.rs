@@ -1356,7 +1356,7 @@ fn collect_in<'ast>(
         }
         match built.and_then(|p| register(&mut keys, ctx, p)) {
             Some(p) => pending.push(p),
-            None if exported => {
+            None if exported && !ctx.namespace.is_string_tag_only(&item.name) => {
                 tracing::debug!(
                     target: "tsox::export", name = %item.name, kind = ?item.kind, index = item.index,
                     "dropped: its type could not be built or given a key",
