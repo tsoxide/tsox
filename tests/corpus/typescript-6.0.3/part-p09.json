@@ -202,7 +202,7 @@
 "conformance__node__nodePackageSelfName/index.ts": {"v":"MATCH","lines":[]},
 "conformance__node__nodePackageSelfNameScoped/index.ts": {"v":"MATCH","lines":[]},
 "conformance__nonjsExtensions__declarationFileForHtmlFileWithinDeclarationFile/component.d.html.ts": {"v":"MATCH","lines":[]},
-"conformance__nonjsExtensions__declarationFileForHtmlFileWithinDeclarationFile/main.ts": {"v":"FALSE POSITIVE","lines":[{"line":3,"result":"fp","tsox":["TS2339 Property 'HTML5Element' does not exist on type '{}'."],"tsc":[]},{"line":5,"result":"fp","tsox":["TS2339 Property 'default' does not exist on type '{}'."],"tsc":[]},{"line":6,"result":"fp","tsox":["TS2339 Property 'blogPost' does not exist on type '{}'."],"tsc":[]}]},
+"conformance__nonjsExtensions__declarationFileForHtmlFileWithinDeclarationFile/main.ts": {"v":"FALSE POSITIVE","lines":[{"line":5,"result":"fp","tsox":["TS2339 Property 'default' does not exist on type '{ HTML5Element: new () => HTML5Element; blogPost: Element; }'."],"tsc":[]}]},
 "conformance__nonjsExtensions__declarationFileForHtmlImport/component.d.html.ts": {"v":"MATCH","lines":[]},
 "conformance__nonjsExtensions__declarationFileForHtmlImport/file.ts": {"v":"GAP","lines":[{"line":1,"result":"gap","tsox":[],"tsc":["TS6263 Module './component.html' was resolved to '/tmp/rsfetch/typescript-6.0.3/part-p09/conformance__nonjsExtensions__declarationFileForHtmlImport/component.d.html.ts', but '--allowArbitraryExtensions' is not set."]}]},
 "conformance__nonjsExtensions__declarationFileForJsonImport/data.d.json.ts": {"v":"MATCH","lines":[]},
