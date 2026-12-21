@@ -3474,12 +3474,12 @@ fn records_for(
 
 /// Whether this run keeps effect records. A cached unit cannot carry them, so the experiment
 /// runs without the cache.
-#[cfg(feature = "insight-effects")]
+#[cfg(all(feature = "snapshot", feature = "insight-effects"))]
 fn records_on() -> bool {
     tsox_checker::bridge::experiments::enabled()
 }
 
-#[cfg(not(feature = "insight-effects"))]
+#[cfg(all(feature = "snapshot", not(feature = "insight-effects")))]
 fn records_on() -> bool {
     false
 }

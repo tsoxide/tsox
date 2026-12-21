@@ -1339,17 +1339,6 @@ fn affected_section(
     Some((section, range))
 }
 
-/// The words a reader sees for a verdict. A function that is not known to be pure is never
-/// labelled as having no side effects: "no known side effects" is all the layer can claim.
-#[cfg(feature = "experimental")]
-fn verdict_label(verdict: tsox::Verdict) -> &'static str {
-    match verdict {
-        tsox::Verdict::Effectful => "has side effects",
-        tsox::Verdict::NoKnownEffects => "no known side effects",
-        tsox::Verdict::Unknown => "side effects unknown",
-    }
-}
-
 fn file_name_of(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -1421,13 +1410,16 @@ mod watch_tests {
     #[cfg(feature = "experimental")]
     #[test]
     fn a_verdict_is_never_labelled_as_having_no_side_effects_unless_nothing_is_known() {
-        assert_eq!(verdict_label(tsox::Verdict::Effectful), "has side effects");
         assert_eq!(
-            verdict_label(tsox::Verdict::NoKnownEffects),
+            record_label(tsox::EffectVerdict::Effectful),
+            "has side effects"
+        );
+        assert_eq!(
+            record_label(tsox::EffectVerdict::NoKnownEffects),
             "no known side effects"
         );
         assert_eq!(
-            verdict_label(tsox::Verdict::Unknown),
+            record_label(tsox::EffectVerdict::Unknown),
             "side effects unknown"
         );
     }
