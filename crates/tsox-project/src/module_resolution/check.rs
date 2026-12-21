@@ -2454,6 +2454,8 @@ pub struct UnitExports {
     pub names: Arc<Vec<(String, DeclKey)>>,
     // The effect record of each exported declaration that has one (see UnitOutput::export_effects).
     pub effects: Arc<Vec<(DeclKey, tsox_types::portable::ExportEffects)>>,
+    // The effect record of every named function of the file, exported or not, by its name.
+    pub function_effects: Arc<Vec<(String, tsox_types::portable::ExportEffects)>>,
     pub decls: Vec<Arc<PortableDecl>>,
     // Whether `names` is the module's whole export list (see UnitOutput).
     pub complete: bool,
@@ -3043,6 +3045,7 @@ fn check_file(project: &Project<'_>, worker: &mut Worker, id: FileId) -> Checked
                             &output.export_effects,
                         );
                         unit_exports = Some(UnitExports {
+                            function_effects: Arc::new(output.export_effects.clone()),
                             effects: Arc::new(effects),
                             names: Arc::new(output.export_names),
                             decls: output.exports.into_iter().map(Arc::new).collect(),

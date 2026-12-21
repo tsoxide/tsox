@@ -1330,37 +1330,6 @@ impl<'a> Visit<'a> for Collector<'_> {
     }
 }
 
-/// One named function's verdict, as an editor shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FunctionVerdict {
-    pub name: String,
-    /// Where the function's declaration starts in the source.
-    pub start: u32,
-    pub verdict: Verdict,
-}
-
-/// The verdict of every named function in one file, read from that file alone. A call into
-/// another file is not followed here, so such a function is unknown unless it has a finding of
-/// its own.
-pub fn function_verdicts(source: &str, file_name: &str) -> Vec<FunctionVerdict> {
-    let allocator = oxc_allocator::Allocator::default();
-    let source_type =
-        oxc_span::SourceType::from_path(file_name).unwrap_or_else(|_| oxc_span::SourceType::ts());
-    let parsed = oxc_parser::Parser::new(&allocator, source, source_type).parse();
-    let semantic = oxc_semantic::SemanticBuilder::new()
-        .build(&parsed.program)
-        .semantic;
-    function_summaries(source, &parsed.program, semantic.scoping())
-        .into_iter()
-        .filter(|summary| !summary.name.starts_with('('))
-        .map(|summary| FunctionVerdict {
-            name: summary.name,
-            start: summary.start,
-            verdict: summary.verdict,
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2106,17 +2075,6 @@ mod tests {
             assert_eq!(effect_from_code(code), effect, "{code:?}");
         }
         assert_eq!(effect_code(Effect::Call(CallEffect::Clock)), None);
-    }
-
-    #[test]
-    fn function_verdicts_name_each_function_with_its_verdict() {
-        let verdicts = function_verdicts(
-            "function a() {\n  console.log(1);\n}\nfunction b() {\n  return 1;\n}\n",
-            "x.ts",
-        );
-        let verdict_of = |name: &str| verdicts.iter().find(|v| v.name == name).unwrap().verdict;
-        assert_eq!(verdict_of("a"), Verdict::Effectful);
-        assert_eq!(verdict_of("b"), Verdict::NoKnownEffects);
     }
 }
 

@@ -31,8 +31,8 @@ pub use keys::{
 };
 pub use line_index::LineIndex;
 pub use portable::{
-    DeclProvider, GlobalNamespace, ImportSource, ModuleExports, PNode, PParam, PProp, PTypeParam,
-    PortableDecl, PortableType,
+    DeclProvider, EffectCode, EffectVerdict, ExportEffects, GlobalNamespace, ImportSource,
+    ModuleExports, PNode, PParam, PProp, PTypeParam, PortableDecl, PortableType,
 };
 pub use stable_hash::Prim;
 pub use stack_guard::with_deep_stack;
@@ -287,4 +287,4 @@ mod options_tests {
 }
 
 #[cfg(feature = "experimental")]
-pub use tsox_checker::bridge::experiments::{FunctionVerdict, Verdict, function_verdicts};
+pub use tsox_checker::bridge::experiments::Verdict;

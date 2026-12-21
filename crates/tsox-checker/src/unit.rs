@@ -669,16 +669,8 @@ fn mentions_unresolved_type(d: &Diagnostic) -> bool {
     false
 }
 
-#[cfg(feature = "insight-effects")]
 fn export_records(
     metrics: &crate::bridge::CheckMetrics,
 ) -> Vec<(String, tsox_types::portable::ExportEffects)> {
     metrics.export_effects.clone()
-}
-
-#[cfg(not(feature = "insight-effects"))]
-fn export_records(
-    _metrics: &crate::bridge::CheckMetrics,
-) -> Vec<(String, tsox_types::portable::ExportEffects)> {
-    Vec::new()
 }

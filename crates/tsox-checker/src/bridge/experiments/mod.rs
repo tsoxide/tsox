@@ -569,4 +569,4 @@ pub fn enabled() -> bool {
     })
 }
 
-pub use effects::{FunctionVerdict, Verdict, function_verdicts};
+pub use effects::Verdict;

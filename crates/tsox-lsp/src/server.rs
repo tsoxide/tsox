@@ -794,33 +794,18 @@ impl LanguageServer for Backend {
         }
     }
 
-    /// Each function's verdict, shown after its name. A verdict is read from this file alone.
+    /// Each function's verdict, shown after its name. The verdict is the one the project's last
+    /// check gave, so a call into another file is judged by what that file does.
     #[cfg(feature = "experimental")]
     async fn inlay_hint(&self, params: InlayHintParams) -> Result<Option<Vec<InlayHint>>> {
         let Some((path, text)) = self.document(&params.text_document.uri) else {
             return Ok(None);
         };
-        let index = crate::text::LineMap::new(&text);
-        let hints = tsox::function_verdicts(&text, &file_name_of(&path))
-            .into_iter()
-            .map(|function| {
-                let start = function.start as usize;
-                let name_end = text[start..]
-                    .find(&function.name)
-                    .map_or(start, |at| start + at + function.name.len());
-                InlayHint {
-                    position: index.position(&text, name_end),
-                    label: InlayHintLabel::String(format!(": {}", verdict_label(function.verdict))),
-                    kind: None,
-                    text_edits: None,
-                    tooltip: None,
-                    padding_left: Some(true),
-                    padding_right: None,
-                    data: None,
-                }
-            })
-            .collect();
-        Ok(Some(hints))
+        let inner = Arc::clone(&self.inner);
+        let hints = tokio::task::spawn_blocking(move || inlay_hints(&inner, &path, &text))
+            .await
+            .unwrap_or(None);
+        Ok(hints)
     }
 
     /// Each top-level function gets a lens: how many files a change to it reaches, and the errors
@@ -1235,6 +1220,48 @@ impl LanguageServer for Backend {
 }
 
 /// The file name of a path, which decides the dialect.
+/// The inlay hints of a file: one per named function that the project's last check has a record for.
+#[cfg(feature = "experimental")]
+fn inlay_hints(inner: &Inner, path: &Path, text: &str) -> Option<Vec<InlayHint>> {
+    let records = inner.queries()?.function_records(path)?;
+    let items = tsox::inspect::items_of_source(text, &file_name_of(path)).ok()?;
+    let index = LineMap::new(text);
+    Some(
+        records
+            .into_iter()
+            .filter_map(|(name, record)| {
+                let item = items.iter().find(|item| {
+                    matches!(item.kind, tsox::inspect::ItemKind::Function)
+                        && item.path.len() == 1
+                        && item.path[0].as_ref() == name
+                })?;
+                let start = item.span.0 as usize;
+                let at = text.get(start..)?.find(&name)? + start + name.len();
+                Some(InlayHint {
+                    position: index.position(text, at),
+                    label: InlayHintLabel::String(format!(": {}", record_label(record.verdict))),
+                    kind: None,
+                    text_edits: None,
+                    tooltip: None,
+                    padding_left: Some(true),
+                    padding_right: None,
+                    data: None,
+                })
+            })
+            .collect(),
+    )
+}
+
+/// The words of a record's verdict, as a reader sees them.
+#[cfg(feature = "experimental")]
+fn record_label(verdict: tsox::EffectVerdict) -> &'static str {
+    match verdict {
+        tsox::EffectVerdict::Effectful => "has side effects",
+        tsox::EffectVerdict::NoKnownEffects => "no known side effects",
+        tsox::EffectVerdict::Unknown => "side effects unknown",
+    }
+}
+
 /// The lens for each top-level function of a file.
 fn file_lenses(inner: &Inner, path: &Path, text: &str, uri: &str) -> Option<Vec<CodeLens>> {
     let items = tsox::inspect::items_of_source(text, &file_name_of(path)).ok()?;

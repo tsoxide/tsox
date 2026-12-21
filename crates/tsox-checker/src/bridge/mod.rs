@@ -77,8 +77,7 @@ pub struct CheckMetrics {
     #[cfg(feature = "insight-effects")]
     /// Experiment: for each value import, the local name's position and the exporting declarations.
     pub import_origins: Vec<(u32, Vec<crate::keys::DeclKey>)>,
-    #[cfg(feature = "insight-effects")]
-    /// Experiment: the effect record of each exported function, by its name.
+    /// The effect record of each named function, by its name. Empty unless the effect layer ran.
     pub export_effects: Vec<(String, tsox_types::portable::ExportEffects)>,
 }
 
@@ -552,7 +551,6 @@ fn publish(ctx: &mut CheckContext<'_, '_>) -> (Vec<Diagnostic>, CheckMetrics) {
         typed_calls: std::mem::take(&mut ctx.typed_calls),
         #[cfg(feature = "insight-effects")]
         import_origins: std::mem::take(&mut ctx.import_origins),
-        #[cfg(feature = "insight-effects")]
         export_effects: std::mem::take(&mut ctx.export_effects),
     };
     tracing::info!(

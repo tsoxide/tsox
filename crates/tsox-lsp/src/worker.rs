@@ -23,7 +23,9 @@ use tokio::sync::mpsc::UnboundedSender;
 use tower_lsp_server::ls_types::{
     Diagnostic as LspDiagnostic, DiagnosticSeverity, Position, Range,
 };
-use tsox::{CancelToken, CheckStats, FileId, FileOutcome, IncrementalProject, TypeAtOffset};
+use tsox::{
+    CancelToken, CheckStats, ExportEffects, FileId, FileOutcome, IncrementalProject, TypeAtOffset,
+};
 
 use crate::convert::{self, SOURCE};
 use crate::paths::canonical_or_same;
@@ -86,6 +88,10 @@ enum Query {
         /// if the worker holds that same version.
         version: Option<i32>,
         reply: std::sync::mpsc::Sender<Option<TypeAtOffset>>,
+    },
+    FunctionRecords {
+        path: PathBuf,
+        reply: std::sync::mpsc::Sender<Option<Vec<(String, ExportEffects)>>>,
     },
 }
 
@@ -164,6 +170,25 @@ impl Queries {
         answer.recv().ok()
     }
 
+    /// The effect record of each named function in the file at `path`, as the project's last finished
+    /// check computed it, with the records of the files it imports. Waits for a check in progress, as
+    /// `type_at` does. `None` when the record is not current or the worker has stopped.
+    pub fn function_records(&self, path: &Path) -> Option<Vec<(String, ExportEffects)>> {
+        let (reply, answer) = std::sync::mpsc::channel();
+        {
+            let mut state = self.shared.lock();
+            if state.closed {
+                return None;
+            }
+            state.queries.push_back(Query::FunctionRecords {
+                path: path.to_path_buf(),
+                reply,
+            });
+            self.shared.ready.notify_one();
+        }
+        answer.recv().ok().flatten()
+    }
+
     /// The type at `offset` of the file at `path`, as the project's last finished check sees
     /// it (see `IncrementalProject::type_at`). Waits for a check in progress, and for the
     /// next one if a newer change overtakes it. `None` when nothing typed is there, the file
@@ -191,6 +216,14 @@ impl Queries {
     }
 }
 
+/// Turns the effect layer on for the checks of this process. Set before the worker thread starts.
+#[cfg(feature = "experimental")]
+fn enable_effect_layer() {
+    // SAFETY: called once, from `Worker::spawn`, before the worker thread that runs the checks is
+    // started; nothing else in this crate writes the environment.
+    unsafe { std::env::set_var("TSOX_EFFECTS", "1") };
+}
+
 /// The handle the server keeps. Dropping it stops the thread.
 pub struct Worker {
     shared: Arc<Shared>,
@@ -201,6 +234,11 @@ impl Worker {
     /// Starts the thread. `root` is the workspace folder, if the client gave one: a
     /// `tsconfig.json` in it defines the project.
     pub fn spawn(root: Option<PathBuf>, events: UnboundedSender<Event>) -> io::Result<Self> {
+        // The effect layer runs on every check, so each file keeps the records the editor reads.
+        #[cfg(feature = "experimental")]
+        {
+            enable_effect_layer();
+        }
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 commands: VecDeque::new(),
@@ -396,6 +434,16 @@ impl Engine {
                     None => Vec::new(),
                 };
                 let _ = reply.send(files);
+            }
+            Query::FunctionRecords { path, reply } => {
+                let found = self.project.as_ref().and_then(|(project, _)| {
+                    catch_unwind(AssertUnwindSafe(|| {
+                        project.function_records(&canonical_or_same(&path))
+                    }))
+                    .ok()
+                    .flatten()
+                });
+                let _ = reply.send(found);
             }
             Query::TypeAt {
                 path,

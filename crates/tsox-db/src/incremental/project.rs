@@ -2087,6 +2087,36 @@ impl IncrementalProject {
         )
     }
 
+    /// The effect record of each named function in `path`, as the project's last finished check of
+    /// its component computed it, with the records of the files it imports. `None` when that check
+    /// is not current, or the file is not in the project.
+    pub fn function_records(
+        &self,
+        path: &Path,
+    ) -> Option<Vec<(String, tsox_types::portable::ExportEffects)>> {
+        let bundle = self
+            .db
+            .current_project()
+            .and_then(|data| data.downcast::<Bundle>().ok())?;
+        let index = *bundle
+            .file_by_key
+            .get(&path_key(Some(&canonical(&*self.host, path))))?;
+        let id = FileId::new(index);
+        let unit = *bundle.file_scc.get(index as usize)?;
+        let generation = bundle.generation.load(Ordering::SeqCst);
+        if bundle.verified[unit].load(Ordering::SeqCst) != generation {
+            return None;
+        }
+        let output = bundle.outputs[unit]
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .upgrade()?;
+        let members = &bundle.graph.sccs()[unit];
+        let position = members.iter().position(|member| *member == id)?;
+        let checked = output.result.files.get(position)?;
+        Some(checked.1.as_ref()?.function_effects.as_ref().clone())
+    }
+
     /// Turns off checking a settled cycle by its changed files alone: with `enabled` false every
     /// edit to a cycle checks the whole cycle from the start, as a cold check does. The result
     /// of a changed file's check is only the same as a cold one when the cycle has a single
