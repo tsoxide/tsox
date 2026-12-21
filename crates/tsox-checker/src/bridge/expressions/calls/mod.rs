@@ -1226,8 +1226,12 @@ fn check_callable(
     // Not for a call whose every type parameter is constrained and mentioned by no parameter: that
     // is a type guard overload (`filter<S extends T>(p: (v: T) => v is S): S[]`, the guard erased
     // to `boolean`), which tsc only considers for a callback that is a guard. The constraint
-    // decides it instead.
-    let guard_only = !function_type.params.is_empty()
+    // decides it instead. A call with no callback has no guard to erase: `querySelector<E
+    // extends Element>(s: string): E | null` takes E from where its result goes.
+    let guard_only = function_type
+        .params
+        .iter()
+        .any(|p| matches!(ctx.arena.get(p.type_id), Type::Function(_)))
         && !function_type.type_params.is_empty()
         && function_type.type_params.iter().all(|tp| {
             tp.constraint.is_some()
@@ -1238,7 +1242,7 @@ fn check_callable(
         });
     if let Some(expected) = return_context
         && !guard_only
-        && !GenericSolver::contains_type_param(&ctx.arena, expected)
+        && !GenericSolver::mentions_any_param(&ctx.arena, expected, &declared_param_ids)
         && GenericSolver::contains_type_param(&ctx.arena, function_type.return_type)
     {
         inference.infer_argument_with_priority(

@@ -28,6 +28,29 @@ pub fn substitute_bound_type_params(
     substitute_impl(arena, type_id, bindings, true)
 }
 
+// Nothing changes when every free parameter of the type is bound to itself, or, with unbound
+// ones left alone, is not bound at all. A call binds every ambient parameter of its scope to
+// itself, and a DOM interface mentions several: walking its whole graph to change nothing cost
+// seconds a call. Asked of every node the walk reaches, it also keeps a walk for one parameter
+// out of the parts of the graph that never mention it.
+fn substitution_is_noop(
+    arena: &TypeArena,
+    type_id: TypeId,
+    bindings: &[(crate::types::TypeParameterId, TypeId)],
+    keep_unbound: bool,
+) -> bool {
+    free_generic_params(arena, type_id)
+        .iter()
+        .all(
+            |&(parameter, _)| match bindings.iter().find(|&&(bound, _)| bound == parameter) {
+                Some(&(_, to)) => {
+                    matches!(arena.raw(to), Type::GenericParameter(own, _, _) if *own == parameter)
+                }
+                None => keep_unbound,
+            },
+        )
+}
+
 pub(super) fn substitute_impl(
     arena: &mut TypeArena,
     type_id: TypeId,
@@ -37,6 +60,9 @@ pub(super) fn substitute_impl(
     // Nothing bound, nothing to rewrite: the id comes back as it is and no scratch state
     // is built.
     if bindings.is_empty() {
+        return type_id;
+    }
+    if substitution_is_noop(arena, type_id, bindings, keep_unbound) {
         return type_id;
     }
     let mut outermost_cut = usize::MAX;
@@ -136,7 +162,10 @@ impl Substitution<'_> {
         let args_mention = matches!(arena.raw(type_id), Type::App(_, arguments, _)
             if arena.app_template(type_id).is_some()
                 && arguments.iter().any(|&argument| contains_type_param(arena, argument)));
-        if !args_mention && !contains_type_param(arena, type_id) {
+        if !args_mention
+            && (!contains_type_param(arena, type_id)
+                || substitution_is_noop(arena, type_id, self.bindings, self.keep_unbound))
+        {
             return type_id;
         }
         if let Some(position) = self.open.iter().position(|&id| id == type_id) {

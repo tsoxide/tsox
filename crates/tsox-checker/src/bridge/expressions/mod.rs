@@ -288,7 +288,7 @@ fn infer_expression_type_inner(
         }
 
         Expression::TSNonNullExpression(non_null) => {
-            infer_non_null_expression_type(non_null, scoping, ctx)
+            infer_non_null_expression_type(non_null, scoping, ctx, expected)
         }
 
         Expression::AssignmentExpression(assign) => {
