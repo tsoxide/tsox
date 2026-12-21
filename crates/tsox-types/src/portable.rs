@@ -21,7 +21,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::arena::{DeclSlot, TypeArena, TypeId};
-use crate::fxhash::FxHashMap;
+use crate::fxhash::{FxHashMap, FxHashSet};
 use crate::keys::{DeclKey, DeclKind, NodeHash, SigHash, StreamWriter, TypeParamKey};
 use crate::stable_hash::Prim;
 use crate::stable_walk::InferBinder;
@@ -151,6 +151,25 @@ pub enum PNode {
         name: Box<str>,
         bound: Option<u32>,
     },
+    Keyof(u32),
+    IndexedAccess(u32, u32),
+    Template {
+        texts: Box<[Box<str>]>,
+        types: Box<[u32]>,
+    },
+    StringMapping(u8, u32),
+    /// `{ [K in constraint as name_type]: value }`. The binder is named like an `infer`
+    /// one: by a key scoped to this node, which its `TypeParam` references carry too.
+    Mapped {
+        key: TypeParamKey,
+        name: Box<str>,
+        constraint: u32,
+        source: Option<u32>,
+        name_type: Option<u32>,
+        value: u32,
+        optional: u8,
+        readonly: u8,
+    },
 }
 
 #[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
@@ -181,7 +200,20 @@ pub struct PortableDecl {
     pub kind: DeclKind,
     pub name: Box<str>,
     pub type_params: Box<[PTypeParam]>,
+    /// For an interface, the bases it was declared to extend. The body already holds their
+    /// members as the declaring unit saw them; this is how a member a base gains in another
+    /// unit is found through the interface.
+    pub bases: Box<[PBase]>,
     pub body: PortableType,
+}
+
+/// One `extends Name<args>` of an interface.
+#[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct PBase {
+    pub name: Box<str>,
+    /// The type arguments, as indices into the declaration's `body.nodes`.
+    pub args: Box<[u32]>,
 }
 
 // -- export ---------------------------------------------------------------------------
@@ -199,6 +231,26 @@ pub struct DeclInput<'a> {
     pub kind: DeclKind,
     pub body: TypeId,
     pub type_params: &'a [TypeParamInput],
+    pub bases: &'a [(String, Vec<TypeId>)],
+}
+
+fn string_case_of(tag: u8) -> crate::types::StringCase {
+    use crate::types::StringCase::*;
+    match tag {
+        0 => Upper,
+        1 => Lower,
+        2 => Capitalize,
+        _ => Uncapitalize,
+    }
+}
+
+fn mapped_modifier_of(tag: u8) -> crate::types::MappedModifier {
+    use crate::types::MappedModifier::*;
+    match tag {
+        0 => Keep,
+        1 => Add,
+        _ => Remove,
+    }
 }
 
 fn prim_of(ty: &Type) -> Option<Prim> {
@@ -231,6 +283,10 @@ struct Exporter<'a, R: KeyResolver> {
     memo: FxHashMap<u128, u32>,
     // The declaration being written out.
     own: Option<DeclKey>,
+    // An interface keeps its other members when one cannot be written out: that member is
+    // exported as `any`, as the resolver does. Dropping the whole interface would silence every
+    // read of it (a library's `Promise` lost `then` and `catch` that way).
+    any_members: bool,
 }
 
 impl<'a, R: KeyResolver> Exporter<'a, R> {
@@ -301,6 +357,35 @@ impl<'a, R: KeyResolver> Exporter<'a, R> {
                     infer: infer.into(),
                 }
             }
+            Type::Keyof(t) => PNode::Keyof(self.emit(*t)?),
+            Type::IndexedAccess(object, index) => {
+                PNode::IndexedAccess(self.emit(*object)?, self.emit(*index)?)
+            }
+            Type::Template(template) => PNode::Template {
+                texts: template.texts.iter().map(|t| t.as_str().into()).collect(),
+                types: self.all(&template.types)?,
+            },
+            Type::StringMapping(case, t) => PNode::StringMapping(*case as u8, self.emit(*t)?),
+            Type::Mapped(m) => {
+                let key = self.resolver.type_param_key(m.key)?;
+                let binder = self.resolver.infer_binder(m.key)?;
+                PNode::Mapped {
+                    key,
+                    name: binder.name.as_str().into(),
+                    constraint: self.emit(m.constraint)?,
+                    source: match m.source {
+                        Some(t) => Some(self.emit(t)?),
+                        None => None,
+                    },
+                    name_type: match m.name_type {
+                        Some(t) => Some(self.emit(t)?),
+                        None => None,
+                    },
+                    value: self.emit(m.value)?,
+                    optional: m.optional as u8,
+                    readonly: m.readonly as u8,
+                }
+            }
             Type::Tuple(elements) => {
                 let mut out = Vec::with_capacity(elements.len());
                 for e in elements {
@@ -328,7 +413,11 @@ impl<'a, R: KeyResolver> Exporter<'a, R> {
                         optional: p.optional,
                         is_method: p.is_method,
                         modifiers: p.modifiers.clone(),
-                        ty: self.emit(p.type_id)?,
+                        ty: match self.emit(p.type_id) {
+                            Some(ty) => ty,
+                            None if self.any_members => self.emit(self.arena.any())?,
+                            None => return None,
+                        },
                         order: p.order,
                     });
                 }
@@ -417,6 +506,26 @@ impl<'a, R: KeyResolver> Exporter<'a, R> {
                     bound,
                 }
             }
+            Type::Ref(slot)
+                if self.resolver.decl_key(*slot).is_none()
+                    && self.arena.prelude_alias_key(*slot).is_some()
+                    && self.arena.resolved_slot_body(*slot).is_none() =>
+            {
+                PNode::Prim(Prim::Any)
+            }
+            Type::Ref(slot) if self.resolver.decl_key(*slot).is_none() => {
+                // No key to name it by: write out what it stands for, ending a cycle at `any`.
+                let body = self.arena.resolved_slot_body(*slot)?;
+                if !self.full.unroll(*slot) {
+                    PNode::Prim(Prim::Any)
+                } else {
+                    self.ident.unroll(*slot);
+                    let at = self.emit(body);
+                    self.ident.roll_back();
+                    self.full.roll_back();
+                    return at;
+                }
+            }
             Type::Ref(slot) => PNode::DeclRef {
                 key: self.resolver.decl_key(*slot)?,
                 name: self.resolver.decl_name(*slot)?.into(),
@@ -432,13 +541,50 @@ impl<'a, R: KeyResolver> Exporter<'a, R> {
                     name: self.resolver.decl_name(origin)?.into(),
                 }
             }
-            Type::App(slot, args, body) => PNode::App {
-                key: self.resolver.decl_key(*slot)?,
-                name: self.resolver.decl_name(*slot)?.into(),
-                args: self.all(args)?,
-                body: self.emit(*body)?,
+            Type::App(slot, args, body) => {
+                let (key, name) = match self.resolver.decl_key(*slot) {
+                    Some(key) => (key, self.resolver.decl_name(*slot)?),
+                    None => {
+                        let (key, name) = self.arena.prelude_alias_key(*slot)?;
+                        (key, name.to_string())
+                    }
+                };
+                let args = self.all(args)?;
+                // The body of an application made inside its own declaration is a reference
+                // still waiting for that declaration's body: it has no key. It stands for
+                // the declaration, which the reader applies the arguments to again.
+                let body = match self.arena.raw(*body) {
+                    Type::Ref(waiting)
+                        if self.resolver.decl_key(*waiting).is_none()
+                            && let Some(origin) = self
+                                .arena
+                                .app_origin(*slot)
+                                .or_else(|| self.arena.recursive_app_origin(*slot)) =>
+                    {
+                        let node = PNode::DeclRef {
+                            key: self.resolver.decl_key(origin)?,
+                            name: self.resolver.decl_name(origin)?.into(),
+                        };
+                        let at = self.nodes.len() as u32;
+                        self.nodes.push(node);
+                        at
+                    }
+                    _ => self.emit(*body)?,
+                };
+                PNode::App {
+                    key,
+                    name: name.into(),
+                    args,
+                    body,
+                }
+            }
+            other => match prim_of(other) {
+                Some(prim) => PNode::Prim(prim),
+                None => {
+                    tracing::debug!(target: "tsox::export", "cannot write the type {}", format!("{other:?}").chars().take(100).collect::<String>());
+                    return None;
+                }
             },
-            other => PNode::Prim(prim_of(other)?),
         };
         let at = self.nodes.len() as u32;
         self.nodes.push(node);
@@ -456,6 +602,7 @@ fn sig_hash(
     bounds: &[Option<NodeHash>],
     defaults: &[Option<NodeHash>],
     body: NodeHash,
+    bases: u128,
 ) -> SigHash {
     let mut w = StreamWriter::new();
     w.u8(0x5A).u8(kind as u8).u32(bounds.len() as u32);
@@ -472,6 +619,7 @@ fn sig_hash(
         };
     }
     w.raw128(body.as_u128());
+    w.raw128(bases);
     SigHash::from_u128(w.finish())
 }
 
@@ -530,6 +678,15 @@ fn scan_infer_binders(
                 children.push(*body);
             }
             Type::Named(_, inner) => children.push(*inner),
+            Type::Keyof(t) | Type::StringMapping(_, t) => children.push(*t),
+            Type::IndexedAccess(a, b) => children.extend([*a, *b]),
+            Type::Template(t) => children.extend(&t.types),
+            Type::Mapped(m) => {
+                children.push(m.constraint);
+                children.extend(m.source);
+                children.extend(m.name_type);
+                children.push(m.value);
+            }
             _ => {}
         }
         stack.extend(children.into_iter().rev());
@@ -538,6 +695,21 @@ fn scan_infer_binders(
     let mut found: FxHashMap<TypeParameterId, ScannedBinder> = FxHashMap::default();
     let mut ordinal = 0u32;
     for &id in &order {
+        if let Type::Mapped(m) = arena.raw(id) {
+            let scope = owner.child(INFER_SCOPE_BASE + ordinal);
+            ordinal += 1;
+            found.entry(m.key).or_insert_with(|| ScannedBinder {
+                key: TypeParamKey {
+                    owner: scope,
+                    index: 0,
+                },
+                binder: InferBinder {
+                    name: String::new(),
+                    bound: None,
+                },
+            });
+            continue;
+        }
         if let Type::Conditional(c) = arena.raw(id) {
             if c.infer_params.is_empty() {
                 continue;
@@ -555,6 +727,13 @@ fn scan_infer_binders(
                         bound: None,
                     },
                 });
+            }
+        }
+    }
+    if tracing::enabled!(target: "tsox::export", tracing::Level::DEBUG) {
+        for &id in &order {
+            if let Type::Conditional(c) = arena.raw(id) {
+                tracing::debug!(target: "tsox::export", infer = ?c.infer_params, "scanned conditional");
             }
         }
     }
@@ -597,22 +776,43 @@ impl<'r, R: KeyResolver> InferScoped<'r, R> {
     }
 }
 
+impl<R: KeyResolver> InferScoped<'_, R> {
+    fn origin_of(&self, slot: DeclSlot) -> Option<DeclSlot> {
+        self.arena
+            .app_origin(slot)
+            .or_else(|| self.arena.recursive_app_origin(slot))
+    }
+}
+
 impl<R: KeyResolver> KeyResolver for InferScoped<'_, R> {
     // An application has a slot of its own that no key is registered under; it is the
     // declaration it applies that has one, so ask for that.
+    // A changed-argument reference made while its generic declaration was still being read
+    // (`HTMLCollectionOf<Element>` inside `Element`) is an application of that declaration
+    // too, and says so through `recursive_app_origin`.
     fn decl_key(&self, slot: DeclSlot) -> Option<DeclKey> {
-        self.inner.decl_key(slot).or_else(|| {
-            self.arena
-                .app_origin(slot)
-                .and_then(|origin| self.inner.decl_key(origin))
-        })
+        let origin = self.origin_of(slot);
+        self.inner
+            .decl_key(slot)
+            .or_else(|| origin.and_then(|origin| self.inner.decl_key(origin)))
+            .or_else(|| self.arena.imported_key(slot).map(|(key, _)| *key))
+            .or_else(|| {
+                origin
+                    .and_then(|o| self.arena.imported_key(o))
+                    .map(|(key, _)| *key)
+            })
     }
     fn decl_name(&self, slot: DeclSlot) -> Option<String> {
-        self.inner.decl_name(slot).or_else(|| {
-            self.arena
-                .app_origin(slot)
-                .and_then(|origin| self.inner.decl_name(origin))
-        })
+        let origin = self.origin_of(slot);
+        self.inner
+            .decl_name(slot)
+            .or_else(|| origin.and_then(|origin| self.inner.decl_name(origin)))
+            .or_else(|| self.arena.imported_key(slot).map(|(_, name)| name.clone()))
+            .or_else(|| {
+                origin
+                    .and_then(|o| self.arena.imported_key(o))
+                    .map(|(_, name)| name.clone())
+            })
     }
     fn type_param_key(&self, id: TypeParameterId) -> Option<TypeParamKey> {
         self.inner
@@ -626,6 +826,29 @@ impl<R: KeyResolver> KeyResolver for InferScoped<'_, R> {
 
 /// None when the body mentions something with no stable key yet. The caller reports the
 /// export as unsupported, which makes the unit incomplete and never makes it wrong.
+/// Runs `f` with the resolver `export_decl` hashes through (the unit's keys plus the keys of
+/// the declaration's `infer` binders), so a diagnosis sees what the export saw.
+pub fn with_export_scope<R: KeyResolver, T>(
+    arena: &TypeArena,
+    resolver: &R,
+    input: &DeclInput<'_>,
+    f: impl FnOnce(&dyn KeyResolver, Option<DeclKey>) -> T,
+) -> T {
+    let mut roots = vec![input.body];
+    for tp in input.type_params {
+        roots.extend(tp.bound);
+        roots.extend(tp.default);
+    }
+    let scoped = InferScoped::new(
+        arena,
+        resolver,
+        scan_infer_binders(arena, &roots, input.key),
+    );
+    let own =
+        (is_typed_array(input.name) || input.kind == DeclKind::Interface).then_some(input.key);
+    f(&scoped, own)
+}
+
 pub fn export_decl<R: KeyResolver>(
     arena: &TypeArena,
     resolver: &R,
@@ -646,7 +869,8 @@ pub fn export_decl<R: KeyResolver>(
     // Only the library's typed arrays name themselves with other arguments inside their own
     // body (`slice(): Uint8Array<ArrayBuffer>`) and need the cut below; for any other
     // declaration such a part stays unrepresentable, as the other parts of its interface expect.
-    let own = is_typed_array(input.name).then_some(input.key);
+    let own =
+        (is_typed_array(input.name) || input.kind == DeclKind::Interface).then_some(input.key);
     let mut ident = StableHasher::new(arena, resolver);
     if let Some(own) = own {
         ident = ident.for_declaration(own);
@@ -668,6 +892,7 @@ pub fn export_decl<R: KeyResolver>(
     let mut ex = Exporter {
         arena,
         resolver,
+        any_members: matches!(input.kind, DeclKind::Interface),
         ident,
         full: match own {
             Some(own) => StableHasher::with_names(arena, resolver).for_declaration(own),
@@ -694,12 +919,36 @@ pub fn export_decl<R: KeyResolver>(
             default,
         });
     }
+    // A base whose arguments cannot be written is left out: the body is complete without it.
+    let mut bases: Vec<PBase> = Vec::new();
+    let mut bases_hash = StreamWriter::new();
+    for (name, arguments) in input.bases {
+        let hashes: Option<Vec<NodeHash>> = arguments.iter().map(|&a| ex.ident.hash(a)).collect();
+        let Some(hashes) = hashes else { continue };
+        let args: Option<Vec<u32>> = arguments.iter().map(|&a| ex.emit(a)).collect();
+        let Some(args) = args else { continue };
+        bases_hash.str(name).u32(hashes.len() as u32);
+        for hash in hashes {
+            bases_hash.raw128(hash.as_u128());
+        }
+        bases.push(PBase {
+            name: name.as_str().into(),
+            args: args.into(),
+        });
+    }
     Some(PortableDecl {
         key: input.key,
-        sig: sig_hash(input.kind, &bound_hashes, &default_hashes, body_hash),
+        sig: sig_hash(
+            input.kind,
+            &bound_hashes,
+            &default_hashes,
+            body_hash,
+            bases_hash.finish(),
+        ),
         kind: input.kind,
         name: input.name.into(),
         type_params: type_params.into(),
+        bases: bases.into(),
         body: PortableType {
             nodes: ex.nodes.into(),
             root,
@@ -807,8 +1056,16 @@ pub trait ImportSource: DeclProvider {
         true
     }
 
-    fn global_name_unmodelled(&self, _name: &str) -> bool {
-        false
+    /// What is known of the global `name` when the project declares it but part of it could not
+    /// be carried over; `None` when nothing was lost. The name exists, so a use of it is not a
+    /// missing name, but its type is not known.
+    fn global_lost(&self, _name: &str) -> Option<LostGlobal> {
+        None
+    }
+
+    /// Whether part of the global `name` could not be carried over (see `global_lost`).
+    fn global_name_unmodelled(&self, name: &str) -> bool {
+        self.global_lost(name).is_some()
     }
 
     /// The qualified names (`NS.I`) of what a global namespace `root` holds, sorted.
@@ -820,19 +1077,17 @@ pub trait ImportSource: DeclProvider {
     fn global_name_is_const(&self, _name: &str) -> bool {
         false
     }
+}
 
-    /// The type parameters (name, has a default) of a generic global whose declaration could
-    /// not be carried over, so a reference to it can still be checked for its number of type
-    /// arguments.
-    fn global_generic_params(&self, _name: &str) -> Option<Vec<(String, bool)>> {
-        None
-    }
-
-    /// Whether every declaration of `name` that could not be carried over is a type (an
-    /// interface or an alias), so the name has no runtime value.
-    fn global_type_only_unmodelled(&self, _name: &str) -> bool {
-        false
-    }
+/// A global name the project declares but whose declaration could not be carried over.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct LostGlobal {
+    /// Every lost declaration is a type (an interface or an alias), so the name has no runtime
+    /// value and a use of it as a value is an error, not an unknown.
+    pub type_only: bool,
+    /// The type parameters (name, has a default) of a generic name, so a reference to it can
+    /// still be checked for its number of type arguments.
+    pub generics: Option<Vec<(String, bool)>>,
 }
 
 /// The UMD global binding contributed by one or more project exports.
@@ -869,6 +1124,12 @@ pub struct Importer {
     tparams: FxHashMap<TypeParameterId, TypeParamKey>,
     tparam_ids: FxHashMap<TypeParamKey, TypeParameterId>,
     pending: Vec<(TypeId, Arc<PortableDecl>)>,
+    // The parts of a generic interface declared in several files, once they are merged: the
+    // merged shape and the parameters it is written in. An application of any part is
+    // an application of the whole.
+    merged_generics: FxHashMap<DeclKey, (TypeId, Vec<TypeParameterId>)>,
+    // Aliases whose body is being read: one that applies itself is not read again from inside.
+    importing: FxHashSet<DeclKey>,
 }
 
 impl KeyResolver for Importer {
@@ -884,6 +1145,19 @@ impl KeyResolver for Importer {
 }
 
 impl Importer {
+    /// Records that the declarations in `parts` are one generic interface, `merged`, written
+    /// in `params`.
+    pub fn set_merged_generic(
+        &mut self,
+        parts: impl IntoIterator<Item = DeclKey>,
+        merged: TypeId,
+        params: Vec<TypeParameterId>,
+    ) {
+        for part in parts {
+            self.merged_generics.insert(part, (merged, params.clone()));
+        }
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -902,7 +1176,11 @@ impl Importer {
         let ty = match decl.kind {
             DeclKind::Interface | DeclKind::Class => self.ref_for(arena, provider, key)?,
             DeclKind::Alias => {
+                if !self.importing.insert(key) {
+                    return None;
+                }
                 let body = self.body(arena, provider, &decl);
+                self.importing.remove(&key);
                 if decl.type_params.is_empty() {
                     let slot = self.name_slot(arena, key, &decl.name);
                     arena.alloc_named(slot, body)
@@ -1002,6 +1280,7 @@ impl Importer {
         let slot = arena.slot_of(r)?;
         self.refs.insert(key, r);
         self.slot_keys.insert(slot, (key, decl.name.to_string()));
+        arena.set_imported_key(slot, key, &decl.name);
         self.pending.push((r, decl));
         Some(r)
     }
@@ -1013,6 +1292,7 @@ impl Importer {
         let s = arena.alloc_name(name);
         self.name_slots.insert(key, s);
         self.slot_keys.insert(s, (key, name.to_string()));
+        arena.set_imported_key(s, key, name);
         s
     }
 
@@ -1035,10 +1315,28 @@ impl Importer {
     // references ends: a key already in `refs` is never queued twice.
     fn drain(&mut self, arena: &mut TypeArena, provider: &dyn DeclProvider) {
         while let Some((reference, decl)) = self.pending.pop() {
-            let body = self.body(arena, provider, &decl);
+            let ids = self.body_ids(arena, provider, &decl);
+            let body = ids[decl.body.root as usize];
             arena.resolve_ref(reference, body);
+            if !decl.bases.is_empty()
+                && let Some(slot) = arena.slot_of(reference)
+            {
+                let bases = decl
+                    .bases
+                    .iter()
+                    .map(|base| {
+                        let args = base.args.iter().map(|&a| ids[a as usize]).collect();
+                        (base.name.to_string(), args)
+                    })
+                    .collect();
+                arena.set_decl_bases(slot, bases);
+            }
             if decl.type_params.is_empty() {
                 arena.name_ref(reference, &*decl.name);
+            } else if let Some(slot) = arena.slot_of(reference) {
+                // An application of a generic interface is made from its body, and finds the
+                // declaration again through it.
+                arena.set_body_origin(body, slot);
             }
         }
     }
@@ -1253,6 +1551,7 @@ impl Importer {
                         arena.alloc_name(&**name)
                     };
                     self.slot_keys.insert(slot, (*key, name.to_string()));
+                    arena.set_imported_key(slot, *key, name);
                     // The declaration says whether this is an application of a conditional
                     // alias, which decides how it prints.
                     if let Some(origin) = provider.decl(*key)
@@ -1261,8 +1560,107 @@ impl Importer {
                     {
                         arena.set_app_conditional(slot, *distributive);
                     }
-                    let args = args.iter().map(|&a| ids[a as usize]).collect();
-                    arena.alloc_app(slot, args, ids[*body as usize])
+                    let args: Vec<TypeId> = args.iter().map(|&a| ids[a as usize]).collect();
+                    match self.merged_generics.get(key) {
+                        Some((merged, params)) if params.len() == args.len() => {
+                            let bindings: Vec<_> =
+                                params.iter().copied().zip(args.iter().copied()).collect();
+                            let body = crate::semantic::substitute_bound_type_params(
+                                arena, *merged, &bindings,
+                            );
+                            arena.set_app_base(slot, *merged);
+                            arena.alloc_app(slot, args, body)
+                        }
+                        _ => {
+                            // An application re-made with other arguments (a signature's
+                            // `Set<T>` read at `T = any`) is rebuilt from its declaration, not
+                            // by substituting into the body written for the old arguments.
+                            let mut template = None;
+                            if let Some(declaration) = provider.decl(*key)
+                                && declaration.type_params.len() == args.len()
+                                && !args.is_empty()
+                                && let Some(base) = self.import_decl(arena, provider, *key)
+                            {
+                                let params: Vec<_> = (0..args.len())
+                                    .map(|index| self.tparam_id(*key, index as u32))
+                                    .collect();
+                                arena.set_decl_params(base, params.clone());
+                                arena.set_app_base(slot, base);
+                                template = Some((base, params));
+                            }
+                            // An application whose exported body is the declaration itself (it was
+                            // still being read when the unit ended) is that declaration's own
+                            // generic body: read it at these arguments.
+                            let body_id = match &template {
+                                Some((base, params))
+                                    if ids[*body as usize] == *base
+                                        && arena.decl_parts(*base).is_some()
+                                        && !args.iter().any(|&a| {
+                                            crate::semantic::generics::contains_type_param(arena, a)
+                                        }) =>
+                                {
+                                    let bindings: Vec<_> =
+                                        params.iter().copied().zip(args.iter().copied()).collect();
+                                    crate::semantic::substitute_bound_type_params(
+                                        arena, *base, &bindings,
+                                    )
+                                }
+                                _ => ids[*body as usize],
+                            };
+                            let application = arena.alloc_app(slot, args, body_id);
+                            // A later substitution into this application re-expands the
+                            // declaration with the new arguments (`Omit<T, K>` inside a
+                            // generic), as for an application written in the program.
+                            // Only for an alias: an interface's body is its own object and
+                            // re-expanding it changes nothing but its identity.
+                            if let Some((base, params)) = template
+                                && provider.decl(*key).is_some_and(|d| {
+                                    !matches!(
+                                        d.body.nodes.get(d.body.root as usize),
+                                        Some(PNode::Object { .. }) | None
+                                    )
+                                })
+                            {
+                                arena.register_app_template(application, base, params);
+                            }
+                            application
+                        }
+                    }
+                }
+                PNode::Keyof(t) => arena.alloc(Type::Keyof(ids[*t as usize])),
+                PNode::IndexedAccess(object, index) => arena.alloc(Type::IndexedAccess(
+                    ids[*object as usize],
+                    ids[*index as usize],
+                )),
+                PNode::Template { texts, types } => {
+                    arena.alloc(Type::Template(crate::types::TemplateType {
+                        texts: texts.iter().map(|t| t.to_string()).collect(),
+                        types: types.iter().map(|&t| ids[t as usize]).collect(),
+                    }))
+                }
+                PNode::StringMapping(case, t) => {
+                    arena.alloc(Type::StringMapping(string_case_of(*case), ids[*t as usize]))
+                }
+                PNode::Mapped {
+                    key,
+                    constraint,
+                    source,
+                    name_type,
+                    value,
+                    optional,
+                    readonly,
+                    ..
+                } => {
+                    let key = self.tparam_id(key.owner, key.index);
+                    arena.alloc(Type::Mapped(crate::types::MappedType {
+                        key,
+                        constraint: ids[*constraint as usize],
+                        source: source.map(|s| ids[s as usize]),
+                        name_type: name_type.map(|n| ids[n as usize]),
+                        value: ids[*value as usize],
+                        optional: mapped_modifier_of(*optional),
+                        readonly: mapped_modifier_of(*readonly),
+                    }))
                 }
                 PNode::TypeParam {
                     key,
@@ -1398,6 +1796,7 @@ mod tests {
             kind,
             body,
             type_params: &[],
+            bases: &[],
         };
         export_decl(arena, keys, &input).expect("exportable")
     }
@@ -1460,6 +1859,7 @@ mod tests {
                 kind: DeclKind::Function,
                 body: imported,
                 type_params: &[],
+                bases: &[],
             },
         )
         .expect("exports again");
@@ -1764,6 +2164,7 @@ mod tests {
                     kind: DeclKind::Function,
                     body,
                     type_params: &tps,
+                    bases: &[],
                 },
             )
             .unwrap();
@@ -1816,6 +2217,7 @@ mod tests {
                 kind: DeclKind::Interface,
                 body: generic_body,
                 type_params: &tps,
+                bases: &[],
             },
         )
         .unwrap();
@@ -1852,6 +2254,7 @@ mod tests {
                 kind: DeclKind::Function,
                 body: ty,
                 type_params: &[],
+                bases: &[],
             },
         )
         .unwrap();
@@ -1898,6 +2301,7 @@ mod tests {
             kind: DeclKind::Function,
             body,
             type_params: &[],
+            bases: &[],
         };
         assert!(export_decl(&a, &Keys::default(), &input).is_none());
     }
@@ -2004,6 +2408,7 @@ mod tests {
                 kind: DeclKind::Function,
                 body,
                 type_params: &declared,
+                bases: &[],
             },
         )
         .expect("generic signature has stable parameter keys");
@@ -2076,6 +2481,7 @@ mod tests {
                 kind: DeclKind::Alias,
                 body,
                 type_params: &params,
+                bases: &[],
             },
         )
         .expect("exportable")
@@ -2303,6 +2709,7 @@ mod tests {
                     bound: None,
                     default: None,
                 }],
+                bases: &[],
             },
         )
         .expect("exports again");

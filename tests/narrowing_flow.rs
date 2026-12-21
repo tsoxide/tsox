@@ -1,4 +1,6 @@
-use tsox::{Diagnostic, Severity, TypeChecker};
+mod common;
+
+use tsox::{Diagnostic, Severity};
 
 // Problem: narrowing was an AST walk that handled if/while/for/switch only. do-while,
 // for-of, for-in, try, throw and labeled statements were reported as not yet checked and
@@ -21,8 +23,7 @@ fn init_tracing() {
 
 fn check(fixture_source: &str, file_name: &str) -> Vec<Diagnostic> {
     init_tracing();
-    let checker = TypeChecker::new();
-    let result = checker.check_source(fixture_source, file_name);
+    let result = common::check_source(fixture_source, file_name);
     assert!(result.is_ok(), "fixture should at least parse: {result:?}");
     result
         .map(|checked| checked.diagnostics)

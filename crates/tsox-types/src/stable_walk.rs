@@ -49,9 +49,34 @@ pub struct StableHasher<'a, R: KeyResolver> {
     // The declaration being exported: an application of it inside its own body is written as a
     // plain reference to it (see `recursive_app_origin`).
     own: Option<DeclKey>,
+    // Declarations without a key that are being written out as their bodies, outermost first. A
+    // body that reaches its own declaration again (a recursive interface whose members were
+    // copied from a generic base) ends there as `any`: the portable form has no node for a
+    // cycle that does not pass through a keyed declaration. What a type hashes to depends on
+    // this stack, so under one the answers are cached per stack, not per type.
+    unrolling: Vec<DeclSlot>,
+    stacked: crate::fxhash::FxHashMap<(u32, Vec<DeclSlot>), Option<NodeHash>>,
 }
 
 impl<'a, R: KeyResolver> StableHasher<'a, R> {
+    /// Starts writing out the body of an unkeyed declaration. False when it is already being
+    /// written, which is where the cycle ends.
+    pub fn unroll(&mut self, slot: DeclSlot) -> bool {
+        if self.unrolling.contains(&slot) {
+            return false;
+        }
+        self.unrolling.push(slot);
+        true
+    }
+
+    pub fn roll_back(&mut self) {
+        self.unrolling.pop();
+    }
+
+    pub fn is_unrolling(&self, slot: DeclSlot) -> bool {
+        self.unrolling.contains(&slot)
+    }
+
     pub fn new(arena: &'a TypeArena, resolver: &'a R) -> Self {
         Self {
             arena,
@@ -59,6 +84,8 @@ impl<'a, R: KeyResolver> StableHasher<'a, R> {
             cache: Vec::new(),
             names: false,
             own: None,
+            unrolling: Vec::new(),
+            stacked: Default::default(),
         }
     }
 
@@ -84,6 +111,15 @@ impl<'a, R: KeyResolver> StableHasher<'a, R> {
             return None;
         }
         let at = id.index() as usize;
+        if !self.unrolling.is_empty() {
+            let key = (at as u32, self.unrolling.clone());
+            if let Some(done) = self.stacked.get(&key) {
+                return *done;
+            }
+            let h = self.compute(id);
+            self.stacked.insert(key, h);
+            return h;
+        }
         // Grown on demand, so this needs nothing from the arena but the id.
         if at >= self.cache.len() {
             self.cache.resize(at + 1, None);
@@ -92,6 +128,19 @@ impl<'a, R: KeyResolver> StableHasher<'a, R> {
             return done;
         }
         let h = self.compute(id);
+        if h.is_none() && tracing::enabled!(target: "tsox::export", tracing::Level::TRACE) {
+            let shown = format!("{:?}", self.arena.raw(id));
+            let slot = match self.arena.raw(id) {
+                Type::Ref(slot) => Some((
+                    self.arena.slot_name(*slot),
+                    self.arena.app_origin(*slot),
+                    self.arena.recursive_app_origin(*slot),
+                    self.resolver.decl_key(*slot).is_some(),
+                )),
+                _ => None,
+            };
+            tracing::trace!(target: "tsox::export", node = %&shown[..shown.len().min(160)], ?slot, "no stable identity");
+        }
         self.cache[at] = Some(h);
         h
     }
@@ -161,12 +210,47 @@ impl<'a, R: KeyResolver> StableHasher<'a, R> {
             }
             // No stable identity yet: a declaration that exports one is incomplete, which is
             // the answer a caller already handles, never a wrong one.
-            Type::Keyof(_)
-            | Type::IndexedAccess(..)
-            | Type::Mapped(_)
-            | Type::Template(_)
-            | Type::StringMapping(..)
-            | Type::Variadic(_) => return None,
+            Type::Variadic(_) => return None,
+            Type::Keyof(t) => {
+                let t = self.hash(*t)?;
+                return Some(hash_node(&NodeIn::Keyof(t)));
+            }
+            Type::IndexedAccess(object, index) => {
+                let object = self.hash(*object)?;
+                let index = self.hash(*index)?;
+                return Some(hash_node(&NodeIn::IndexedAccess(object, index)));
+            }
+            Type::Template(template) => {
+                let types = self.all(&template.types)?;
+                let texts: Vec<&str> = template.texts.iter().map(String::as_str).collect();
+                return Some(hash_node(&NodeIn::Template(&texts, &types)));
+            }
+            Type::StringMapping(case, t) => {
+                let t = self.hash(*t)?;
+                return Some(hash_node(&NodeIn::StringMapping(*case as u8, t)));
+            }
+            Type::Mapped(m) => {
+                let key = self.resolver.type_param_key(m.key)?;
+                let constraint = self.hash(m.constraint)?;
+                let source = match m.source {
+                    Some(t) => Some(self.hash(t)?),
+                    None => None,
+                };
+                let name_type = match m.name_type {
+                    Some(t) => Some(self.hash(t)?),
+                    None => None,
+                };
+                let value = self.hash(m.value)?;
+                return Some(hash_node(&NodeIn::Mapped {
+                    key,
+                    constraint,
+                    source,
+                    name_type,
+                    value,
+                    optional: m.optional as u8,
+                    readonly: m.readonly as u8,
+                }));
+            }
             Type::Tuple(elements) => {
                 let mut parts = Vec::with_capacity(elements.len());
                 for e in elements {
@@ -261,7 +345,25 @@ impl<'a, R: KeyResolver> StableHasher<'a, R> {
             Type::GenericParameter(param, _, _) => {
                 NodeIn::TypeParam(self.resolver.type_param_key(*param)?)
             }
-            Type::Ref(slot) => NodeIn::DeclRef(self.resolver.decl_key(*slot)?),
+            Type::Ref(slot) => match self.resolver.decl_key(*slot) {
+                Some(key) => NodeIn::DeclRef(key),
+                None => {
+                    // The declaration a prelude alias's own body names while it is being read:
+                    // the recursion ends there, as `any`.
+                    if self.arena.prelude_alias_key(*slot).is_some()
+                        && self.arena.resolved_slot_body(*slot).is_none()
+                    {
+                        return Some(hash_node(&NodeIn::Prim(Prim::Any)));
+                    }
+                    let body = self.arena.resolved_slot_body(*slot)?;
+                    if !self.unroll(*slot) {
+                        return Some(hash_node(&NodeIn::Prim(Prim::Any)));
+                    }
+                    let h = self.hash(body);
+                    self.roll_back();
+                    return h;
+                }
+            },
             // An alias is transparent for identity: hash what it stands for.
             Type::Named(_, inner) => return self.hash(*inner),
             // An application inside its own declaration is written as the declaration itself.
@@ -274,7 +376,10 @@ impl<'a, R: KeyResolver> StableHasher<'a, R> {
                 NodeIn::DeclRef(self.resolver.decl_key(origin)?)
             }
             Type::App(slot, args, _body) => {
-                let key = self.resolver.decl_key(*slot)?;
+                let key = self
+                    .resolver
+                    .decl_key(*slot)
+                    .or_else(|| self.arena.prelude_alias_key(*slot).map(|(key, _)| key))?;
                 let hs = self.all(args)?;
                 return Some(hash_node(&NodeIn::App(key, &hs)));
             }

@@ -1,4 +1,6 @@
-use tsox::{Diagnostic, DiagnosticCode, Severity, TypeChecker};
+mod common;
+
+use tsox::{Diagnostic, DiagnosticCode, Severity};
 
 // Dead code, and valid code that must not be mistaken for it, in every construct that
 // holds a statement list: function, method, constructor, accessor and object-method
@@ -16,7 +18,7 @@ macro_rules! fixture {
 }
 
 fn errors(source: &str, file_name: &str) -> Vec<Diagnostic> {
-    let result = TypeChecker::new().check_source(source, file_name);
+    let result = common::check_source(source, file_name);
     assert!(result.is_ok(), "fixture should at least parse: {result:?}");
     result
         .map(|checked| checked.diagnostics)

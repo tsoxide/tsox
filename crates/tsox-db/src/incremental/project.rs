@@ -37,6 +37,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use salsa::Setter;
+
+use tsox_base::check_options::FlowOptions;
 use tsox_base::host::Host;
 use tsox_project::host::FsHost;
 
@@ -799,7 +801,7 @@ impl PartialEq for ProviderOutput {
 }
 impl Eq for ProviderOutput {}
 
-#[salsa::tracked(returns(clone))]
+#[salsa::tracked(returns(clone), lru = 4096)]
 pub fn check_provider<'db>(
     db: &'db dyn IncrementalDb,
     project: ProjectInput,
@@ -900,7 +902,7 @@ pub fn decl_shape<'db>(
     DeclShape(found)
 }
 
-#[salsa::tracked(returns(clone))]
+#[salsa::tracked(returns(clone), lru = 4096)]
 pub fn export_names<'db>(
     db: &'db dyn IncrementalDb,
     project: ProjectInput,
@@ -1007,7 +1009,7 @@ pub fn export_complete<'db>(
     export_names(db, project, file).complete
 }
 
-#[salsa::tracked(returns(clone))]
+#[salsa::tracked(returns(clone), lru = 4096)]
 pub fn file_report<'db>(
     db: &'db dyn IncrementalDb,
     project: ProjectInput,
@@ -1290,6 +1292,8 @@ pub struct IncrementalProject {
     config: Option<ProjectConfig>,
     entries: Vec<PathBuf>,
     project: ProjectInput,
+    // The flow settings every graph this project builds carries.
+    flow: tsox_base::check_options::FlowOptions,
     epoch: u64,
     generation: u64,
     states: BTreeMap<PathBuf, FileState>,
@@ -1456,6 +1460,15 @@ fn unit_cache_capacity_for(units: usize) -> usize {
     units.saturating_add(units / 4).max(UNIT_CACHE_FLOOR)
 }
 
+// The per-file queries hold a result for every file, so their limit follows the file count and
+// not the unit count; the literal on each is the capacity of a database nobody sized yet.
+fn set_file_cache_limits(db: &mut Database, files: usize) {
+    let capacity = unit_cache_capacity_for(files);
+    check_provider::set_lru_capacity(db, capacity);
+    file_report::set_lru_capacity(db, capacity);
+    export_names::set_lru_capacity(db, capacity);
+}
+
 impl IncrementalProject {
     /// Opens the project a tsconfig.json describes, like `tsox --project`.
     pub fn open(tsconfig: &Path) -> Result<Self, String> {
@@ -1499,11 +1512,18 @@ impl IncrementalProject {
         let mut db = Database::new();
         let no_buffers = BTreeMap::new();
         let walk = WalkWatch::new(&*host, config.as_ref());
-        let (graph, entries) = Self::graph_for(&host, config.as_ref(), &entries, &no_buffers)?;
+        let (graph, entries) = Self::graph_for(
+            &host,
+            config.as_ref(),
+            &entries,
+            &no_buffers,
+            FlowOptions::DEFAULT,
+        )?;
         let (bundle, states, headers, unreadable, missing) =
             Self::bundle_for(&host, &mut db, graph, &no_buffers)?;
         let cache_capacity = unit_cache_capacity_for(bundle.sccs.len());
         check_scc::set_lru_capacity(&mut db, cache_capacity);
+        set_file_cache_limits(&mut db, bundle.sources.len());
         let bundle = Arc::new(bundle);
         db.set_current_project(Arc::clone(&bundle) as Arc<dyn std::any::Any + Send + Sync>);
         let project = ProjectInput::new(&db, bundle, 0);
@@ -1513,6 +1533,7 @@ impl IncrementalProject {
             config,
             entries,
             project,
+            flow: FlowOptions::DEFAULT,
             epoch: 0,
             generation: 0,
             states,
@@ -1540,6 +1561,7 @@ impl IncrementalProject {
         config: Option<&ProjectConfig>,
         fixed: &[PathBuf],
         buffers: &BTreeMap<PathBuf, Arc<str>>,
+        flow: FlowOptions,
     ) -> Result<(ModuleGraph, Vec<PathBuf>), String> {
         let (resolver, root) = match config {
             Some(config) => (
@@ -1564,7 +1586,8 @@ impl IncrementalProject {
         let overlay = |path: &Path| buffers.get(path).cloned();
         let mut graph = ModuleGraph::build_with_overlay(&entries, &resolver, &overlay)
             .map_err(|e| e.to_string())?
-            .with_host(Arc::clone(host));
+            .with_host(Arc::clone(host))
+            .with_flow(flow);
         if let (Some(config), Some(root)) = (config, root) {
             graph = graph
                 .with_root(root)
@@ -1634,6 +1657,9 @@ impl IncrementalProject {
             unreadable_by_path.insert(path, !valid);
             sources.push(file);
         }
+        // A file that left the graph keeps no text.
+        let live: std::collections::HashSet<PathBuf> = unreadable_by_path.keys().cloned().collect();
+        db.retire_paths_except(&live);
         Ok((
             Bundle::new(graph, sources, unreadable),
             states,
@@ -1776,6 +1802,15 @@ impl IncrementalProject {
         })
     }
 
+    /// Sets the flow settings and rebuilds, so no result from the old settings is reused.
+    pub fn set_flow(&mut self, flow: FlowOptions) -> Result<(), String> {
+        if self.flow == flow {
+            return Ok(());
+        }
+        self.flow = flow;
+        self.rebuild()
+    }
+
     /// Builds the graph again from disk and moves the epoch. For a watcher that saw a file
     /// appear or disappear, or a config change `refresh` cannot see.
     pub fn rebuild(&mut self) -> Result<(), String> {
@@ -1789,6 +1824,7 @@ impl IncrementalProject {
             self.config.as_ref(),
             &self.entries,
             &self.buffers,
+            self.flow,
         )?;
         self.entries = entries;
         self.walk = Mutex::new(WalkWatch::new(&*self.host, self.config.as_ref()));
@@ -1811,6 +1847,7 @@ impl IncrementalProject {
             self.cache_capacity = unit_cache_capacity_for(bundle.sccs.len());
             check_scc::set_lru_capacity(&mut self.db, self.cache_capacity);
         }
+        set_file_cache_limits(&mut self.db, bundle.sources.len());
         let bundle = Arc::new(bundle);
         self.db
             .set_current_project(Arc::clone(&bundle) as Arc<dyn std::any::Any + Send + Sync>);

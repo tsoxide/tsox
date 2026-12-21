@@ -234,6 +234,30 @@ impl Database {
         input
     }
 
+    /// Frees the text of every path input that is not in `live`. A file that left the project
+    /// keeps its input (Salsa never deletes one, and file numbers stay unique), but not its
+    /// text. The hash is flipped, so the file coming back with its old bytes is a change and
+    /// its text is stored again. Returns how many inputs were emptied.
+    pub fn retire_paths_except(&mut self, live: &std::collections::HashSet<PathBuf>) -> usize {
+        let gone: Vec<(PathBuf, SourceFile)> = self
+            .by_path
+            .iter()
+            .filter(|(path, _)| !live.contains(*path))
+            .map(|(path, file)| (path.clone(), *file))
+            .collect();
+        let mut emptied = 0;
+        for (_, file) in gone {
+            if file.text(self).is_empty() {
+                continue;
+            }
+            let hash = file.hash(self);
+            file.set_text(self).to(Arc::from(""));
+            file.set_hash(self).to(!hash);
+            emptied += 1;
+        }
+        emptied
+    }
+
     pub fn source(&self, file: FileId) -> Option<SourceFile> {
         self.files.get(&file).copied()
     }
@@ -425,6 +449,27 @@ mod tests {
         fn reset() {
             TOKEN_RUNS.store(0, Ordering::SeqCst);
             DOUBLED_RUNS.store(0, Ordering::SeqCst);
+        }
+
+        #[test]
+        fn a_path_that_left_the_project_keeps_no_text_and_gets_it_back() {
+            let _lock = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+            let mut db = Database::new();
+            let path = PathBuf::from("gone.ts");
+            let keep = PathBuf::from("kept.ts");
+            let big: Arc<str> = Arc::from("const a = 1;".repeat(1000));
+            let a = db.upsert_path(&path, big.clone(), 7, SourceKind::Project);
+            let k = db.upsert_path(&keep, Arc::from("let k;"), 8, SourceKind::Project);
+            let live: std::collections::HashSet<PathBuf> = [keep.clone()].into_iter().collect();
+            assert_eq!(db.retire_paths_except(&live), 1);
+            assert!(a.text(&db).is_empty());
+            assert_eq!(k.text(&db).as_ref(), "let k;");
+            // Retiring again has nothing left to free.
+            assert_eq!(db.retire_paths_except(&live), 0);
+            // The same bytes coming back are stored again, on the same input.
+            let back = db.upsert_path(&path, big.clone(), 7, SourceKind::Project);
+            assert_eq!(back, a);
+            assert_eq!(back.text(&db).as_ref(), big.as_ref());
         }
 
         #[test]

@@ -822,9 +822,7 @@ fn generate(dir: &Path, seed: u64, files: usize, mode: &str) -> std::io::Result<
 // ---- running tsox and tsc
 
 fn tsox_bin() -> PathBuf {
-    std::env::var("TSOX_BIN")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| crate::root().join("target/release/tsox"))
+    crate::paths::tsox_bin()
 }
 
 fn tsc_bin() -> PathBuf {

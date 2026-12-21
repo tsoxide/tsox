@@ -1429,6 +1429,17 @@ impl<'a, 's> Visit<'a> for Analyzer<'s> {
 
     // `a && b`, `a || b`, `a ?? b` as a value: the right side runs only on one edge of the left,
     // so what it assigns is not assigned afterwards, and a constant left makes one side dead.
+    // `pattern = default`: the default runs only when the value is undefined, so the flow after the
+    // pattern joins the flow that skipped the default with the flow through it. A default that
+    // throws does not make the code after the pattern unreachable.
+    fn visit_assignment_pattern(&mut self, pattern: &oxc_ast::ast::AssignmentPattern<'a>) {
+        self.visit_binding_pattern(&pattern.left);
+        let before = self.st.clone();
+        self.visit_expression(&pattern.right);
+        let through_default = self.st.clone();
+        self.st = St::join(&before, &through_default);
+    }
+
     fn visit_logical_expression(&mut self, logical: &LogicalExpression<'a>) {
         let entry = self.st.clone();
         let (when_true, when_false) = self.logical_condition(logical, entry);

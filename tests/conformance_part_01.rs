@@ -1,11 +1,13 @@
-use tsox::{Diagnostic, TypeChecker};
+mod common;
+
+use tsox::Diagnostic;
 
 // Cases from the first 500 files of the TypeScript repository's tests/cases (compiler, then
 // conformance, sorted by path), each reduced to what tsc accepts. Every one of these was a
 // false error before. A source that tsc rejects is not here; those are gaps, not false errors.
 
 fn check(source: &str) -> Vec<Diagnostic> {
-    let result = TypeChecker::new().check_source(source, "case.ts");
+    let result = common::check_source(source, "case.ts");
     assert!(result.is_ok(), "should parse: {result:?}");
     result.map(|c| c.diagnostics).unwrap_or_default()
 }
@@ -186,6 +188,16 @@ fn a_standalone_import_of_a_declared_module_is_not() {
         "declare module \"m\" { export const x: number; }\n\
          import { x } from \"m\";\nexport const y: number = x;\n",
     );
+    // tsc agrees: in a module file this is an augmentation of a module that
+    // cannot be found (TS2664 + TS2307), so only the ambient (script) form resolves.
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.message.contains("Cannot find module")),
+        "{diags:?}"
+    );
+    let diags =
+        check("declare module \"m\" { export const x: number; }\nvar y: typeof import(\"m\");\n");
     assert!(
         !diags
             .iter()

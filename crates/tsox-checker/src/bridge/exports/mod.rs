@@ -1285,6 +1285,23 @@ fn collect_in<'ast>(
     // f(h: Hidden)`), and it can only be written out with a key if the resolver knows it.
     // A declaration that cannot be built is skipped when it is not exported, and marks
     // the table incomplete when it is.
+    // A declaration read while one it depends on was still being read can fail only for that
+    // reason. Reading the failed ones again, until a round recovers none, gives every
+    // declaration the answer it would have had with its dependencies already done, whichever
+    // order they were asked in.
+    let mut unread: Vec<usize> = (0..items.len())
+        .filter(|&i| {
+            items[i].index == 0
+                && matches!(items[i].node, Node::Interface | Node::Alias | Node::Class)
+        })
+        .collect();
+    for _ in 0..4 {
+        let before = unread.len();
+        unread.retain(|&i| interface_or_alias(ctx, module, &items[i]).is_none());
+        if unread.is_empty() || unread.len() == before {
+            break;
+        }
+    }
     for item in &items {
         let exported = !item.exported_as.is_empty();
         if !exported
@@ -1293,6 +1310,11 @@ fn collect_in<'ast>(
                 DeclKind::Interface | DeclKind::Alias | DeclKind::Class
             )
         {
+            continue;
+        }
+        // A later part of a merged interface is already inside the first part's body (and a
+        // redeclared alias is an error reported elsewhere): nothing is lost with it.
+        if item.index > 0 && matches!(item.node, Node::Interface | Node::Alias | Node::Class) {
             continue;
         }
         let built = match &item.node {
@@ -1334,7 +1356,11 @@ fn collect_in<'ast>(
         }
         match built.and_then(|p| register(&mut keys, ctx, p)) {
             Some(p) => pending.push(p),
-            None if exported => {
+            None if exported && !ctx.namespace.is_string_tag_only(&item.name) => {
+                tracing::debug!(
+                    target: "tsox::export", name = %item.name, kind = ?item.kind, index = item.index,
+                    "dropped: its type could not be built or given a key",
+                );
                 note_dropped_generic(ctx, &item.name, item.kind, &mut table.dropped_generics);
                 note_dropped_side(
                     &item.name,
@@ -1358,6 +1384,7 @@ fn collect_in<'ast>(
         }
     }
 
+    ctx.namespace.flush_deferred(&mut ctx.arena);
     let resolver = WithImports {
         unit: &keys,
         imported: &ctx.importer,
@@ -1372,6 +1399,11 @@ fn collect_in<'ast>(
             kind: p.kind,
             body: p.body,
             type_params: &p.type_params,
+            bases: if p.kind == DeclKind::Interface {
+                ctx.namespace.interface_bases(&p.name)
+            } else {
+                &[]
+            },
         };
         match export_decl(&ctx.arena, &resolver, &input) {
             Some(decl) => {
@@ -1379,6 +1411,15 @@ fn collect_in<'ast>(
                 written.insert(p.key, (decl, p.exported_as));
             }
             None if !p.exported_as.is_empty() => {
+                if tracing::enabled!(target: "tsox::export", tracing::Level::DEBUG) {
+                    tracing::debug!(
+                        target: "tsox::export", name = %p.name,
+                        "dropped: its body names {}",
+                        crate::portable::with_export_scope(&ctx.arena, &resolver, &input, |scoped, own| {
+                            first_unkeyed(&ctx.arena, scoped, own, input.body)
+                        }),
+                    );
+                }
                 note_dropped_generic(ctx, &p.name, p.kind, &mut table.dropped_generics);
                 note_dropped_side(
                     &p.name,
@@ -1409,6 +1450,7 @@ fn collect_in<'ast>(
             kind: DeclKind::Var,
             body: *ty,
             type_params: &[],
+            bases: &[],
         };
         if let Some(decl) = export_decl(&ctx.arena, &resolver, &input) {
             let loose = decl.body.nodes.iter().any(|node| {
@@ -1515,6 +1557,9 @@ fn collect_in<'ast>(
             table.decls.push(decl);
         }
     }
+    // Whatever order the declarations were met in (it follows which bodies were read), they
+    // are handed on in one: two readings of the same unit must give the same table.
+    table.decls.sort_by_key(|decl| decl.key);
     // A namespace re-export has both a value side (`ns.member`) and a type namespace
     // (`ns.Type`). Preserve the source declarations' stable keys rather than copying
     // their shapes into declarations owned by the barrel file.
@@ -1595,4 +1640,72 @@ fn predicate_pending(
         type_params: Vec::new(),
         exported_as: vec![name],
     })
+}
+
+// Why a declaration has no portable form, for the log: the first thing its body names that has no
+// stable key (a declaration the unit does not export, a type parameter of nothing).
+fn first_unkeyed(
+    arena: &crate::arena::TypeArena,
+    resolver: &dyn KeyResolver,
+    own: Option<DeclKey>,
+    body: TypeId,
+) -> String {
+    struct First<'a> {
+        arena: &'a crate::arena::TypeArena,
+        inner: &'a dyn KeyResolver,
+        first: std::cell::RefCell<Option<String>>,
+    }
+    impl KeyResolver for First<'_> {
+        fn decl_key(&self, slot: DeclSlot) -> Option<DeclKey> {
+            let key = self.inner.decl_key(slot);
+            if key.is_none() && self.first.borrow().is_none() {
+                let name = self.inner.decl_name(slot).unwrap_or_else(|| {
+                    format!(
+                        "an unnamed declaration ({:?} {slot:?}, origin {:?}, {})",
+                        self.arena.slot_name(slot),
+                        self.arena
+                            .app_origin(slot)
+                            .and_then(|o| self.arena.slot_name(o)),
+                        format!(
+                            "{}; {}",
+                            self.arena.describe_app_base(slot),
+                            self.arena.describe_slot_body(slot)
+                        )
+                    )
+                });
+                *self.first.borrow_mut() = Some(format!("`{name}`, which has no key"));
+            }
+            key
+        }
+        fn decl_name(&self, slot: DeclSlot) -> Option<String> {
+            self.inner.decl_name(slot)
+        }
+        fn type_param_key(&self, id: TypeParameterId) -> Option<TypeParamKey> {
+            let key = self.inner.type_param_key(id);
+            if key.is_none() && self.first.borrow().is_none() {
+                *self.first.borrow_mut() = Some(format!(
+                    "a type parameter with no key ({id:?}, infer binder: {})",
+                    self.inner.infer_binder(id).is_some()
+                ));
+            }
+            key
+        }
+        fn infer_binder(&self, id: TypeParameterId) -> Option<crate::stable_walk::InferBinder> {
+            self.inner.infer_binder(id)
+        }
+    }
+    let wrapper = First {
+        arena,
+        inner: resolver,
+        first: std::cell::RefCell::new(None),
+    };
+    let mut hasher = crate::stable_walk::StableHasher::new(arena, &wrapper);
+    if let Some(own) = own {
+        hasher = hasher.for_declaration(own);
+    }
+    let _ = hasher.hash(body);
+    wrapper
+        .first
+        .into_inner()
+        .unwrap_or_else(|| "something the walk cannot write".into())
 }

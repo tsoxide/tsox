@@ -1,4 +1,6 @@
-use tsox::{DiagnosticCode, TypeChecker};
+mod common;
+
+use tsox::DiagnosticCode;
 
 fn init_tracing() {
     let _ = tracing_subscriber::fmt()
@@ -9,8 +11,7 @@ fn init_tracing() {
 
 fn check(fixture_source: &str, file_name: &str) -> Vec<tsox::Diagnostic> {
     init_tracing();
-    let checker = TypeChecker::new();
-    let result = checker.check_source(fixture_source, file_name);
+    let result = common::check_source(fixture_source, file_name);
     assert!(result.is_ok(), "fixture should at least parse: {result:?}");
     result
         .map(|checked| {

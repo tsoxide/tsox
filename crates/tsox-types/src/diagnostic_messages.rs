@@ -1094,6 +1094,17 @@ pub mod messages {
         )
     }
 
+    // The same TS2339 for an object whose type is known only by the name tsc would print for it.
+    pub fn property_does_not_exist_named(
+        property_name: &str,
+        object_name: &str,
+    ) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::PropertyDoesNotExist,
+            format!("Property '{property_name}' does not exist on type '{object_name}'."),
+        )
+    }
+
     pub fn property_needs_newer_lib(
         arena: &TypeArena,
         property_name: &str,
@@ -1459,6 +1470,33 @@ pub mod messages {
         DiagnosticMessage::new(
             DiagnosticCode::InterfaceTypeParametersMismatch,
             format!("All declarations of '{name}' must have identical type parameters."),
+        )
+    }
+
+    pub fn dynamic_import_specifier_not_string(found: &str) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::DynamicImportSpecifierNotString,
+            format!(
+                "Dynamic import's specifier must be of type 'string', but here has type '{found}'."
+            ),
+        )
+    }
+
+    pub fn private_constructor_access(class: &str) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::PrivateConstructorAccess,
+            format!(
+                "Constructor of class '{class}' is private and only accessible within the class declaration."
+            ),
+        )
+    }
+
+    pub fn protected_constructor_access(class: &str) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::ProtectedConstructorAccess,
+            format!(
+                "Constructor of class '{class}' is protected and only accessible within the class declaration."
+            ),
         )
     }
 

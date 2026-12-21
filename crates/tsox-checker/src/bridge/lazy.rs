@@ -16,7 +16,9 @@
 // top-level unannotated declarators with a plain name are resolved; a nested one, a destructured
 // one or an annotated one keeps its old path (an annotated one is already in the declare pass).
 
-use oxc_ast::ast::{BindingPattern, Expression, Function, Program, Statement, VariableDeclarator};
+use oxc_ast::ast::{
+    BindingPattern, Declaration, Expression, Function, Program, Statement, VariableDeclarator,
+};
 use oxc_semantic::{Scoping, SymbolId};
 use oxc_span::{GetSpan, Span};
 
@@ -24,13 +26,19 @@ use super::context::CheckContext;
 use crate::arena::TypeId;
 use crate::fxhash::{FxHashMap, FxHashSet};
 
+#[derive(Clone, Copy)]
+enum Item<'ast> {
+    Variable(&'ast VariableDeclarator<'ast>),
+    Function(&'ast Function<'ast>),
+}
+
 #[derive(Default)]
 pub struct LazyResolver<'ast> {
-    declarators: FxHashMap<SymbolId, &'ast VariableDeclarator<'ast>>,
-    // Top-level function declarations with an inferred return type, and the ones whose body the
-    // walk (or an earlier look-ahead) has already been through.
-    functions: FxHashMap<SymbolId, &'ast Function<'ast>>,
-    functions_done: FxHashSet<SymbolId>,
+    // What can be worked out ahead of the walk, by symbol: an unannotated top-level variable, or
+    // a top-level function declaration with an inferred return type.
+    items: FxHashMap<SymbolId, Item<'ast>>,
+    // The functions whose body the walk (or an earlier look-ahead) has already been through.
+    done: FxHashSet<SymbolId>,
     // Above zero while a body is being walked ahead of its turn.
     pub silent: u32,
     memo: FxHashMap<SymbolId, TypeId>,
@@ -45,19 +53,22 @@ pub struct LazyResolver<'ast> {
 impl<'ast> LazyResolver<'ast> {
     pub fn collect(&mut self, program: &'ast Program<'ast>) {
         for statement in &program.body {
-            if let Statement::FunctionDeclaration(func) = statement
-                && func.body.is_some()
-                && !func.declare
-                && func.return_type.is_none()
-                && func.type_parameters.is_none()
-                && let Some(id) = &func.id
-                && let Some(symbol) = id.symbol_id.get()
-            {
-                self.functions.insert(symbol, func);
-                continue;
-            }
-            let Statement::VariableDeclaration(declaration) = statement else {
-                continue;
+            // `export function f` and `export const x` are read ahead like the bare forms.
+            let declaration = match statement {
+                Statement::FunctionDeclaration(func) => {
+                    self.collect_function(func);
+                    continue;
+                }
+                Statement::VariableDeclaration(declaration) => declaration,
+                Statement::ExportDeclaration(export) => match &export.declaration {
+                    Declaration::FunctionDeclaration(func) => {
+                        self.collect_function(func);
+                        continue;
+                    }
+                    Declaration::VariableDeclaration(declaration) => declaration,
+                    _ => continue,
+                },
+                _ => continue,
             };
             if declaration.declare {
                 continue;
@@ -69,9 +80,35 @@ impl<'ast> LazyResolver<'ast> {
                 if let BindingPattern::BindingIdentifier(id) = &declarator.id
                     && let Some(symbol) = id.symbol_id.get()
                 {
-                    self.declarators.insert(symbol, declarator);
+                    self.items.insert(symbol, Item::Variable(declarator));
                 }
             }
+        }
+    }
+
+    fn collect_function(&mut self, func: &'ast Function<'ast>) {
+        if func.body.is_some()
+            && !func.declare
+            && func.return_type.is_none()
+            && func.type_parameters.is_none()
+            && let Some(id) = &func.id
+            && let Some(symbol) = id.symbol_id.get()
+        {
+            self.items.insert(symbol, Item::Function(func));
+        }
+    }
+
+    fn variable(&self, symbol: SymbolId) -> Option<&'ast VariableDeclarator<'ast>> {
+        match self.items.get(&symbol)? {
+            Item::Variable(declarator) => Some(declarator),
+            Item::Function(_) => None,
+        }
+    }
+
+    fn function(&self, symbol: SymbolId) -> Option<&'ast Function<'ast>> {
+        match self.items.get(&symbol)? {
+            Item::Function(function) => Some(function),
+            Item::Variable(_) => None,
         }
     }
 
@@ -89,7 +126,7 @@ pub(super) fn resolve<'ast>(
     if let Some(done) = ctx.lazy.memo.get(&symbol) {
         return Some(*done);
     }
-    let declarator = *ctx.lazy.declarators.get(&symbol)?;
+    let declarator = ctx.lazy.variable(symbol)?;
     if let Some(position) = ctx.lazy.stack.iter().position(|s| *s == symbol) {
         // A cycle: everything from the first visit of this symbol on is part of it.
         let members: Vec<SymbolId> = ctx.lazy.stack[position..].to_vec();
@@ -144,7 +181,7 @@ fn conclude(symbol: SymbolId, scoping: &Scoping, ctx: &mut CheckContext<'_, '_>)
     let alone = ctx.lazy.circular.len() == 1;
     if !alone
         && ctx.lazy.reported.insert(symbol)
-        && let Some(declarator) = ctx.lazy.declarators.get(&symbol).copied()
+        && let Some(declarator) = ctx.lazy.variable(symbol)
         && let Some(init) = declarator.init.as_ref()
         && ctx.option(crate::check_options::OptionField::NoImplicitAny)
     {
@@ -176,7 +213,7 @@ fn flush_when_idle(ctx: &mut CheckContext<'_, '_>) {
 // The walk is about to infer the initializer of `symbol`. A read of it from inside that
 // initializer (a getter that returns the object being built) is then a cycle, not a forward read.
 pub(super) fn begin_walk(symbol: SymbolId, ctx: &mut CheckContext<'_, '_>) -> bool {
-    if ctx.lazy.declarators.contains_key(&symbol) {
+    if ctx.lazy.variable(symbol).is_some() {
         ctx.lazy.stack.push(symbol);
         true
     } else {
@@ -192,7 +229,7 @@ pub(super) fn end_walk(symbol: SymbolId, scoping: &Scoping, ctx: &mut CheckConte
 
 // The body walk of a function has finished (in its turn or ahead of it).
 pub(crate) fn note_function_done(symbol: SymbolId, ctx: &mut CheckContext<'_, '_>) {
-    ctx.lazy.functions_done.insert(symbol);
+    ctx.lazy.done.insert(symbol);
 }
 
 // A call to a function declared further down would see the `any` placeholder for its return.
@@ -204,13 +241,13 @@ pub(super) fn walk_function_ahead<'ast>(
     scoping: &Scoping,
     ctx: &mut CheckContext<'ast, '_>,
 ) {
-    if ctx.lazy.functions_done.contains(&symbol)
+    if ctx.lazy.done.contains(&symbol)
         || ctx.lazy.stack.contains(&symbol)
         || ctx.overload_signatures.contains_key(&symbol)
     {
         return;
     }
-    let Some(func) = ctx.lazy.functions.get(&symbol).copied() else {
+    let Some(func) = ctx.lazy.function(symbol) else {
         return;
     };
     ctx.lazy.stack.push(symbol);
@@ -228,5 +265,5 @@ pub(super) fn walk_function_ahead<'ast>(
     ctx.diagnostics.truncate(before);
     ctx.lazy.silent -= 1;
     ctx.lazy.stack.pop();
-    ctx.lazy.functions_done.insert(symbol);
+    ctx.lazy.done.insert(symbol);
 }

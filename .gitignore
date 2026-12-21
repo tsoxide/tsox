@@ -53,3 +53,4 @@ scripts/ts-diag-tool/.tsgo/
 
 # The corpus is fetched here by scripts/corpus.py
 /.corpus/
+.tsox-paths

@@ -132,6 +132,11 @@ pub struct TypeArenaStats {
     pub record_types: usize,
 }
 
+pub type SubstitutionKey = (TypeId, bool, Vec<(TypeParameterId, TypeId)>);
+
+#[derive(Default)]
+struct SubstitutionMemo(RefCell<(u64, FxHashMap<SubstitutionKey, TypeId>)>);
+
 pub struct TypeArena {
     types: Vec<Type>,
 
@@ -199,6 +204,10 @@ pub struct TypeArena {
     // Ref that was still unfinished when it was scanned reads as "no parameter", and
     // every type built on top of it inherited that answer, so resolving one drops them
     // all. New slots need no invalidation: an id nobody has asked about is just absent.
+    // Declarations still being resolved whose body cannot mention a free type parameter
+    // (no parameter list of their own): what is remembered about a type reaching one cannot
+    // go stale when it is resolved.
+    closed_refs: FxHashMap<TypeId, ()>,
     param_scan: RefCell<Vec<u8>>,
 
     // The free type parameters of a type that has some, as settled by
@@ -207,6 +216,11 @@ pub struct TypeArena {
     // instantiated is asked about at each step: quadratic in the size of the graph at best.
     // Emptied wherever param_scan is, for the same reason.
     free_param_sets: RefCell<FxHashMap<TypeId, std::rc::Rc<[(TypeParameterId, TypeId)]>>>,
+
+    // What a whole substitution came to, by the type, whether unbound parameters were kept and
+    // only the bindings the type's own free parameters take: another call that binds other
+    // parameters gets the same answer. Good while `generation` has not moved.
+    substitution_memo: SubstitutionMemo,
 
     // Answers already given by structurally_equal_cached, one entry per unordered
     // pair (equality is symmetric, so (a, b) and (b, a) share a slot).
@@ -265,6 +279,9 @@ pub struct TypeArena {
     // for writing one out as a plain reference to it. Kept apart from `app_bases`, which
     // relations read.
     app_origin_bases: FxHashMap<DeclSlot, TypeId>,
+    // The keys of imported declarations, by slot: a declaration imported by one importer is
+    // named by a type another importer's declaration holds (an application of `Exclude`).
+    imported_keys: FxHashMap<DeclSlot, (crate::keys::DeclKey, String)>,
 
     // Arrays written `readonly T[]` or `ReadonlyArray<T>`. Such an array is a slot of its own
     // with the content of `T[]`, so the id says it is readonly and everything that does not
@@ -280,6 +297,7 @@ pub struct TypeArena {
     // The declared type parameters of a generic declaration, keyed by its base (the same
     // id `app_bases` holds), in declaration order. Variance is computed from these.
     decl_params: FxHashMap<TypeId, Vec<TypeParameterId>>,
+    decl_bases: FxHashMap<DeclSlot, Vec<(String, Vec<TypeId>)>>,
     // The name a generic declaration prints under, for an application made from it later.
     decl_names: FxHashMap<TypeId, String>,
     // Per generic declaration: how each parameter is used (see variance.rs). `None` means
@@ -332,8 +350,10 @@ impl TypeArena {
             interned: FxHashMap::default(),
             collided: FxHashMap::default(),
             interned_unions: FxHashMap::default(),
+            closed_refs: FxHashMap::default(),
             param_scan: RefCell::new(Vec::new()),
             free_param_sets: RefCell::new(FxHashMap::default()),
+            substitution_memo: SubstitutionMemo::default(),
             equality_cache: FxHashMap::default(),
             empty_intersections: RefCell::new(FxHashMap::default()),
             generation: 0,
@@ -345,10 +365,12 @@ impl TypeArena {
             active_app_instantiations: Vec::new(),
             app_bases: FxHashMap::default(),
             app_origin_bases: FxHashMap::default(),
+            imported_keys: FxHashMap::default(),
             readonly_arrays: Default::default(),
             body_origins: FxHashMap::default(),
             app_conditionals: FxHashMap::default(),
             decl_params: FxHashMap::default(),
+            decl_bases: FxHashMap::default(),
             decl_names: FxHashMap::default(),
             variance_cache: RefCell::new(FxHashMap::default()),
             variance_active: RefCell::new(Vec::new()),
@@ -420,6 +442,20 @@ impl TypeArena {
     // A slot that exists to give a Named or an App a declaration to print, with no body
     // behind it. An alias and an enum each get one of their own, so two declarations
     // never share a name by accident.
+    /// The name a slot was allocated with, for logs.
+    /// The key and name of a prelude alias (`Awaited`, `Exclude`, ...) that the checker declared
+    /// itself because no library declaration was there to read. These have no position in any
+    /// file, so they are named by what they are: the same alias in every unit.
+    pub fn prelude_alias_key(&self, slot: DeclSlot) -> Option<(crate::keys::DeclKey, &str)> {
+        let name = self.slot_name(slot)?;
+        crate::prelude::alias(name)?;
+        Some((crate::keys::DeclKey::builtin(name), name))
+    }
+
+    pub fn slot_name(&self, slot: DeclSlot) -> Option<&str> {
+        self.decls.get(slot.0 as usize)?.name.as_deref()
+    }
+
     pub fn alloc_name(&mut self, name: impl Into<String>) -> DeclSlot {
         let slot = DeclSlot(self.decls.len() as u32);
         self.decls.push(DeclInfo {
@@ -1073,6 +1109,15 @@ impl TypeArena {
         }
     }
 
+    pub fn mark_closed_ref(&mut self, id: TypeId) {
+        self.closed_refs.insert(id, ());
+    }
+
+    /// A declaration still being resolved that may yet turn out to mention type parameters.
+    pub fn is_open_resolving_ref(&self, id: TypeId) -> bool {
+        self.is_resolving_ref(id) && !self.closed_refs.contains_key(&id)
+    }
+
     /// True while a declaration reference is still waiting for its body. Generic
     /// self-instantiations use this to leave a fix-up point when the declaration's
     /// arguments differ from the declaration's own type parameters.
@@ -1089,6 +1134,16 @@ impl TypeArena {
     // resolver which declaration it is, and the body, which is what gets exported.
     pub fn set_decl_params(&mut self, base: TypeId, parameters: Vec<TypeParameterId>) {
         self.decl_params.insert(base, parameters);
+    }
+
+    /// The bases an imported interface was declared to extend (name and arguments, in terms of
+    /// its own type parameters), for finding members its bases gain elsewhere.
+    pub fn set_decl_bases(&mut self, slot: DeclSlot, bases: Vec<(String, Vec<TypeId>)>) {
+        self.decl_bases.insert(slot, bases);
+    }
+
+    pub fn decl_bases(&self, slot: DeclSlot) -> &[(String, Vec<TypeId>)] {
+        self.decl_bases.get(&slot).map(Vec::as_slice).unwrap_or(&[])
     }
 
     pub fn set_decl_name(&mut self, base: TypeId, name: &str) {
@@ -1175,6 +1230,14 @@ impl TypeArena {
         }
     }
 
+    pub fn set_imported_key(&mut self, slot: DeclSlot, key: crate::keys::DeclKey, name: &str) {
+        self.imported_keys.insert(slot, (key, name.to_string()));
+    }
+
+    pub fn imported_key(&self, slot: DeclSlot) -> Option<&(crate::keys::DeclKey, String)> {
+        self.imported_keys.get(&slot)
+    }
+
     pub fn set_app_origin_base(&mut self, application: DeclSlot, base: TypeId) {
         self.app_origin_bases.insert(application, base);
     }
@@ -1183,6 +1246,38 @@ impl TypeArena {
     pub fn recursive_app_origin(&self, application: DeclSlot) -> Option<DeclSlot> {
         let base = *self.app_origin_bases.get(&application)?;
         self.decl_parts(base).map(|(slot, _)| slot)
+    }
+
+    /// For diagnostics: the body a declaration slot resolved to, as text.
+    /// The body of a declaration that has been read, for one that has no stable key and is
+    /// written out as what it stands for.
+    pub fn resolved_slot_body(&self, slot: DeclSlot) -> Option<TypeId> {
+        match self.decls.get(slot.0 as usize).map(|d| &d.state) {
+            Some(DeclState::Resolved(body)) => Some(*body),
+            _ => None,
+        }
+    }
+
+    pub fn describe_slot_body(&self, slot: DeclSlot) -> String {
+        match self.decls.get(slot.0 as usize).map(|d| &d.state) {
+            Some(DeclState::Resolved(body)) => {
+                let shown = format!("{:?}", self.types.get(body.0 as usize));
+                format!("resolved to {}", &shown[..shown.len().min(200)])
+            }
+            Some(_) => "not resolved".into(),
+            None => "no such slot".into(),
+        }
+    }
+
+    /// For diagnostics: what the application's base is, as text.
+    pub fn describe_app_base(&self, application: DeclSlot) -> String {
+        match self.app_bases.get(&application) {
+            None => "no base recorded".into(),
+            Some(base) => {
+                let shown = format!("{:?}", self.types.get(base.0 as usize));
+                format!("base {}", &shown[..shown.len().min(90)])
+            }
+        }
     }
 
     pub fn set_app_base(&mut self, application: DeclSlot, base: TypeId) {
@@ -1548,11 +1643,16 @@ impl TypeArena {
         );
         self.decls[slot.0 as usize].state = DeclState::Resolved(body);
         self.generation = self.generation.wrapping_add(1);
-        self.param_scan.get_mut().clear();
-        self.free_param_sets.get_mut().clear();
+        // The two parameter caches are not emptied here: they only ever hold an answer about a
+        // type that reaches no unfinished declaration (see free_generic_params), so resolving
+        // one cannot make an entry stale. Emptying them made a library with a thousand
+        // interfaces (the DOM) walk its whole type graph once per interface, and never finish.
         // Two unfinished declarations compare equal (both read as empty objects), and
         // that answer stops being true the moment either one is resolved.
         self.equality_cache.clear();
+        // A variance computed while this declaration was unresolved may be `None` (unreliable),
+        // and that answer is stale once its body is known, so it is recomputed.
+        self.variance_cache.get_mut().clear();
         self.empty_intersections.get_mut().clear();
     }
 
@@ -1770,9 +1870,11 @@ impl TypeArena {
         self.decls.clear();
         self.app_templates.clear();
         self.mapped_keys.clear();
+        self.closed_refs.clear();
         self.active_app_instantiations.clear();
         self.app_bases.clear();
         self.app_origin_bases.clear();
+        self.imported_keys.clear();
         self.readonly_arrays.clear();
         self.body_origins.clear();
         self.app_conditionals.clear();
@@ -1792,6 +1894,23 @@ impl TypeArena {
         self.equality_cache.clear();
         self.empty_intersections.get_mut().clear();
         debug_assert_eq!(self.types.len() as u32, FIXED_SLOTS);
+    }
+
+    pub fn remembered_substitution(&self, key: &SubstitutionKey) -> Option<TypeId> {
+        let memo = self.substitution_memo.0.borrow();
+        if memo.0 != self.generation {
+            return None;
+        }
+        memo.1.get(key).copied()
+    }
+
+    pub fn remember_substitution(&self, key: SubstitutionKey, result: TypeId) {
+        let mut memo = self.substitution_memo.0.borrow_mut();
+        if memo.0 != self.generation {
+            memo.0 = self.generation;
+            memo.1.clear();
+        }
+        memo.1.insert(key, result);
     }
 
     pub fn generation(&self) -> u64 {

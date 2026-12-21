@@ -514,6 +514,9 @@ fn options(mode: ResolveMode) -> ResolveOptions {
             ResolveMode::Require => strings(&["types", "require", "node"]),
         },
         main_fields: strings(&["types", "typings", "module", "main"]),
+        // tsc never reads `NODE_PATH`: a package only a global folder holds is a missing module
+        // (TS2307). The resolver reads it by default, which made the answer depend on the machine.
+        node_path: false,
         ..ResolveOptions::default()
     }
 }

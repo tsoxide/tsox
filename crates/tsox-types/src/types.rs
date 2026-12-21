@@ -375,6 +375,12 @@ pub struct TypeParameterId {
     parameter_index: u32,
 }
 
+/// The parameter a standard-library interface's polymorphic `this` is read as. It belongs to no
+/// declaration; a member lookup replaces it by the receiver.
+pub fn polymorphic_this_id() -> TypeParameterId {
+    TypeParameterId::with_file(FileId::ROOT, u32::MAX, u32::MAX)
+}
+
 impl TypeParameterId {
     /// A parameter of the root file, for unit tests that build parameters directly.
     /// The checker itself always uses with_file, because it knows its file.

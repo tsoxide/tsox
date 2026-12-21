@@ -1,0 +1,8 @@
+# Copy to `.tsox-paths` (git-ignored) and change what differs on this machine.
+# A relative value is relative to the repository root; an environment variable of the same
+# name wins over this file.
+#
+# TSOX_ROOT=/path/to/the/repository
+# TSOX_BIN=target/corpus/tsox
+# TSOX_CORPUS_DIR=.corpus
+# TSOX_REPORTS=.corpus/reports

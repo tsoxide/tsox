@@ -410,6 +410,7 @@ pub fn resolve_ts_type(
                             id.name,
                             required,
                             total,
+                            given,
                             reference.span,
                         );
                     }
@@ -530,6 +531,11 @@ pub fn resolve_ts_type(
             {
                 return Some(crate::semantic::generics::reduce_keyof(arena, operand));
             }
+            // Every key a value can have; there is no symbol type to include.
+            if matches!(arena.get(operand), Type::Any) {
+                let (string, number) = (arena.alloc(Type::String), arena.alloc(Type::Number));
+                return Some(arena.alloc_union(vec![string, number]));
+            }
             let keys = concrete_keys(arena, operand)?;
             let members: Vec<TypeId> = keys
                 .iter()
@@ -542,10 +548,17 @@ pub fn resolve_ts_type(
             })
         }
 
-        // The library's polymorphic `this` (`copyWithin(...): this`, `array: this`) reads as `any`
-        // inside a typed array interface, so that interface stays representable; elsewhere it is left
-        // unresolved. An error is lost, none invented.
-        TSType::TSThisType(_) if namespace.this_reads_as_any() => Some(arena.any()),
+        // A polymorphic `this` (`Map.set(...): this`, `Array.fill(...): this`, a typed array's
+        // `array: this`) reads as `any` inside a standard-library interface, so that interface
+        // stays representable and keeps its other members; left unresolved, the whole part was
+        // dropped and every member of it read as missing. An error is lost, none invented. A
+        // program's own interface is left alone: modelling its `this` makes a recursive
+        // collection like `complexRecursiveCollections` exponential.
+        // It is kept as a parameter of its own, which the member lookup binds to the receiver
+        // (`xs.sort()` is the array it sorted); a path that does not bind it reads it as `any`.
+        TSType::TSThisType(_) if namespace.this_reads_as_any() => Some(arena.alloc(
+            Type::GenericParameter(crate::types::polymorphic_this_id(), "this".into(), None),
+        )),
 
         _ => None,
     }
@@ -671,7 +684,14 @@ pub fn resolve_named_reference(
 ) -> Option<TypeId> {
     let base = match namespace.resolve(name, arena) {
         Resolution::Resolved(type_id) => type_id,
-        Resolution::Circular | Resolution::NotFound => return None,
+        Resolution::Circular => {
+            tracing::debug!(target: "tsox::members", %name, "type name is being resolved already (a cycle)");
+            return None;
+        }
+        Resolution::NotFound => {
+            tracing::debug!(target: "tsox::members", %name, "type name is not bound or its declaration was unreadable");
+            return None;
+        }
     };
 
     // A reference whose type argument count disagrees with its
@@ -683,7 +703,7 @@ pub fn resolve_named_reference(
     let arity = namespace.declared_type_param_arity(name);
     if let Some((required, total)) = arity {
         if given < required || given > total {
-            namespace.note_type_argument_issue(name, required, total, span);
+            namespace.note_type_argument_issue(name, required, total, given, span);
         }
     }
 
@@ -875,6 +895,12 @@ fn check_type_argument_constraint(
     bindings: &[(TypeParameterId, TypeId)],
     span: oxc_span::Span,
 ) {
+    // Problem: this substitutes into the bound for every reference, and over the DOM library's
+    // one large cyclic graph that is most of the time the unit takes (it did not finish).
+    // Picked: a library unit does not check its own references; nobody reads its diagnostics.
+    if !namespace.signatures_enabled {
+        return;
+    }
     let (parameter_id, parameter_name) = parameter;
     let Some(constraint) = namespace.type_param_constraint(arena, parameter_id) else {
         return;
@@ -883,6 +909,13 @@ fn check_type_argument_constraint(
     let mut with_own: Vec<(TypeParameterId, TypeId)> = bindings.to_vec();
     with_own.push((parameter_id, argument));
     let constraint = crate::semantic::substitute_type_params(arena, constraint, &with_own);
+    // `keyof typeof Class`: a class's static side carries no static index signature here, so
+    // its keys are a subset of what tsc computes. Unchecked rather than invented.
+    if let Type::Keyof(source) = arena.get(constraint) {
+        if matches!(arena.get(*source), Type::Function(_)) {
+            return;
+        }
+    }
     if crate::semantic::contains_type_param(arena, constraint) {
         return;
     }
@@ -1322,6 +1355,91 @@ pub fn resolve_object_members(
     resolve_object_members_with(members, namespace, arena, false)
 }
 
+/// The name a member of an interface is stored under, when the checker models it.
+fn signature_member_name(member: &TSSignature) -> Option<std::rc::Rc<str>> {
+    let (key, computed) = match member {
+        TSSignature::TSPropertySignature(property) => (&property.key, property.computed),
+        TSSignature::TSMethodSignature(method) => (&method.key, method.computed),
+        _ => return None,
+    };
+    match key {
+        PropertyKey::StaticIdentifier(key) if !computed => Some(key.name.to_string().into()),
+        other => well_known_symbol_key(other).map(Into::into),
+    }
+}
+
+/// Resolves a library interface whose members the checker cannot all represent (`Array`'s
+/// `sort(): this`, `flat` over conditional types, `[Symbol.unscopables]`) without losing the
+/// rest. A member that resolves is kept as it is; one that does not is an `any` member under its
+/// name, so a use of it is checked as an unknown member rather than reported as missing.
+pub fn resolve_object_members_lenient(
+    members: &[&TSSignature],
+    namespace: &mut TypeNamespace,
+    arena: &mut TypeArena,
+    numeric_names: bool,
+) -> Option<TypeId> {
+    let mut kept: Vec<&TSSignature> = Vec::with_capacity(members.len());
+    let mut kept_names: Vec<std::rc::Rc<str>> = Vec::new();
+    let mut unresolved: Vec<std::rc::Rc<str>> = Vec::new();
+    for member in members {
+        if resolve_object_members_with(&[*member], namespace, arena, numeric_names).is_some() {
+            kept.push(*member);
+            kept_names.extend(signature_member_name(member));
+        } else {
+            unresolved.extend(signature_member_name(member));
+        }
+    }
+    let base = resolve_object_members_with(&kept, namespace, arena, numeric_names)?;
+    unresolved.retain(|name| !kept_names.contains(name));
+    unresolved.sort();
+    unresolved.dedup();
+    if unresolved.is_empty() {
+        return Some(base);
+    }
+    let any = arena.any();
+    let Type::Object(object) = arena.get(base) else {
+        return Some(base);
+    };
+    let mut properties: Vec<PropertyEntry> = object.properties.to_vec();
+    let indexes = Box::new([object.string_index.clone(), object.number_index.clone()]);
+    for name in unresolved {
+        properties.push(PropertyEntry {
+            order: Default::default(),
+            name,
+            type_id: any,
+            optional: false,
+            is_method: false,
+            modifiers: Default::default(),
+        });
+    }
+    Some(finish_object(arena, properties, indexes))
+}
+
+// Says, under `TSOX_LOG=tsox::members=debug`, which member leaves an interface or type literal
+// unreadable and why, then returns from the function with None.
+macro_rules! unread {
+    ($member:expr, $why:expr) => {{
+        tracing::debug!(target: "tsox::members", member = %signature_label($member), "unreadable: {}", $why);
+        return None;
+    }};
+}
+
+fn signature_label(member: &TSSignature) -> String {
+    match member {
+        TSSignature::TSPropertySignature(p) => match &p.key {
+            PropertyKey::StaticIdentifier(key) => key.name.to_string(),
+            _ => "[computed]".to_string(),
+        },
+        TSSignature::TSMethodSignature(m) => match &m.key {
+            PropertyKey::StaticIdentifier(key) => format!("{}()", key.name),
+            _ => "[computed]()".to_string(),
+        },
+        TSSignature::TSIndexSignature(_) => "[index signature]".to_string(),
+        TSSignature::TSCallSignatureDeclaration(_) => "(call signature)".to_string(),
+        TSSignature::TSConstructSignatureDeclaration(_) => "(construct signature)".to_string(),
+    }
+}
+
 pub fn resolve_object_members_with(
     members: &[&TSSignature],
     namespace: &mut TypeNamespace,
@@ -1357,7 +1475,16 @@ pub fn resolve_object_members_with(
                     {
                         format!("{}", key.value as u64).into()
                     }
-                    other => well_known_symbol_key(other)?.into(),
+                    other => match well_known_symbol_key(other) {
+                        Some(name) => name.into(),
+                        None if !namespace.signatures_enabled => {
+                            // No property name reaches it, so leaving it out can only hide a
+                            // member nobody can read by name.
+                            tracing::debug!(target: "tsox::members", member = %signature_label(member), "skipped: a key that is not a name or a well-known symbol");
+                            continue;
+                        }
+                        None => unread!(member, "a key that is not a name or a well-known symbol"),
+                    },
                 };
                 // The library's plain `readonly [Symbol.toStringTag]: string` (on `Set`, `Map`,
                 // `Promise`, ...) is on the part of an interface whose other parts hold the real
@@ -1365,16 +1492,35 @@ pub fn resolve_object_members_with(
                 // the other parts would be reported missing, so such a part stays unrepresentable
                 // as before. A literal tag (the typed arrays') distinguishes types and is kept.
                 if &*name == "@@toStringTag"
+                    && members.len() == 1
                     && property.type_annotation.as_ref().is_some_and(|annotation| {
                         matches!(annotation.type_annotation, TSType::TSStringKeyword(_))
                     })
                 {
-                    return None;
+                    unread!(
+                        member,
+                        "a part that only holds [Symbol.toStringTag]: string"
+                    );
                 }
                 // A member written without a type (`x;`) is `any`, as in tsc, which reports the
                 // implicit any (TS7008) at the member and goes on with the rest of the type.
                 let type_id = match property.type_annotation.as_ref() {
-                    Some(annotation) => resolve_type_annotation(annotation, namespace, arena)?,
+                    Some(annotation) => {
+                        match resolve_type_annotation(annotation, namespace, arena) {
+                            Some(type_id) => type_id,
+                            // Problem: one member that names a type nobody could read made the whole
+                            // interface unreadable, and in the DOM library that spread from
+                            // `CSSNumberish` to `Document` and took `document` with it.
+                            // Picked: in a library unit such a member reads as `any`: present
+                            // under its name, so nothing reports it missing, and no type to
+                            // report against.
+                            None if !namespace.signatures_enabled => {
+                                tracing::debug!(target: "tsox::members", member = %signature_label(member), "reads as any: its type names something unresolvable");
+                                arena.any()
+                            }
+                            None => unread!(member, "its type names something unresolvable"),
+                        }
+                    }
                     None => arena.any(),
                 };
                 PropertyEntry {
@@ -1390,34 +1536,69 @@ pub fn resolve_object_members_with(
                 }
             }
             TSSignature::TSMethodSignature(method) => {
-                resolve_method_signature(method, namespace, arena)?
+                match resolve_method_signature(method, namespace, arena) {
+                    Some(entry) => entry,
+                    None if !namespace.signatures_enabled => {
+                        let name: Option<std::rc::Rc<str>> = match &method.key {
+                            PropertyKey::StaticIdentifier(key) => Some(key.name.to_string().into()),
+                            other => well_known_symbol_key(other).map(Into::into),
+                        };
+                        match name {
+                            Some(name) => {
+                                tracing::debug!(target: "tsox::members", member = %signature_label(member), "reads as any: its signature is generic or names something unresolvable");
+                                PropertyEntry {
+                                    order: Default::default(),
+                                    name,
+                                    type_id: arena.any(),
+                                    optional: method.optional,
+                                    is_method: true,
+                                    modifiers: Default::default(),
+                                }
+                            }
+                            None => {
+                                tracing::debug!(target: "tsox::members", member = %signature_label(member), "skipped: a method under a key that is not a name or a well-known symbol");
+                                continue;
+                            }
+                        }
+                    }
+                    None => unread!(
+                        member,
+                        "its signature is generic or names something unresolvable"
+                    ),
+                }
             }
             // `[key: string]: V` or `[key: number]: V`. Another key type (a symbol, a
             // template literal) is not modelled, and a second signature of one kind
             // is an error tsc reports, so those leave the type unresolvable.
             TSSignature::TSIndexSignature(signature) => {
                 if !read_index_signature(signature, namespace, arena, &mut indexes) {
-                    return None;
+                    unread!(
+                        member,
+                        "its key type is not string or number, or it repeats"
+                    );
                 }
                 continue;
             }
             TSSignature::TSCallSignatureDeclaration(call) => {
-                if !namespace.signatures_enabled {
-                    return None;
-                }
+                // A library unit reads the signatures that have no type parameters: they are
+                // plain function types. Inferring a type argument through a library signature
+                // is not modelled, so a generic one leaves the type unresolvable there.
                 let scope = namespace.push_decl_type_params(arena, call.type_parameters.as_deref());
                 namespace.note_implicit_any_params(&call.params);
                 let params = resolve_params_with_any_fallback(&call.params, namespace, arena);
                 let return_type = match call.return_type.as_ref() {
-                    Some(annotation) => resolve_type_annotation(annotation, namespace, arena),
+                    Some(annotation) => signature_return(annotation, namespace, arena),
                     None => Some(arena.any()),
                 };
                 let type_params =
                     resolve_function_type_params(call.type_parameters.as_deref(), namespace, arena);
                 namespace.pop_type_params(scope);
+                let Some(return_type) = return_type else {
+                    unread!(member, "its return type names something unresolvable");
+                };
                 signatures.push(arena.alloc(Type::Function(crate::types::FunctionType {
                     params,
-                    return_type: return_type?,
+                    return_type,
                     type_params,
                     is_untyped: false,
                     construct: false,
@@ -1425,15 +1606,12 @@ pub fn resolve_object_members_with(
                 continue;
             }
             TSSignature::TSConstructSignatureDeclaration(construct) => {
-                if !namespace.signatures_enabled {
-                    return None;
-                }
                 let scope =
                     namespace.push_decl_type_params(arena, construct.type_parameters.as_deref());
                 namespace.note_implicit_any_params(&construct.params);
                 let params = resolve_params_with_any_fallback(&construct.params, namespace, arena);
                 let return_type = match construct.return_type.as_ref() {
-                    Some(annotation) => resolve_type_annotation(annotation, namespace, arena),
+                    Some(annotation) => signature_return(annotation, namespace, arena),
                     None => Some(arena.any()),
                 };
                 let type_params = resolve_function_type_params(
@@ -1442,9 +1620,12 @@ pub fn resolve_object_members_with(
                     arena,
                 );
                 namespace.pop_type_params(scope);
+                let Some(return_type) = return_type else {
+                    unread!(member, "its return type names something unresolvable");
+                };
                 signatures.push(arena.alloc(Type::Function(crate::types::FunctionType {
                     params,
-                    return_type: return_type?,
+                    return_type,
                     type_params,
                     is_untyped: false,
                     construct: true,
@@ -1470,7 +1651,10 @@ pub fn resolve_object_members_with(
                 existing.type_id = overload;
                 continue;
             }
-            return None;
+            unread!(
+                member,
+                "a second member of the same name that is not an overload"
+            );
         }
         properties.push(entry);
     }
@@ -1501,7 +1685,7 @@ fn finish_object(
 }
 
 #[inline(never)]
-fn read_index_signature(
+pub(crate) fn read_index_signature(
     signature: &oxc_ast::ast::TSIndexSignature<'_>,
     namespace: &mut TypeNamespace,
     arena: &mut TypeArena,
@@ -1590,11 +1774,13 @@ pub fn well_known_symbol_key(key: &PropertyKey) -> Option<String> {
     };
     // Include the iteration keys and toStringTag. The latter is structurally significant for
     // typed arrays: without it, every numeric typed-array interface has the same visible shape
-    // and unrelated typed arrays become assignable to one another.
+    // and unrelated typed arrays become assignable to one another. `species` is the static on the
+    // built-in constructors (`readonly [Symbol.species]: ArrayConstructor`). Without it that member
+    // makes its whole merged interface unresolvable, and `Array` and `Map` then read as unknown.
     (object.name == "Symbol"
         && matches!(
             &*member.property.name,
-            "iterator" | "asyncIterator" | "toStringTag"
+            "iterator" | "asyncIterator" | "toStringTag" | "species"
         ))
     .then(|| format!("@@{}", member.property.name))
 }
@@ -1825,6 +2011,11 @@ fn resolve_query_arm(
         if query.type_arguments.is_some() {
             return None;
         }
+        // `typeof globalThis` is every global at once, which no one object here holds; it
+        // reads as `any`, as the value `globalThis` does.
+        if identifier.name == "globalThis" {
+            return Some(arena.any());
+        }
         return match namespace.resolve(&typeof_value_name(&identifier.name), arena) {
             Resolution::Resolved(type_id) => Some(type_id),
             Resolution::Circular | Resolution::NotFound => None,
@@ -1847,5 +2038,19 @@ fn resolve_query_arm(
     match namespace.resolve(&name, arena) {
         Resolution::Resolved(type_id) => Some(type_id),
         Resolution::Circular | Resolution::NotFound => None,
+    }
+}
+
+// A library signature that returns `symbol` (`SymbolConstructor`'s call signature) would be left
+// unread, and the declaration with it, because there is no symbol type. It returns `any` there:
+// errors are lost, none invented. A `symbol` annotation elsewhere stays as it was.
+fn signature_return(
+    annotation: &TSTypeAnnotation,
+    namespace: &mut TypeNamespace,
+    arena: &mut TypeArena,
+) -> Option<TypeId> {
+    match annotation.type_annotation {
+        TSType::TSSymbolKeyword(_) => Some(arena.any()),
+        _ => resolve_type_annotation(annotation, namespace, arena),
     }
 }

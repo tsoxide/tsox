@@ -19,7 +19,7 @@ mod logical;
 mod members;
 mod objects;
 pub(in crate::bridge) use objects::contains_bigint_key;
-mod spelling;
+pub(in crate::bridge) mod spelling;
 mod truthiness;
 
 pub(super) use assignment::narrow_on_assignment;
@@ -288,7 +288,7 @@ fn infer_expression_type_inner(
         }
 
         Expression::TSNonNullExpression(non_null) => {
-            infer_non_null_expression_type(non_null, scoping, ctx)
+            infer_non_null_expression_type(non_null, scoping, ctx, expected)
         }
 
         Expression::AssignmentExpression(assign) => {
@@ -421,7 +421,13 @@ fn infer_expression_type_inner(
 
         // `await x` is the T of a Promise<T>; anything that is not a Promise is its own value.
         Expression::AwaitExpression(await_expr) => {
+            // The operand is what the await's context awaits: `return await {...}` in a
+            // `Promise<Obj>` function types the literal as `Obj`, not as a `Promise` of it.
+            let inner =
+                expected.map(|context| ctx.arena.promise_value_type(context).unwrap_or(context));
+            let prior = std::mem::replace(&mut ctx.contextual, inner);
             let operand = infer_expression_type(&await_expr.argument, scoping, ctx);
+            ctx.contextual = prior;
             ctx.arena.promise_value_type(operand).unwrap_or(operand)
         }
 
@@ -435,6 +441,20 @@ fn infer_expression_type_inner(
                     ctx.namespace.resolve(&name, &mut ctx.arena)
                 {
                     return ctx.arena.alloc_promise(module);
+                }
+            } else {
+                // The specifier is an expression: it must be a string (TS7036). The module it names
+                // is not known, so the result stays `Promise<any>`.
+                let specifier_type = infer_expression_type(&import.source, scoping, ctx);
+                let string = ctx.arena.string();
+                if !ctx.is_assignable_instantiating(specifier_type, string) {
+                    let found = crate::type_display::display_type(&ctx.arena, specifier_type);
+                    ctx.error(
+                        crate::diagnostic_messages::messages::dynamic_import_specifier_not_string(
+                            &found,
+                        ),
+                        import.source.span(),
+                    );
                 }
             }
             let any = ctx.arena.any();

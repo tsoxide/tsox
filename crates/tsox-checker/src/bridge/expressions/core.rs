@@ -120,6 +120,15 @@ pub fn resolve_identifier_type(
         // A name that is also declared as a value (`type X` beside `declare function X`) has a
         // value side the capability table does not record.
         if spaces.has_type && !spaces.has_value && ctx.symbols.get(symbol_id).is_none() {
+            // A program's own `interface Array<T>` has no value, but the library's value of the
+            // same name is what a value read means. That value is not bound, so it reads as
+            // unknown, as a library name with no binding does.
+            if let Some(&global_value) = ctx.global_values.get(ident.name.as_str()) {
+                return global_value;
+            }
+            if crate::lib_global_types::is_lib_global_type(&ident.name) {
+                return ctx.arena.any();
+            }
             ctx.error(
                 crate::diagnostic_messages::messages::type_used_as_value(&ident.name),
                 ident.span(),
@@ -153,7 +162,14 @@ pub fn resolve_identifier_type(
     if let Some(result) = result {
         // The backward flow walk, when it is on, answers the read if it can; otherwise this is
         // the forward overlay's answer, noted for the comparison in shadow mode.
-        if let Some(mut flow) = ctx.shadow.take() {
+        // A read whose root property narrowing applies is answered here: the walk does not follow
+        // a destructured name back to its root's property, so it would give the declared type.
+        let walk = if root_narrowed.is_none() {
+            ctx.shadow.take()
+        } else {
+            None
+        };
+        if let Some(mut flow) = walk {
             let walked = flow.on_read(
                 ctx,
                 scoping,

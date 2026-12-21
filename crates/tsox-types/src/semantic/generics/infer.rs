@@ -1057,6 +1057,9 @@ pub fn collect_inference_candidates(
     );
 }
 
+const MAX_INFERENCE_PAIRS: usize = 4000;
+const MAX_INFERENCE_DEPTH: usize = 200;
+
 pub(super) fn collect_inference_candidates_inner(
     arena: &mut TypeArena,
     param_type: TypeId,
@@ -1071,6 +1074,30 @@ pub(super) fn collect_inference_candidates_inner(
     if !seen.insert((param_type, arg_type, variance)) {
         return;
     }
+    // Nothing can be inferred from a parameter type that names no type parameter, and walking
+    // it is the whole cost when it is a DOM interface that reaches most of the library.
+    if !contains_type_param(arena, param_type) {
+        return;
+    }
+    // A type that keeps producing new pairs as it is walked (a recursive generic instantiated
+    // at every step) would never end; past this many pairs nothing more is learned from it.
+    if seen.len() > MAX_INFERENCE_PAIRS {
+        return;
+    }
+    // A generic function argument starts a walk of its own with a fresh set, so nesting of
+    // those is bounded here, by how deep the walk is, not by what it has seen.
+    thread_local!(static DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+    struct Depth;
+    impl Drop for Depth {
+        fn drop(&mut self) {
+            DEPTH.with(|d| d.set(d.get() - 1));
+        }
+    }
+    if DEPTH.with(|d| d.get()) >= MAX_INFERENCE_DEPTH {
+        return;
+    }
+    DEPTH.with(|d| d.set(d.get() + 1));
+    let _depth = Depth;
     // `Promise<T>` and `Record<K, V>` read as an empty body through `get`, so their
     // arguments are matched off the applications themselves.
     if let Some((param_slot, param_args)) = arena.builtin_app_args(param_type)

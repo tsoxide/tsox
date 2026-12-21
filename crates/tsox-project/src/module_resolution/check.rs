@@ -9,7 +9,9 @@ use crate::diagnostics::Diagnostic;
 use crate::error::CheckerError;
 use crate::fxhash::FxHashMap;
 use crate::keys::{DeclKey, DeclKind};
-use crate::portable::{DeclProvider, GlobalNamespace, ImportSource, ModuleExports, PortableDecl};
+use crate::portable::{
+    DeclProvider, GlobalNamespace, ImportSource, LostGlobal, ModuleExports, PortableDecl,
+};
 use crate::types::FileId;
 use crate::unit::{CancelToken, UnitContext, UnitError, Worker};
 
@@ -405,6 +407,21 @@ struct Globals {
 }
 
 impl Globals {
+    // Keeps only what a library file needs from its siblings: the members of namespaces that
+    // several library files write (`Intl.PluralRules`). The plain names stay unknown to it, as
+    // they are in the first round, so nothing else about how the library is read changes.
+    fn namespace_members_only(mut self) -> Globals {
+        self.global_names.retain(|name, _| name.contains('.'));
+        self.global_members.retain(|_, names| !names.is_empty());
+        self.global_namespaces.clear();
+        self.unmodelled_globals.clear();
+        self.unmodelled_generics.clear();
+        self.global_consts.clear();
+        self.unmodelled_type_names.clear();
+        self.unmodelled_value_names.clear();
+        self
+    }
+
     // The ambient module a specifier names: the block that names it exactly, else the pattern
     // module (`declare module "*.css"`) it matches. Of several patterns the one with the longest
     // part before the `*` wins, as in tsc, and a tie goes to the smaller pattern.
@@ -710,7 +727,6 @@ pub fn run_project(
         if remembered.is_none() {
             memo = None;
         }
-        let from_memo = remembered.is_some();
         let checked = remembered.unwrap_or_else(|| check_files(&project, &providers));
         let mut reports: Vec<FileReport> = Vec::new();
         for (report, unit_exports) in checked {
@@ -726,7 +742,10 @@ pub fn run_project(
         // need anything from each other, so what they declare is known after this round.
         // Picked: check the other declaration providers once more against those globals.
         // Cost: a second check of each such file; the first result is replaced, not merged.
-        if !from_memo {
+        // The memo answers the first round only, and the second round runs whether it did or not:
+        // a provider that read the library as unknown must not be what an incremental check
+        // reports when a cold check reports it against the library (the two reports must agree).
+        {
             let library_directory = tsox_base::standard_lib::library_directory();
             let is_library = |id: FileId| {
                 graph
@@ -734,6 +753,95 @@ pub fn run_project(
                     .path(id)
                     .is_some_and(|path| path.starts_with(&library_directory))
             };
+            // Problem: a library file that names a type another library file declares inside the
+            // same namespace (`Intl.PluralRules`, es2018, used by es2020) saw nothing of it in
+            // the first round and dropped the declaration that used it.
+            // Picked: check those files once more against the namespace members alone.
+            let nested: Vec<FileId> = provider_units
+                .iter()
+                .filter(|(id, unit)| {
+                    is_library(*id) && unit.globals.iter().any(|g| !g.unmodelled.is_empty())
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            if !nested.is_empty() {
+                let library_units: Vec<(FileId, &UnitExports)> = provider_units
+                    .iter()
+                    .filter(|(id, _)| is_library(*id))
+                    .map(|(id, unit)| (*id, unit))
+                    .collect();
+                let members = Globals::build(graph, &library_units).namespace_members_only();
+                let nested_project = Project {
+                    graph,
+                    tables: RwLock::new(Tables::default()),
+                    globals: Arc::new(members),
+                    cancel,
+                    collect_global_decls: true,
+                    texts: options.texts,
+                    sequential: false,
+                    registry_applies: Default::default(),
+                    #[cfg(feature = "snapshot")]
+                    fingerprints: Default::default(),
+                    probe: None,
+                };
+                provider_units.retain(|(id, _)| !nested.contains(id));
+                reports.retain(|report| !nested.contains(&report.file_id));
+                for (report, unit_exports) in check_files(&nested_project, &nested) {
+                    if let Some(unit_exports) = unit_exports {
+                        provider_units.push((report.file_id, unit_exports));
+                    }
+                    reports.push(report);
+                }
+            }
+            // Problem: the DOM files name the ES library everywhere (`ArrayIterator`, `Set`,
+            // `PropertyKey`) and nothing of it is visible in the first round, so the chain from
+            // one unreadable interface to the next dropped `Document`, and `document` with it.
+            // Picked: the DOM files depend on the ES files and never the reverse, so they are
+            // checked once more against the globals of the ES files alone, in full.
+            let dom_family = |id: FileId| {
+                graph
+                    .files()
+                    .path(id)
+                    .and_then(|path| path.file_name())
+                    .and_then(|name| name.to_str())
+                    .and_then(|name| name.strip_prefix("lib.")?.strip_suffix(".d.ts"))
+                    .is_some_and(tsox_base::standard_lib::is_dom_family_library)
+            };
+            let dom: Vec<FileId> = provider_units
+                .iter()
+                .map(|(id, _)| *id)
+                .filter(|id| is_library(*id) && dom_family(*id))
+                .collect();
+
+            if !dom.is_empty() {
+                let es_units: Vec<(FileId, &UnitExports)> = provider_units
+                    .iter()
+                    .filter(|(id, _)| is_library(*id) && !dom_family(*id))
+                    .map(|(id, unit)| (*id, unit))
+                    .collect();
+                let es_globals = Globals::build(graph, &es_units);
+                let dom_project = Project {
+                    graph,
+                    tables: RwLock::new(Tables::default()),
+                    globals: Arc::new(es_globals),
+                    cancel,
+                    collect_global_decls: true,
+                    texts: options.texts,
+                    sequential: false,
+                    registry_applies: Default::default(),
+                    #[cfg(feature = "snapshot")]
+                    fingerprints: Default::default(),
+                    probe: None,
+                };
+                provider_units.retain(|(id, _)| !dom.contains(id));
+                reports.retain(|report| !dom.contains(&report.file_id));
+                for (report, unit_exports) in check_files(&dom_project, &dom) {
+                    if let Some(unit_exports) = unit_exports {
+                        provider_units.push((report.file_id, unit_exports));
+                    }
+                    reports.push(report);
+                }
+            }
             let again: Vec<FileId> = providers
                 .iter()
                 .copied()
@@ -2712,21 +2820,20 @@ impl ImportSource for ImportsOf<'_> {
         self.project.collect_global_decls
     }
 
-    fn global_name_unmodelled(&self, name: &str) -> bool {
-        self.project.globals.unmodelled_globals.contains(name)
-    }
-
-    fn global_type_only_unmodelled(&self, name: &str) -> bool {
-        self.project.globals.unmodelled_type_names.contains(name)
-            && !self.project.globals.unmodelled_value_names.contains(name)
+    fn global_lost(&self, name: &str) -> Option<LostGlobal> {
+        let globals = &self.project.globals;
+        globals
+            .unmodelled_globals
+            .contains(name)
+            .then(|| LostGlobal {
+                type_only: globals.unmodelled_type_names.contains(name)
+                    && !globals.unmodelled_value_names.contains(name),
+                generics: globals.unmodelled_generics.get(name).cloned(),
+            })
     }
 
     fn global_name_is_const(&self, name: &str) -> bool {
         self.project.globals.global_consts.contains(name)
-    }
-
-    fn global_generic_params(&self, name: &str) -> Option<Vec<(String, bool)>> {
-        self.project.globals.unmodelled_generics.get(name).cloned()
     }
 }
 
@@ -2768,7 +2875,8 @@ fn dependency_cache_key(
         (Some(_), Some((_, inside))) => inside,
         _ => normalized.as_str(),
     };
-    let key = super::library_cache::key(cache, stable_name, source, module);
+    let flow = project.graph.check_options().flow;
+    let key = super::library_cache::key(cache, stable_name, source, module, flow);
     Some((cache, key))
 }
 

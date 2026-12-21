@@ -30,8 +30,8 @@ fn file_name(path: &str) -> String {
 }
 
 fn find_tsox(arg: Option<String>) -> Result<PathBuf, String> {
-    if let Ok(env) = std::env::var("TSOX_BIN") {
-        return Ok(PathBuf::from(env));
+    if let Some(bin) = crate::paths::tsox_bin_override() {
+        return Ok(bin);
     }
     let root = crate::root();
     let candidates = arg

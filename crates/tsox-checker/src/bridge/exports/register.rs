@@ -13,9 +13,16 @@ pub(super) fn register<'ast>(
         let declared = ctx.namespace.declared_type_param_decl(&p.name);
         p = with_type_params(ctx, p, declared)?;
         // The slot the rest of the unit knows this declaration by.
-        if let Resolution::Resolved(type_id) = ctx.namespace.resolve(&p.name, &mut ctx.arena) {
+        let resolution = ctx.namespace.resolve(&p.name, &mut ctx.arena);
+        if !matches!(resolution, Resolution::Resolved(_)) {
+            tracing::debug!(target: "tsox::export", name = %p.name, "no slot: the declaration did not resolve");
+        }
+        if let Resolution::Resolved(type_id) = resolution {
             if let Some((slot, _)) = ctx.arena.decl_parts(type_id) {
+                tracing::debug!(target: "tsox::export", name = %p.name, ?slot, "slot registered");
                 keys.slots.insert(slot, (p.key, p.name.clone()));
+            } else if p.kind != DeclKind::Alias {
+                tracing::debug!(target: "tsox::export", name = %p.name, "no slot: the resolved type has no declaration parts");
             } else if p.kind == DeclKind::Alias && !p.type_params.is_empty() {
                 // A generic alias has no slot of its own, only its body; applications of
                 // it are traced back to this key through the body.
@@ -34,6 +41,14 @@ pub(super) fn register<'ast>(
             },
         );
     }
+    // A library interface's polymorphic `this` is one parameter for every declaration; it gets
+    // a key like the declaration's own parameters, so the part that mentions it is exportable.
+    keys.tparams
+        .entry(tsox_types::types::polymorphic_this_id())
+        .or_insert(TypeParamKey {
+            owner: p.key,
+            index: u32::MAX,
+        });
     // Generic function types can appear inside parameters, returns, object members,
     // aliases, and constraints. They have no top-level export declaration of their own,
     // so give their type parameters stable child keys before hashing or serializing the
@@ -298,8 +313,12 @@ pub(super) fn with_type_params<'ast>(
     let file_id = ctx.namespace.file_id();
     for (i, param) in declared.params.iter().enumerate() {
         let id = TypeParameterId::with_file(file_id, param.span().start, i as u32);
-        let node = ctx.namespace.type_param_node(id)?;
+        let Some(node) = ctx.namespace.type_param_node(id) else {
+            tracing::debug!(target: "tsox::export", name = %p.name, parameter = %param.name.name, "no type parameter node");
+            return None;
+        };
         let Type::GenericParameter(_, _, bound) = ctx.arena.raw(node) else {
+            tracing::debug!(target: "tsox::export", name = %p.name, parameter = %param.name.name, "type parameter node is not a parameter");
             return None;
         };
         let bound = *bound;

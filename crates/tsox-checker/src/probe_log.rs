@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use tsox_base::keys::DeclKey;
 use tsox_types::portable::{
-    DeclProvider, GlobalNamespace, ImportSource, ModuleExports, PortableDecl,
+    DeclProvider, GlobalNamespace, ImportSource, LostGlobal, ModuleExports, PortableDecl,
 };
 use xxhash_rust::xxh3::Xxh3;
 
@@ -35,9 +35,7 @@ pub enum ProbeCall {
     RequiresRegisteredGlobalTypes,
     RequiresRegisteredGlobalValues,
     CollectGlobalDecls,
-    GlobalNameUnmodelled(String),
-    GlobalGenericParams(String),
-    GlobalTypeOnlyUnmodelled(String),
+    GlobalLost(String),
     GlobalMembers(String),
     GlobalNameIsConst(String),
     ExportPrefixed(String, String),
@@ -158,11 +156,7 @@ fn answer_of(call: &ProbeCall, source: &dyn ImportSource, memo: Option<&Fingerpr
             fp_bool(source.requires_registered_global_values())
         }
         ProbeCall::CollectGlobalDecls => fp_bool(source.collect_global_decls()),
-        ProbeCall::GlobalNameUnmodelled(name) => fp_bool(source.global_name_unmodelled(name)),
-        ProbeCall::GlobalGenericParams(name) => fp_generics(source.global_generic_params(name)),
-        ProbeCall::GlobalTypeOnlyUnmodelled(name) => {
-            fp_bool(source.global_type_only_unmodelled(name))
-        }
+        ProbeCall::GlobalLost(name) => fp_hashed(source.global_lost(name)),
         ProbeCall::GlobalMembers(root) => fp_strings(&source.global_members(root)),
         ProbeCall::GlobalNameIsConst(name) => fp_bool(source.global_name_is_const(name)),
     }
@@ -222,7 +216,7 @@ fn fp_bool(value: bool) -> u128 {
     u128::from(value)
 }
 
-fn fp_generics(value: Option<Vec<(String, bool)>>) -> u128 {
+fn fp_hashed(value: impl Hash) -> u128 {
     let mut hasher = Xxh3::new();
     value.hash(&mut hasher);
     hasher.digest128()
@@ -375,29 +369,11 @@ impl ImportSource for RecordingImports<'_> {
         answer
     }
 
-    fn global_name_unmodelled(&self, name: &str) -> bool {
-        let answer = self.inner.global_name_unmodelled(name);
+    fn global_lost(&self, name: &str) -> Option<LostGlobal> {
+        let answer = self.inner.global_lost(name);
         self.note(
-            || ProbeCall::GlobalNameUnmodelled(name.to_string()),
-            || fp_bool(answer),
-        );
-        answer
-    }
-
-    fn global_generic_params(&self, name: &str) -> Option<Vec<(String, bool)>> {
-        let answer = self.inner.global_generic_params(name);
-        self.note(
-            || ProbeCall::GlobalGenericParams(name.to_string()),
-            || fp_generics(answer.clone()),
-        );
-        answer
-    }
-
-    fn global_type_only_unmodelled(&self, name: &str) -> bool {
-        let answer = self.inner.global_type_only_unmodelled(name);
-        self.note(
-            || ProbeCall::GlobalTypeOnlyUnmodelled(name.to_string()),
-            || fp_bool(answer),
+            || ProbeCall::GlobalLost(name.to_string()),
+            || fp_hashed(&answer),
         );
         answer
     }

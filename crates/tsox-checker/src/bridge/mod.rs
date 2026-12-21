@@ -20,6 +20,7 @@ mod imports;
 #[cfg(feature = "insight")]
 pub mod item_tree;
 pub(crate) mod lazy;
+mod lib_declarations;
 mod model;
 mod narrow;
 mod octal_escapes;
@@ -131,6 +132,9 @@ pub fn check_file(
         probe,
     } = env;
     arena.clear();
+    // The flow settings come from this file's options, so a thread that checks many files never
+    // runs one file with another's settings.
+    flow_shadow::configure_for_current_thread(options.flow);
     // A cut recorded by an earlier unit on this thread is not this unit's.
     crate::stack_guard::take_cut();
     if cancel.is_some_and(CancelToken::is_cancelled) {
@@ -330,6 +334,7 @@ fn declare_phase<'ast>(
     // Imports first: a local declaration, a signature or an annotation may name any of
     // them, and the declare pass resolves in source order only within itself.
     imports::bind_imports(program, scoping, ctx);
+    accessibility::record_constructor_access(&program.body, ctx);
     declare::declare_top_level(program, ctx);
 }
 
@@ -436,6 +441,11 @@ fn publish(ctx: &mut CheckContext<'_, '_>) -> (Vec<Diagnostic>, CheckMetrics) {
 
     for issue in ctx.namespace.take_type_argument_issues() {
         let name = issue.name.as_str();
+        // A JavaScript file may leave a generic untyped (`class W extends WeakSet {}`); tsc
+        // types it from the defaults, not as an error. A wrong non-zero count is still reported.
+        if issue.given == 0 && declare::is_javascript_file(ctx.file_name) {
+            continue;
+        }
         if issue.expected == 0 {
             ctx.error(
                 crate::diagnostic_messages::messages::type_is_not_generic(name),

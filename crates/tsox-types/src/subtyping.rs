@@ -138,7 +138,7 @@ fn growth_key(arena: &TypeArena, id: TypeId) -> Option<u64> {
     // with a member list is keyed by that list whichever way it arrives; only an
     // application with no such body is keyed by its declaration.
     if let Type::Object(object) = arena.get(current)
-        && object.properties.len() >= 4
+        && !object.properties.is_empty()
     {
         1u8.hash(&mut hasher);
         for property in object.properties.iter() {
@@ -150,11 +150,65 @@ fn growth_key(arena: &TypeArena, id: TypeId) -> Option<u64> {
         return Some(hasher.finish());
     }
     if let Type::App(slot, ..) = arena.raw(current) {
+        // Every application has a name slot of its own, so the declaration it applies is what
+        // the levels of a growing type share.
         0u8.hash(&mut hasher);
-        slot.hash(&mut hasher);
+        arena.app_origin(*slot).unwrap_or(*slot).hash(&mut hasher);
         return Some(hasher.finish());
     }
     None
+}
+
+// The type a homomorphic mapped type copies its members from: `T` for `Readonly<T>`, and for
+// `Partial<Readonly<T>>` too, as they share `T`'s keys. Anything else is its own root.
+fn mapped_root(arena: &TypeArena, id: TypeId) -> TypeId {
+    let mut current = id;
+    while let Type::Mapped(m) = arena.get(current) {
+        match m.source {
+            Some(source) if m.name_type.is_none() => current = source,
+            _ => break,
+        }
+    }
+    current
+}
+
+// How optional a mapped type's members are, 0 (all required) to 2 (all optional). A mapped
+// type that writes no modifier keeps its source's, so `Readonly<Partial<T>>` is optional.
+fn mapped_optionality(arena: &TypeArena, m: &crate::types::MappedType) -> u8 {
+    use crate::types::MappedModifier;
+    match m.optional {
+        MappedModifier::Remove => 0,
+        MappedModifier::Add => 2,
+        MappedModifier::Keep => match m.source.map(|s| arena.get(s)) {
+            Some(Type::Mapped(inner)) if m.name_type.is_none() => mapped_optionality(arena, inner),
+            _ => 1,
+        },
+    }
+}
+
+// Two key constraints name the same keys: equal, or `keyof` of types with one root.
+fn same_mapped_keys(arena: &TypeArena, a: TypeId, b: TypeId) -> bool {
+    a == b
+        || matches!((arena.get(a), arena.get(b)),
+            (Type::Keyof(x), Type::Keyof(y)) if mapped_root(arena, *x) == mapped_root(arena, *y))
+}
+
+// Member types of two mapped types over the same keys. A template that only reads the
+// source's member (`T[P]`) relates by the root alone, so `Readonly<T>[P]` meets `T[P]`.
+fn mapped_values_related(
+    arena: &TypeArena,
+    a: &crate::types::MappedType,
+    b: &crate::types::MappedType,
+    seen: &mut PairStack,
+    binders: &[(TypeParameterId, TypeParameterId)],
+) -> bool {
+    if let (Type::IndexedAccess(oa, _), Type::IndexedAccess(ob, _)) =
+        (arena.get(a.value), arena.get(b.value))
+        && mapped_root(arena, *oa) == mapped_root(arena, *ob)
+    {
+        return true;
+    }
+    is_subtype_inner(arena, a.value, b.value, seen, binders)
 }
 
 fn is_subtype_inner(
@@ -553,6 +607,63 @@ fn is_subtype_uncached(
                     None => !indexed_object_is_unbounded(arena, *object),
                 }
             }
+        }
+
+        // Two mapped types over the same keys relate by their members, as in tsc: the source's
+        // optionality may not exceed the target's (`Readonly<T>` is a `Partial<T>`, not the
+        // other way round), and the templates are compared with the two binders equated.
+        (Type::Mapped(a), Type::Mapped(b)) if a.name_type.is_none() && b.name_type.is_none() => {
+            same_mapped_keys(arena, a.constraint, b.constraint)
+                && mapped_optionality(arena, a) <= mapped_optionality(arena, b)
+                && {
+                    let mut inner = binders.to_vec();
+                    inner.push((a.key, b.key));
+                    mapped_values_related(arena, a, b, seen, &inner)
+                }
+        }
+
+        // A mapped type is an object, so `{}` accepts it; and `T` fits `Partial<T>` or
+        // `Readonly<T>`, which only copy its members (a template of `T[P]`), never `Required<T>`.
+        (Type::Mapped(_), Type::Object(target))
+            if target.properties.is_empty()
+                && target.number_index.is_none()
+                && target
+                    .string_index
+                    .as_ref()
+                    .is_none_or(|index| matches!(arena.get(index.value), Type::Any)) =>
+        {
+            true
+        }
+        // `{ [P in K]: X }` with a generic K is related to `{ [key: string]: Y }` when X is
+        // related to Y, whatever K stands for.
+        (Type::Mapped(m), Type::Object(target))
+            if target.properties.is_empty()
+                && target.number_index.is_none()
+                && m.name_type.is_none()
+                && target.string_index.as_ref().is_some_and(|index| {
+                    crate::semantic::generics::contains_type_param(arena, m.constraint)
+                        && is_subtype_inner(arena, m.value, index.value, seen, binders)
+                }) =>
+        {
+            true
+        }
+        // `{}` has no members to contradict a mapped type whose members are all optional.
+        (Type::Object(source), Type::Mapped(m))
+            if source.properties.is_empty()
+                && source.string_index.is_none()
+                && source.number_index.is_none()
+                && m.name_type.is_none()
+                && mapped_optionality(arena, m) == 2 =>
+        {
+            true
+        }
+        (Type::GenericParameter(..), Type::Mapped(m))
+            if m.name_type.is_none()
+                && m.source == Some(sub)
+                && !matches!(m.optional, crate::types::MappedModifier::Remove)
+                && matches!(arena.get(m.value), Type::IndexedAccess(object, _) if *object == sub) =>
+        {
+            true
         }
 
         (Type::Function(a), Type::Function(b)) => function_is_subtype(arena, a, b, seen, binders),

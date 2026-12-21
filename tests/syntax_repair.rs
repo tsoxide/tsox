@@ -1,12 +1,12 @@
-use tsox::{Severity, TypeChecker};
+mod common;
+
+use tsox::Severity;
 
 // Files oxc refuses are repaired and re-parsed, and tsc's syntax code is reported at the
 // original position. Compared with tsc 6.0.3.
 
 fn error_starts(source: &str) -> Vec<u32> {
-    let result = TypeChecker::new()
-        .check_source(source, "case.ts")
-        .expect("should be checked");
+    let result = common::check_source(source, "case.ts").expect("should be checked");
     let mut starts: Vec<u32> = result
         .diagnostics
         .iter()
@@ -39,9 +39,7 @@ fn element_access_without_argument_is_reported_in_place() {
 // Compared with tsc 6.0.3: each keeps checking the rest of the file, as tsc does.
 
 fn error_lines(source: &str) -> Vec<(u32, String)> {
-    let result = TypeChecker::new()
-        .check_source(source, "case.ts")
-        .expect("should be checked");
+    let result = common::check_source(source, "case.ts").expect("should be checked");
     result
         .diagnostics
         .iter()
@@ -96,7 +94,7 @@ fn an_index_signature_with_a_bad_key_is_not_reported_as_ts1021() {
         "var foo: { [index: any]; };\nexport {};\n",
         "interface I { [a: boolean]; }\nexport {};\n",
     ] {
-        if let Ok(result) = TypeChecker::new().check_source(source, "case.ts") {
+        if let Ok(result) = common::check_source(source, "case.ts") {
             assert!(
                 result
                     .diagnostics
@@ -152,9 +150,7 @@ fn an_invalid_assignment_target_is_ts2364_on_each_line_and_the_file_is_still_che
 #[test]
 fn a_parenthesized_invalid_target_is_reported_with_its_parentheses() {
     let source = "let y: any;\n(1, y) = 0;\nlet x: number = \"s\";\n";
-    let result = TypeChecker::new()
-        .check_source(source, "case.ts")
-        .expect("should be checked");
+    let result = common::check_source(source, "case.ts").expect("should be checked");
     let at = source.find("(1, y)").unwrap() as u32;
     let found = error_lines(source);
     assert!(has(&found, 2, TS2364), "{found:?}");
@@ -173,7 +169,7 @@ fn an_increment_of_a_non_reference_is_left_alone() {
     // tsc reports TS2357 or TS2356 here, depending on the operand's type; no rule for that yet, so
     // the file is refused as before and never carries TS2364.
     for source in ["var a = --1;\n", "1 ++;\n"] {
-        if let Ok(result) = TypeChecker::new().check_source(source, "case.ts") {
+        if let Ok(result) = common::check_source(source, "case.ts") {
             assert!(
                 result.diagnostics.iter().all(|d| d.message != TS2364),
                 "{source:?} reported TS2364"
@@ -265,7 +261,7 @@ fn a_compound_assignment_to_a_non_number_is_left_for_the_arithmetic_rule() {
     // tsc reports `this *= 1` as TS2362 (the left side of an arithmetic operation), never TS2364,
     // so this repair only takes `=` and number literals.
     for source in ["this *= 1;\n", "true **= 1;\n"] {
-        if let Ok(result) = TypeChecker::new().check_source(source, "case.ts") {
+        if let Ok(result) = common::check_source(source, "case.ts") {
             assert!(
                 result.diagnostics.iter().all(|d| d.message != TS2364),
                 "{source:?} reported TS2364"
@@ -281,8 +277,7 @@ fn grammar_errors_are_silenced_in_a_file_with_a_parse_error() {
     // tsc reports its grammar errors (TS1014 here) only for a file its parser found nothing in. This
     // file has a missing `)` as well, which is a parse error, so TS1014 is not reported.
     // The file is refused outright (nothing translates), which is also "not reported".
-    if let Ok(result) =
-        TypeChecker::new().check_source("function f(...a, b) {}\nvar x = (1 + ;\n", "case.ts")
+    if let Ok(result) = common::check_source("function f(...a, b) {}\nvar x = (1 + ;\n", "case.ts")
     {
         assert!(
             result.diagnostics.iter().all(|d| d.message != TS1014),
@@ -339,9 +334,8 @@ fn grammar_repairs_alone_are_all_reported() {
 // TS2693 (on `number`) comes before TS1011 (on the `]`), though the parser finds TS1011 first.
 #[test]
 fn diagnostics_are_listed_by_position_as_tsc_lists_them() {
-    let result = TypeChecker::new()
-        .check_source("var results = number[];\n", "case.ts")
-        .expect("should be checked");
+    let result =
+        common::check_source("var results = number[];\n", "case.ts").expect("should be checked");
     let starts: Vec<u32> = result
         .diagnostics
         .iter()
@@ -359,9 +353,7 @@ fn diagnostics_are_listed_by_position_as_tsc_lists_them() {
 #[test]
 fn a_name_inside_a_repaired_assignment_target_keeps_its_position() {
     let source = "(foo()) = bar;\n";
-    let result = TypeChecker::new()
-        .check_source(source, "case.ts")
-        .expect("should be checked");
+    let result = common::check_source(source, "case.ts").expect("should be checked");
     let at = |needle: &str| source.find(needle).unwrap() as u32;
     let foo = result
         .diagnostics
@@ -414,7 +406,7 @@ fn incrementing_a_boolean_or_string_is_ts2356_and_never_ts2357() {
 fn an_increment_of_an_operand_with_an_unknown_type_is_left_alone() {
     // `--f()` is TS2356 or TS2357 depending on what `f` returns, which the text does not say.
     if let Ok(result) =
-        TypeChecker::new().check_source("declare function f(): any;\nvar a = --f();\n", "case.ts")
+        common::check_source("declare function f(): any;\nvar a = --f();\n", "case.ts")
     {
         assert!(
             result
@@ -479,7 +471,7 @@ fn a_generator_marker_with_no_name_is_not_a_missing_operand() {
     // tsc reports `class C { * }` as TS1003; a `*` after `{`, `,`, `;`, `static` or `async` is not
     // a multiplication, so no TS1109 is invented.
     for source in ["class C {\n *\n}\n", "var v = { * }\n"] {
-        if let Ok(result) = TypeChecker::new().check_source(source, "case.ts") {
+        if let Ok(result) = common::check_source(source, "case.ts") {
             assert!(
                 result
                     .diagnostics

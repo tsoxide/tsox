@@ -10,7 +10,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use tsox::{Diagnostic, LineIndex, Severity, TypeChecker};
+#[cfg(not(feature = "module-resolution"))]
+use tsox::TypeChecker;
+use tsox::{Diagnostic, LineIndex, Severity};
 
 // mimalloc runs only in this binary, and only in a build with the `mimalloc` feature. It
 // is set here and not in the library because a library that chose a global allocator
@@ -21,8 +23,8 @@ use tsox::{Diagnostic, LineIndex, Severity, TypeChecker};
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-// `flat` and `cycles` only change behavior in a build with the `module-resolution`
-// feature; a build without it always checks each file on its own.
+// `cycles` only changes behavior in a build with the `module-resolution` feature. `flat` checks
+// cold in either build; a build without `module-resolution` checks each file on its own anyway.
 #[cfg_attr(not(feature = "module-resolution"), allow(dead_code))]
 struct Options {
     project: String,
@@ -34,12 +36,18 @@ struct Options {
     // Check through the query layer (`IncrementalProject`): slower on a first run, much faster
     // on every later one. `--watch` implies it.
     incremental: bool,
+    // Whether a run with none of the batch driver's own flags goes through the query layer
+    // (a build with `incremental`, not `--flat`, not `--no-incremental`). A project without a
+    // tsconfig has no project to keep, so it is still checked as a batch.
+    by_default_incremental: bool,
     // Read only by the query-layer driver, which exists in a build with `incremental`.
     #[cfg_attr(not(feature = "incremental"), allow(dead_code))]
     watch: bool,
     // Check a cycle from the start on every edit to it, instead of only the files that changed.
     #[cfg_attr(not(feature = "incremental"), allow(dead_code))]
     no_cycle_recheck: bool,
+    // The backward flow settings, read from the environment once in `main_inner`.
+    flow: tsox::FlowOptions,
 }
 
 // Set once from `--tsc-codes`: print each diagnostic under the tsc code it maps to.
@@ -102,7 +110,25 @@ fn main() -> ExitCode {
 }
 
 fn main_inner() -> ExitCode {
+    // Decisions of the checker are logged under targets such as `tsox::globals`; nothing is
+    // printed unless `TSOX_LOG` selects them (`TSOX_LOG=tsox::globals=debug`).
     let args: Vec<String> = env::args().skip(1).collect();
+    // `--explain-drops` shows, for every library declaration that could not be carried over, why
+    // (the part of its body that had no stable key). It reads cold, so nothing is replayed from a
+    // cache, and prints only the export and global-binding decisions.
+    let explain_drops = args.iter().any(|arg| arg == "--explain-drops");
+    if env::var_os("TSOX_LOG").is_some() || explain_drops {
+        let filter = if env::var_os("TSOX_LOG").is_some() {
+            tracing_subscriber::EnvFilter::from_env("TSOX_LOG")
+        } else {
+            tracing_subscriber::EnvFilter::new("tsox::export=debug,tsox::globals=debug")
+        };
+        tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(std::io::stderr)
+            .without_time()
+            .init();
+    }
 
     if args.iter().any(|arg| arg == "--version" || arg == "-V") {
         println!("tsox {}", env!("CARGO_PKG_VERSION"));
@@ -128,18 +154,47 @@ fn main_inner() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let Some(options) = parse_options(&args) else {
+    let Some(mut options) = parse_options(&args) else {
         eprintln!("error: expected --project <path-to-tsconfig.json>");
         print_help();
         return ExitCode::from(2);
     };
+    options.flow = match flow_from_env() {
+        Ok(flow) => flow,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::from(2);
+        }
+    };
+
+    // `--flat` is the cold batch check: the same graph and checker as the default, with no
+    // library cache and no query layer, so nothing from an earlier run can change its answer.
+    if options.flat && options.incremental {
+        eprintln!(
+            "error: --flat is a cold batch check; it cannot be combined with --incremental or --watch"
+        );
+        return ExitCode::from(2);
+    }
+    if options.flat
+        && args
+            .iter()
+            .any(|arg| arg == "--lib-cache" || arg.starts_with("--lib-cache="))
+    {
+        eprintln!("error: --flat checks cold and takes no --lib-cache");
+        return ExitCode::from(2);
+    }
 
     TSC_CODES.store(
         args.iter().any(|arg| arg == "--tsc-codes"),
         Ordering::Relaxed,
     );
 
-    match cache_dir::choose(&args, &|name| env::var_os(name)) {
+    let cache = if options.flat {
+        cache_dir::Choice::Off
+    } else {
+        cache_dir::choose(&args, &|name| env::var_os(name))
+    };
+    match cache {
         cache_dir::Choice::Off => {}
         cache_dir::Choice::Explicit(dir) => {
             if let Err(message) = install_lib_cache(&dir) {
@@ -365,10 +420,7 @@ fn run(
     options: &Options,
     config: Option<&tsox::ProjectConfig>,
 ) -> Result<Tally, String> {
-    if options.flat {
-        return Ok(tsox::with_deep_stack(|| check_flat(files)));
-    }
-    if options.incremental {
+    if options.incremental || (options.by_default_incremental && config.is_some()) {
         return check_incremental(options, config);
     }
     check_with_modules(files, options, config)
@@ -389,6 +441,7 @@ fn check_incremental(
 ) -> Result<Tally, String> {
     let config = config.ok_or("--incremental needs a tsconfig.json")?;
     let mut project = tsox::IncrementalProject::open(config.config_file())?;
+    project.set_flow(options.flow)?;
     project.set_cycle_recheck(!options.no_cycle_recheck);
     let report = project.check()?;
     let bundle = project.graph();
@@ -398,15 +451,24 @@ fn check_incremental(
     }
     print_summary(&tally);
     eprintln!("watching for changes (Ctrl-C to stop)");
+    // Polls fast while edits are arriving and backs off while the project is idle: 50 ms after a
+    // change, doubling on each empty poll up to 500 ms.
+    const POLL_MIN: std::time::Duration = std::time::Duration::from_millis(50);
+    const POLL_MAX: std::time::Duration = std::time::Duration::from_millis(500);
+    let mut interval = POLL_MIN;
     loop {
-        std::thread::sleep(std::time::Duration::from_millis(500));
-        if project.entries_changed() {
+        std::thread::sleep(interval);
+        let entries_changed = project.entries_changed();
+        if !entries_changed && !project.files_changed() {
+            interval = (interval * 2).min(POLL_MAX);
+            continue;
+        }
+        interval = POLL_MIN;
+        if entries_changed {
             if let Err(message) = project.rebuild() {
                 eprintln!("error: {message}");
                 continue;
             }
-        } else if !project.files_changed() {
-            continue;
         }
         let report = match project.check() {
             Ok(report) => report,
@@ -438,13 +500,14 @@ fn check_incremental(
 }
 
 #[cfg(not(feature = "module-resolution"))]
-fn run(files: &[PathBuf], _options: &Options) -> Result<Tally, String> {
-    Ok(tsox::with_deep_stack(|| check_flat(files)))
+fn run(files: &[PathBuf], options: &Options) -> Result<Tally, String> {
+    Ok(tsox::with_deep_stack(|| check_flat(files, options.flow)))
 }
 
 // One file at a time with no knowledge of the others, which is what every build did
 // before the module graph and is all a build without `module-resolution` can do.
-fn check_flat(files: &[PathBuf]) -> Tally {
+#[cfg(not(feature = "module-resolution"))]
+fn check_flat(files: &[PathBuf], flow: tsox::FlowOptions) -> Tally {
     let checker = TypeChecker::new();
     let mut tally = Tally {
         files: files.len(),
@@ -464,7 +527,11 @@ fn check_flat(files: &[PathBuf]) -> Tally {
         };
 
         let file_name = file_path.to_string_lossy().into_owned();
-        match checker.check_source(&source, &file_name) {
+        let options = tsox::CheckOptions {
+            flow,
+            ..tsox::CheckOptions::default()
+        };
+        match checker.check_source_with_options(&source, &file_name, options) {
             Ok(result) => tally.print(&result.diagnostics, &source),
             Err(parse_err) => tally.fail(&format!("{file_name}: {parse_err}")),
         }
@@ -539,6 +606,7 @@ fn check_with_modules(
             graph = graph.with_type_entries_loaded();
         }
     }
+    graph = graph.with_flow(options.flow);
     let report = check_project(&graph);
     Ok(report_project(&graph, &report, options))
 }
@@ -669,7 +737,9 @@ fn parse_options(args: &[String]) -> Option<Options> {
     let project = parse_project_arg(args)?;
     Some(Options {
         project,
-        flat: args.iter().any(|arg| arg == "--flat"),
+        flat: args
+            .iter()
+            .any(|arg| arg == "--flat" || arg == "--explain-drops"),
         cycles: args.iter().any(|arg| arg == "--cycles"),
         partial: args.iter().any(|arg| arg == "--partial"),
         eager_libs: args.iter().any(|arg| arg == "--eager-libs"),
@@ -677,7 +747,59 @@ fn parse_options(args: &[String]) -> Option<Options> {
             .iter()
             .any(|arg| arg == "--incremental" || arg == "--watch"),
         watch: args.iter().any(|arg| arg == "--watch"),
+        by_default_incremental: cfg!(feature = "incremental")
+            && !args.iter().any(|arg| {
+                matches!(
+                    arg.as_str(),
+                    "--flat"
+                        | "--no-incremental"
+                        | "--cycles"
+                        | "--partial"
+                        | "--eager-libs"
+                        | "--explain-drops"
+                )
+            }),
         no_cycle_recheck: args.iter().any(|arg| arg == "--no-cycle-recheck"),
+        flow: tsox::FlowOptions::DEFAULT,
+    })
+}
+
+// The flow settings the environment asks for. The library takes them as options and never reads
+// the environment itself; this is the one place the variables are read.
+//   TSOX_FLOW=overlay           the forward overlay alone
+//   TSOX_FLOW_SHADOW=1|all      compare the walk with the overlay (`all`: at every read)
+//   TSOX_FLOW_FEATURES=...      which of `switch`, `loop` the walk answers for (default `all`)
+//   TSOX_FLOW_FALLBACKS, TSOX_FLOW_TRACE   set (to anything) to turn these on
+fn flow_from_env() -> Result<tsox::FlowOptions, String> {
+    let mode = match env::var("TSOX_FLOW_SHADOW").as_deref() {
+        Ok("all") => tsox::FlowMode::All,
+        Ok("0") | Ok("") | Err(_) => match env::var("TSOX_FLOW").as_deref() {
+            Ok("overlay") => tsox::FlowMode::Overlay,
+            _ => tsox::FlowMode::Active,
+        },
+        Ok(_) => tsox::FlowMode::Disagreements,
+    };
+    let features = env::var("TSOX_FLOW_FEATURES").unwrap_or_else(|_| "all".to_string());
+    let (mut switch, mut loops) = (false, false);
+    for name in features.split(',') {
+        match name.trim() {
+            "all" => (switch, loops) = (true, true),
+            "switch" => switch = true,
+            "loop" => loops = true,
+            "none" => {}
+            other => {
+                return Err(format!(
+                    "TSOX_FLOW_FEATURES: unknown feature `{other}` (expected all, switch, loop or none)"
+                ));
+            }
+        }
+    }
+    Ok(tsox::FlowOptions {
+        mode,
+        switch,
+        loops,
+        fallbacks: env::var_os("TSOX_FLOW_FALLBACKS").is_some(),
+        trace: env::var_os("TSOX_FLOW_TRACE").is_some(),
     })
 }
 
@@ -731,16 +853,16 @@ fn print_help() {
         "tsox: a from-scratch TypeScript type checker (experimental CLI)\n\n\
          USAGE:\n    \
          tsox --project <path-to-tsconfig.json> [--flat] [--cycles] [--partial] [--eager-libs] [--lib-cache <dir> | --no-lib-cache] [--tsc-codes]\n    \
-         [--incremental | --watch] [--no-cycle-recheck]\n\n\
+         [--incremental | --no-incremental | --watch] [--no-cycle-recheck]\n\n\
          OPTIONS:\n    \
          --version, -V       Print the version and exit.\n    \
          --project <path>    Read the tsconfig.json at <path> and check the files its\n                         \
          include/exclude/files select, resolving imports with its\n                         \
          paths, baseUrl, extends and references. If the config cannot\n                         \
          be read, warn and check every .ts/.tsx file under its directory.\n    \
-         --flat              Check each file on its own, without the module graph.\n                         \
-         The only mode in a build without the `module-resolution`\n                         \
-         feature.\n    \
+         --flat              Check cold, as one batch: the same result as the default, with\n                         \
+         no library cache and no incremental state. A build without the\n                         \
+         `module-resolution` feature checks each file on its own.\n    \
          --cycles            Print each import cycle (module graph builds only).\n    \
          --partial           Print each file whose exports are partial, and why, then a\n                         \
          summary by reason with the project files each one reaches\n                         \
@@ -760,8 +882,10 @@ fn print_help() {
          and names quoted in messages are replaced (--report-names keeps them).\n    \
          --report-submit     Post that issue with the GitHub CLI after showing the exact\n                         \
          text and asking y/N (--yes answers it). Falls back to the link.\n    \
-         --incremental       Check through the query layer. One run costs about twice the\n                         \
-         default; it exists for --watch and for tools that keep it.\n    \
+         --incremental       Check through the query layer. This is the default in a build\n                         \
+         with the `incremental` feature; the flag stays for scripts.\n    \
+         --no-incremental    Check as a batch instead, with the batch driver's own library\n                         \
+         loading. --cycles, --partial and --eager-libs imply it.\n    \
          --watch             Check, then check again whenever a file changes, running only\n                         \
          what the change reaches (implies --incremental).\n    \
          --no-cycle-recheck  With --watch, check a whole import cycle on every edit to it,\n                         \

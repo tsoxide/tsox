@@ -43,6 +43,7 @@
 // resolves to different things depending on which major version npm picks.
 
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const { execFileSync, spawnSync } = require("child_process");
 const { checkFiles, collectTsFiles, baseOptions, strictExtras } = require("./check-fixtures");
@@ -134,7 +135,7 @@ if (!hasGnuTime()) {
 status(`[1/3] Running tsox over ${target} ...`);
 
 const stat = fs.statSync(target);
-const scratchDir = fs.mkdtempSync("/tmp/tsox-compare3-");
+const scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), "tsox-compare3-"));
 let tsoxProjectRoot;
 if (stat.isFile()) {
   fs.mkdirSync(scratchDir, { recursive: true });

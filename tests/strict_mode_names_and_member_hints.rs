@@ -1,13 +1,15 @@
-use tsox::{Severity, TypeChecker};
+#![cfg(feature = "module-resolution")]
+
+mod common;
+
+use tsox::Severity;
 
 // Three small rules compared with tsc 6.0.3: a name that is really a member of the class around
 // it (TS2662, TS2663), `arguments` across a class field initializer (TS2815), and `eval` or
 // `arguments` bound or assigned where the code is strict (TS1215, TS1210).
 
 fn errors(source: &str) -> Vec<(usize, String)> {
-    let result = TypeChecker::new()
-        .check_source(source, "case.ts")
-        .expect("should parse");
+    let result = common::check_source(source, "case.ts").expect("should parse");
     result
         .diagnostics
         .iter()
@@ -133,9 +135,7 @@ fn ambient_declarations_are_not_checked_for_eval_and_arguments() {
     // Compared with tsc 6.0.3: no error for a parameter named `arguments` in a `declare class`
     // or `declare function` (the binder skips ambient declarations), but one in a plain class.
     let source = "declare class A { constructor(arguments: number); }\ndeclare function f(eval: number): void;\nclass B { constructor(arguments: number) {} }\n";
-    let result = TypeChecker::new()
-        .check_source(source, "case.ts")
-        .expect("checked");
+    let result = common::check_source(source, "case.ts").expect("checked");
     let lines: Vec<usize> = result
         .diagnostics
         .iter()

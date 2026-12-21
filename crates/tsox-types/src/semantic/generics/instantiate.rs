@@ -28,6 +28,29 @@ pub fn substitute_bound_type_params(
     substitute_impl(arena, type_id, bindings, true)
 }
 
+// Nothing changes when every free parameter of the type is bound to itself, or, with unbound
+// ones left alone, is not bound at all. A call binds every ambient parameter of its scope to
+// itself, and a DOM interface mentions several: walking its whole graph to change nothing cost
+// seconds a call. Asked of every node the walk reaches, it also keeps a walk for one parameter
+// out of the parts of the graph that never mention it.
+fn substitution_is_noop(
+    arena: &TypeArena,
+    type_id: TypeId,
+    bindings: &[(crate::types::TypeParameterId, TypeId)],
+    keep_unbound: bool,
+) -> bool {
+    free_generic_params(arena, type_id)
+        .iter()
+        .all(
+            |&(parameter, _)| match bindings.iter().find(|&&(bound, _)| bound == parameter) {
+                Some(&(_, to)) => {
+                    matches!(arena.raw(to), Type::GenericParameter(own, _, _) if *own == parameter)
+                }
+                None => keep_unbound,
+            },
+        )
+}
+
 pub(super) fn substitute_impl(
     arena: &mut TypeArena,
     type_id: TypeId,
@@ -39,8 +62,27 @@ pub(super) fn substitute_impl(
     if bindings.is_empty() {
         return type_id;
     }
+    if substitution_is_noop(arena, type_id, bindings, keep_unbound) {
+        return type_id;
+    }
+    let key = (
+        type_id,
+        keep_unbound,
+        free_generic_params(arena, type_id)
+            .iter()
+            .filter_map(|&(parameter, _)| {
+                bindings
+                    .iter()
+                    .find(|&&(bound, _)| bound == parameter)
+                    .copied()
+            })
+            .collect::<Vec<_>>(),
+    );
+    if let Some(known) = arena.remembered_substitution(&key) {
+        return known;
+    }
     let mut outermost_cut = usize::MAX;
-    Substitution {
+    let result = Substitution {
         bindings,
         keep_unbound,
         preserve: Vec::new(),
@@ -49,7 +91,9 @@ pub(super) fn substitute_impl(
         closing: FxHashMap::default(),
         cyclic: Vec::new(),
     }
-    .rewrite(arena, type_id, &mut outermost_cut)
+    .rewrite(arena, type_id, &mut outermost_cut);
+    arena.remember_substitution(key, result);
+    result
 }
 
 // Scratch state for one substitute_impl call, so that everything learned while
@@ -136,7 +180,10 @@ impl Substitution<'_> {
         let args_mention = matches!(arena.raw(type_id), Type::App(_, arguments, _)
             if arena.app_template(type_id).is_some()
                 && arguments.iter().any(|&argument| contains_type_param(arena, argument)));
-        if !args_mention && !contains_type_param(arena, type_id) {
+        if !args_mention
+            && (!contains_type_param(arena, type_id)
+                || substitution_is_noop(arena, type_id, self.bindings, self.keep_unbound))
+        {
             return type_id;
         }
         if let Some(position) = self.open.iter().position(|&id| id == type_id) {
@@ -749,6 +796,22 @@ pub(super) fn same_free_set(arena: &TypeArena, a: &[FreeParam], b: &[FreeParam])
 // The free parameters of `type_id`, in first-seen order. The arena's "mentions a type
 // parameter" answer is published for every node reached, so the next contains_type_param on
 // any of them is one lookup.
+/// The generic parameters a type mentions, each with its name, in first-seen order. A member of
+/// a merged library interface names its interface's parameters by name, each part with its own
+/// id, so the caller binds them by name rather than by id.
+pub fn named_free_generic_params(
+    arena: &TypeArena,
+    type_id: TypeId,
+) -> Vec<(crate::types::TypeParameterId, String)> {
+    free_generic_params(arena, type_id)
+        .iter()
+        .filter_map(|(id, node)| match arena.get(*node) {
+            Type::GenericParameter(_, name, _) => Some((*id, name.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
 pub(super) fn free_generic_params(arena: &TypeArena, type_id: TypeId) -> Rc<[FreeParam]> {
     if let Some(known) = arena.cached_free_params(type_id) {
         return known;
@@ -835,7 +898,30 @@ pub(super) fn free_generic_params(arena: &TypeArena, type_id: TypeId) -> Rc<[Fre
         }
     }
 
+    // Problem: a node that reaches a declaration still being resolved was settled with that
+    // declaration read as an empty object, and its answer can change when it is resolved.
+    // Picked: such a node's answer is returned but not remembered, so a cached answer never
+    // goes stale and no resolution has to empty the caches.
+    let mut pending: Vec<bool> = nodes
+        .iter()
+        .map(|&node| arena.is_open_resolving_ref(node))
+        .collect();
+    loop {
+        let mut changed = false;
+        for index in (0..nodes.len()).rev() {
+            if !pending[index] && parts[index].iter().any(|&part| pending[part]) {
+                pending[index] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
     for (index, (node, set)) in nodes.iter().zip(&sets).enumerate() {
+        if pending[index] {
+            continue;
+        }
         arena.remember_mentions_type_param(*node, !set.is_empty());
         if !set.is_empty() && fixed[index].is_none() {
             arena.remember_free_params(*node, Rc::from(set.clone()));

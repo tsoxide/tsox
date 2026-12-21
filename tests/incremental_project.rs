@@ -1659,3 +1659,133 @@ fn an_export_added_in_the_second_pass_reaches_only_the_units_that_read_the_file_
     assert_same_as_cold(&mut project, &dir);
     assert!(project.stats().second_units_checked >= 21);
 }
+
+// D-15: a unit's dependencies are what the checker reports it read, so an answer that depends on
+// another file through a path the checker does not report would stay stale after that file
+// changes. Each case below edits one file that another file's diagnostics depend on through a
+// different channel, and compares every step with a cold check.
+#[test]
+fn every_way_a_unit_depends_on_another_file_is_seen_by_an_edit() {
+    type Case = (
+        &'static str,
+        Vec<(&'static str, &'static str)>,
+        Vec<(&'static str, &'static str)>,
+    );
+    let cases: Vec<Case> = vec![
+        (
+            "inferred return",
+            vec![
+                ("a.ts", "export function f() { return 1; }\n"),
+                (
+                    "b.ts",
+                    "import { f } from './a';\nexport const x: number = f();\n",
+                ),
+            ],
+            vec![("a.ts", "export function f() { return 's'; }\n")],
+        ),
+        (
+            "module augmentation",
+            vec![
+                ("m.ts", "export interface M { y: number }\n"),
+                (
+                    "aug.ts",
+                    "import './m';\ndeclare module './m' { interface M { z: number } }\nexport {};\n",
+                ),
+                (
+                    "use.ts",
+                    "import { M } from './m';\nexport const v: M = { y: 1, z: 2 };\n",
+                ),
+            ],
+            vec![(
+                "aug.ts",
+                "import './m';\ndeclare module './m' { interface M { z: string } }\nexport {};\n",
+            )],
+        ),
+        (
+            "declare global in a module",
+            vec![
+                (
+                    "g.ts",
+                    "export {};\ndeclare global { interface W { q: number } }\n",
+                ),
+                ("use.ts", "export const w: W = { q: 1 };\n"),
+            ],
+            vec![(
+                "g.ts",
+                "export {};\ndeclare global { interface W { q: string } }\n",
+            )],
+        ),
+        (
+            "global const against let",
+            vec![
+                ("g.ts", "declare const K: number;\n"),
+                ("use.ts", "K = 2;\nexport {};\n"),
+            ],
+            vec![("g.ts", "declare let K: number;\n")],
+        ),
+        (
+            "star re-export",
+            vec![
+                ("a.ts", "export const x = 1;\n"),
+                ("mid.ts", "export * from './a';\n"),
+                (
+                    "use.ts",
+                    "import { x } from './mid';\nexport const n: number = x;\n",
+                ),
+            ],
+            vec![("a.ts", "export const y = 1;\n")],
+        ),
+        (
+            "const enum member",
+            vec![
+                ("e.ts", "export const enum E { A = 1 }\n"),
+                (
+                    "use.ts",
+                    "import { E } from './e';\nexport const v: 1 = E.A;\n",
+                ),
+            ],
+            vec![("e.ts", "export const enum E { A = 2 }\n")],
+        ),
+        (
+            "default export type",
+            vec![
+                ("d.ts", "export default 1;\n"),
+                (
+                    "use.ts",
+                    "import d from './d';\nexport const s: number = d;\n",
+                ),
+            ],
+            vec![("d.ts", "export default 'x';\n")],
+        ),
+        (
+            "class and its base in another file",
+            vec![
+                ("base.ts", "export class Base { n = 1; }\n"),
+                (
+                    "use.ts",
+                    "import { Base } from './base';\nclass D extends Base {}\nexport const k: number = new D().n;\n",
+                ),
+            ],
+            vec![("base.ts", "export class Base { n = 's'; }\n")],
+        ),
+    ];
+    for (name, files, edits) in cases {
+        let dir = Dir::new("channel", &files);
+        let mut project = dir.open();
+        let before = assert_same_as_cold(&mut project, &dir).diagnostic_count();
+        for (file, text) in &edits {
+            dir.write(file, text);
+        }
+        let after = assert_same_as_cold(&mut project, &dir);
+        for (file, _) in &edits {
+            let original = files.iter().find(|(f, _)| f == file).unwrap().1;
+            dir.write(file, original);
+        }
+        let back = assert_same_as_cold(&mut project, &dir).diagnostic_count();
+        assert_eq!(
+            before, back,
+            "{name}: editing back restores the first answer"
+        );
+        let _ = after;
+    }
+}

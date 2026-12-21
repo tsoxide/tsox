@@ -490,6 +490,9 @@ pub(super) fn infer_array_expression_type(
         };
         let declared_item = match expected.map(|e| ctx.arena.get(e)) {
             Some(Type::Array(item)) => Some(*item),
+            // An array-like in the context (`ConcatArray<T>`, `ArrayLike<T>`, a user type with a
+            // numeric index signature) types each element by its index signature.
+            Some(Type::Object(object)) => object.number_index.as_ref().map(|index| index.value),
             _ => None,
         };
         ctx.contextual = declared_item;

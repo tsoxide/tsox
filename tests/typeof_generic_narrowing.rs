@@ -1,10 +1,12 @@
-use tsox::{DiagnosticCode, Severity, TypeChecker};
+mod common;
+
+use tsox::{DiagnosticCode, Severity};
 
 // A type parameter is narrowed by its constraint in a `typeof` test, as tsc does. An array literal
 // for a union of tuples is typed as a tuple. Expectations are tsc's; the fixtures use no lib types.
 
 fn errors(source: &str) -> Vec<(usize, DiagnosticCode)> {
-    let result = TypeChecker::new().check_source(source, "t.ts");
+    let result = common::check_source(source, "t.ts");
     result
         .map(|checked| checked.diagnostics)
         .unwrap_or_default()
@@ -60,6 +62,24 @@ fn a_switch_covering_a_constrained_parameter_is_exhaustive() {
 #[test]
 fn a_check_on_a_rest_tuple_parameter_narrows_its_sibling() {
     let source = "type Args = ['A', number] | ['B', string];\ndeclare function f50(cb: (...args: Args) => void): void;\nf50((kind, data) => {\n    if (kind === 'A') { data.toFixed(); }\n    if (kind === 'B') { data.toUpperCase(); }\n});\n";
+    let found = errors(source);
+    assert!(found.is_empty(), "{found:?}");
+}
+
+// A destructured name reads its root's property, so a truthiness check on `root.prop` holds for
+// the name too, as tsc treats it.
+#[test]
+fn a_truthiness_check_on_a_property_holds_for_a_name_destructured_from_its_root() {
+    let source = "type Action = { kind: 'A', payload: number | undefined } | { kind: 'B', payload: string | undefined };\nfunction f(action: Action) {\n    if (action.payload) {\n        const { kind, payload } = action;\n        payload.valueOf();\n    }\n}\n";
+    let found = errors(source);
+    assert!(found.is_empty(), "{found:?}");
+}
+
+// A destructuring default runs only when the value is undefined, so a default that throws does not
+// make the code after the pattern unreachable.
+#[test]
+fn a_throwing_destructuring_default_does_not_make_the_code_after_it_unreachable() {
+    let source = "const data = { param: 'value' };\nconst { param = (() => { throw new Error('x'); })() } = data;\nexport { param };\n";
     let found = errors(source);
     assert!(found.is_empty(), "{found:?}");
 }

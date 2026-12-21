@@ -336,7 +336,14 @@ pub(super) fn infer_non_null_expression_type(
     non_null: &oxc_ast::ast::TSNonNullExpression,
     scoping: &Scoping,
     ctx: &mut CheckContext<'_, '_>,
+    expected: Option<TypeId>,
 ) -> TypeId {
+    // `x!` is read where `T` is wanted, so its operand is wanted as `T | null | undefined`: a
+    // generic call whose result is `E | null` takes E from T (`let r: Rect = q(".r")!`).
+    ctx.contextual = expected.map(|context| {
+        let (null, undefined) = (ctx.arena.null(), ctx.arena.undefined());
+        ctx.arena.alloc_union(vec![context, null, undefined])
+    });
     let inner = infer_expression_type(&non_null.expression, scoping, ctx);
     narrow_to_non_nullish(&mut ctx.arena, inner)
 }

@@ -1,5 +1,7 @@
 #![cfg(feature = "module-resolution")]
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -20,9 +22,7 @@ fn check(test: &str, files: &[(&str, &str)]) -> Vec<(String, String, String)> {
         fs::write(&path, source).unwrap();
         paths.push(path);
     }
-    let graph = ModuleGraph::build(&paths, &ModuleResolver::new())
-        .expect("the project builds")
-        .with_root(root);
+    let graph = common::project_graph(&root, &paths);
     let report = check_project(&graph);
     let mut found = Vec::new();
     for file in &report.files {
@@ -700,9 +700,7 @@ fn an_index_past_the_end_is_reported_at_the_index() {
     fs::create_dir_all(&root).unwrap();
     let path = root.join("a.ts");
     fs::write(&path, source).unwrap();
-    let graph = ModuleGraph::build(&[path], &ModuleResolver::new())
-        .expect("the project builds")
-        .with_root(root);
+    let graph = common::project_graph(&root, &[path]);
     let report = check_project(&graph);
     let FileOutcome::Checked(diagnostics) = &report.files[0].outcome else {
         panic!("the file was not checked");

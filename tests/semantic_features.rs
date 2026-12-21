@@ -5,10 +5,10 @@
 //! A line that ends in `// error TS<code>` must report exactly those tsc codes on that line;
 //! a fixture with no such comment must check clean.
 
+mod common;
+
 use std::fs;
 use std::path::PathBuf;
-
-use tsox::TypeChecker;
 
 fn expected(source: &str) -> Vec<(usize, u32)> {
     let mut out = Vec::new();
@@ -22,9 +22,7 @@ fn expected(source: &str) -> Vec<(usize, u32)> {
 }
 
 fn actual(source: &str, name: &str) -> Vec<(usize, u32)> {
-    let checked = TypeChecker::new()
-        .check_source(source, name)
-        .expect("fixture should parse");
+    let checked = common::check_source(source, name).expect("fixture should parse");
     let mut out: Vec<(usize, u32)> = checked
         .diagnostics
         .iter()

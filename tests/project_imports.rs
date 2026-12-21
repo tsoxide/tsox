@@ -1,5 +1,7 @@
 #![cfg(feature = "module-resolution")]
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -31,11 +33,19 @@ fn write(test: &str, files: &[(&str, &str)]) -> (PathBuf, Vec<PathBuf>) {
     (root, paths)
 }
 
+// An empty file every project carries: what it reads is what any file reads from the standard
+// library without naming it, which `reads_of` leaves out.
+const BASELINE: (&str, &str) = ("baseline_empty.ts", "export {};");
+
+fn with_baseline<'a>(files: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+    let mut all = files.to_vec();
+    all.push(BASELINE);
+    all
+}
+
 fn run(test: &str, files: &[(&str, &str)]) -> Checked {
-    let (root, paths) = write(test, files);
-    let graph = ModuleGraph::build(&paths, &ModuleResolver::new())
-        .expect("the project builds")
-        .with_root(root);
+    let (root, paths) = write(test, &with_baseline(files));
+    let graph = common::project_graph(&root, &paths);
     let report = check_project(&graph);
     Checked { graph, report }
 }
@@ -43,10 +53,8 @@ fn run(test: &str, files: &[(&str, &str)]) -> Checked {
 // The same as `run`, with every cycle limited to `max_cycle_rounds` rechecks, so a cycle
 // that needs more than that runs out of rounds.
 fn run_bounded(test: &str, files: &[(&str, &str)], max_cycle_rounds: usize) -> Checked {
-    let (root, paths) = write(test, files);
-    let graph = ModuleGraph::build(&paths, &ModuleResolver::new())
-        .expect("the project builds")
-        .with_root(root);
+    let (root, paths) = write(test, &with_baseline(files));
+    let graph = common::project_graph(&root, &paths);
     let report = check_project_bounded(&graph, Some(max_cycle_rounds));
     Checked { graph, report }
 }
@@ -948,14 +956,27 @@ fn a_file_that_imports_a_cycle_sees_the_settled_exports() {
 
 // Step 7g: the report says which declarations of other files a file's check read, which
 // is what an incremental run needs to know a file does not depend on a change.
+// The declarations `file` read from the project. The library's own declarations are read too,
+// once the library is loaded (a `string` read reads `String`), and they are not the project's,
+// so they are left out.
 fn reads_of(project: &Checked, file: &str) -> Vec<tsox::DeclKey> {
-    for report in &project.report.files {
-        let path = project.graph.files().path(report.file_id).unwrap();
-        if path.file_name().unwrap().to_string_lossy() == file {
-            return report.reads.clone();
-        }
-    }
-    panic!("{file} is not in the report");
+    let named = |wanted: &str| {
+        project.report.files.iter().find(|report| {
+            let path = project.graph.files().path(report.file_id).unwrap();
+            path.file_name().unwrap().to_string_lossy() == wanted
+        })
+    };
+    // What an empty file reads is the standard library that every file reads without naming it.
+    let baseline: Vec<tsox::DeclKey> = named(BASELINE.0)
+        .map(|report| report.reads.iter().cloned().collect())
+        .unwrap_or_default();
+    let report = named(file).unwrap_or_else(|| panic!("{file} is not in the report"));
+    report
+        .reads
+        .iter()
+        .filter(|key| !baseline.contains(key))
+        .cloned()
+        .collect()
 }
 
 fn key_in(project: &Checked, file: &str, name: &str, kind: tsox::DeclKind) -> tsox::DeclKey {
@@ -1562,7 +1583,8 @@ fn a_dynamic_import_finds_the_file_but_does_not_order_it() {
     let edges = project.graph.edges(id_of("b.ts"));
     assert_eq!(edges.len(), 1, "{edges:?}");
     assert_eq!(edges[0].target, Some(id_of("a.ts")));
-    assert_eq!(project.report.files.len(), 2);
+    // a.ts and b.ts, and the empty baseline file every project of this file carries.
+    assert_eq!(project.report.files.len(), 3);
 }
 
 // `export = x`: the module is that one declaration.

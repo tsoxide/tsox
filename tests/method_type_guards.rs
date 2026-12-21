@@ -1,4 +1,8 @@
-use tsox::{CheckOptions, FileId, UnitContext, Worker};
+mod common;
+
+use tsox::{CheckOptions, FileId};
+
+use common::{UnitContext, Worker};
 
 // Type guards that are methods, and assertion functions held in an annotated variable. A method is
 // found by its name, so a name declared twice with different predicates narrows nothing.

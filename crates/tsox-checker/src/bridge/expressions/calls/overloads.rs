@@ -475,6 +475,18 @@ pub(in crate::bridge) fn fit_of_candidate(
                     GenericSolver::substitute_bound_type_params(&mut ctx.arena, default, &bindings);
                 bindings.push((parameter.id, default));
             }
+            // Nothing to infer it from: tsc takes the constraint (`filter<S extends T>` on a
+            // callback that is no type guard gives `T[]`, not `S[]`).
+            else if let Some(constraint) = parameter.constraint {
+                let constraint = GenericSolver::substitute_bound_type_params(
+                    &mut ctx.arena,
+                    constraint,
+                    &bindings,
+                );
+                if !GenericSolver::contains_type_param(&ctx.arena, constraint) {
+                    bindings.push((parameter.id, constraint));
+                }
+            }
         }
 
         // Constraints are part of applicability. A generic overload whose inferred T
@@ -559,7 +571,10 @@ pub(in crate::bridge) fn fit_of_candidate(
             };
             let expected =
                 GenericSolver::substitute_type_params(&mut ctx.arena, parameter_type, &bindings);
-            if !crate::subtyping::is_subtype(&ctx.arena, *argument_type, expected)
+            // A primitive or array argument is compared as its library interface, the same
+            // view the ordinary argument check takes (`number[]` against `ConcatArray<number>`).
+            let view = ctx.library_view(*argument_type, expected);
+            if !crate::subtyping::is_subtype(&ctx.arena, view, expected)
                 && !super::optional_param_takes(
                     ctx,
                     &function.params,
@@ -567,7 +582,8 @@ pub(in crate::bridge) fn fit_of_candidate(
                     *argument_type,
                     expected,
                     |ctx, argument, widened| {
-                        crate::subtyping::is_subtype(&ctx.arena, argument, widened)
+                        let view = ctx.library_view(argument, widened);
+                        crate::subtyping::is_subtype(&ctx.arena, view, widened)
                     },
                 )
             {

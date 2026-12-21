@@ -2177,6 +2177,7 @@ name = "tsox-cli"
 version = "0.1.0"
 dependencies = [
  "mimalloc",
+ "tracing-subscriber",
  "tsox",
 ]
 
@@ -2276,6 +2277,7 @@ dependencies = [
  "oxc_span",
  "serde",
  "smallvec",
+ "tracing",
  "tsox-base",
 ]
 

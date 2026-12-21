@@ -8,7 +8,6 @@ use oxc_span::{GetSpan, Span};
 use crate::arena::{TypeArena, TypeId};
 use crate::fxhash::{FxHashMap, FxHasher};
 use crate::portable::ImportedParam;
-use crate::semantic::substitute_type_params;
 use crate::type_annotation::{resolve_function_params, resolve_ts_type, resolve_type_annotation};
 use crate::types::{FileId, ObjectType, PropertyEntry, Type, TypeParameterId};
 use std::hash::{Hash, Hasher};
@@ -92,6 +91,8 @@ pub struct TypeArgumentIssue {
     pub required: usize,
     // Most it may give: every declared parameter.
     pub expected: usize,
+    // How many the reference gave. Zero is the bare `Box` a JavaScript file may leave untyped.
+    pub given: usize,
     pub span: Span,
 }
 
@@ -121,13 +122,42 @@ pub struct InterfacePropertyIssue {
     pub related_span: Option<Span>,
 }
 
+/// The names a namespace keeps for its own bookkeeping. A program cannot write one (they start
+/// with a control character), and they stay out of listings and of the "not registered" trace.
+/// Each holds every library part of one global interface, joined:
+/// - `Global`: the project's copies, parked by the global binder until the file's own
+///   declarations exist and can be joined with them;
+/// - `Merged`: the library's parts, for a value whose type is a multi-part interface;
+/// - `Base`: the library's parts, for a member an interface's base gained in another file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Parked {
+    Global,
+    Merged,
+    Base,
+}
+
+impl Parked {
+    pub fn name(self, interface: &str) -> String {
+        let tag = match self {
+            Self::Global => "global",
+            Self::Merged => "merged",
+            Self::Base => "base",
+        };
+        format!("\u{1}{tag} {interface}")
+    }
+
+    pub fn is_parked(name: &str) -> bool {
+        name.starts_with('\u{1}')
+    }
+}
+
 pub struct TypeNamespace<'a> {
     // The file whose names this namespace resolves. Every generic parameter the
     // namespace declares carries it (see TypeParameterId), so two files checked against
     // shared semantic state cannot mistake each other's parameters for their own.
     file_id: FileId,
 
-    // True while a typed array interface is resolved: the library's polymorphic `this` in its
+    // True while a standard-library interface is resolved: the library's polymorphic `this` in its
     // signatures reads as `any`, so the interface is still representable. Elsewhere `this` is
     // left unresolved (`Set.add(): this` leaves its part out, as the other parts expect).
     this_reads_as_any: bool,
@@ -141,14 +171,11 @@ pub struct TypeNamespace<'a> {
     /// way the global binding does not follow yet, so they stay unmodelled (and lenient).
     pub signatures_enabled: bool,
 
-    // Project globals this file uses whose declaration could not be carried over. They
-    // exist, so they are not reported as missing, but they have no type here.
-    unmodelled_globals: std::collections::HashSet<String>,
-    // Of those, the ones that are only a type: nothing declares a value of that name.
-    unmodelled_type_only: std::collections::HashSet<String>,
-    // The type parameters (name, has a default) of project globals that are generic but whose
-    // body could not be carried over, so a reference can still be checked for its argument count.
-    unmodelled_generics: std::collections::HashMap<String, Vec<(String, bool)>>,
+    // Project globals this file uses whose declaration could not be carried over. They exist, so
+    // they are not reported as missing, but they have no type here. A generic one keeps its type
+    // parameters, so a reference can still be checked for its argument count.
+    lost_globals: std::collections::HashMap<String, crate::portable::LostGlobal>,
+    own_global_interfaces: std::collections::HashSet<String>,
     // Project globals declared `const`: a write to one is TS2588 even from another file.
     const_globals: std::collections::HashSet<String>,
 
@@ -238,6 +265,18 @@ pub struct TypeNamespace<'a> {
     // DeclKind::Interface(decl); subsequent parts live here so DeclKind can remain
     // Copy and resolution can fold them together without changing every entry read.
     merged_interface_parts: FxHashMap<String, Vec<&'a TSInterfaceDeclaration<'a>>>,
+    // The `extends` list of each interface read, as written: the base's name and the type
+    // arguments given to it. The interface's own shape has the base's members copied in; this
+    // is what lets a member the base gains elsewhere (a `declare global` part in another file)
+    // be found through it later.
+    interface_bases: FxHashMap<String, Vec<(String, Vec<TypeId>)>>,
+    // Interfaces whose body waits for a base that is still being resolved (`Element` names
+    // `HTMLElement` in a member, `HTMLElement` extends `Element`), and the reference each was
+    // already handed. A base that is not finished reads as an empty object, so reading the
+    // interface now would inherit nothing; it is read when the base is done.
+    deferred_interfaces: Vec<String>,
+    base_pending: bool,
+    resume_refs: FxHashMap<String, TypeId>,
 
     // A class and an interface with the same name contribute to one instance type.
     // As with interface/interface merging, the class remains the primary entry and
@@ -483,15 +522,18 @@ impl<'a> TypeNamespace<'a> {
             entries: FxHashMap::default(),
             depth_cut: false,
             signatures_enabled: true,
-            unmodelled_globals: std::collections::HashSet::new(),
-            unmodelled_type_only: std::collections::HashSet::new(),
-            unmodelled_generics: std::collections::HashMap::new(),
+            lost_globals: std::collections::HashMap::new(),
+            own_global_interfaces: std::collections::HashSet::new(),
             const_globals: std::collections::HashSet::new(),
             scope: Vec::new(),
             narrowed_by_conditional: Vec::new(),
             satisfied_by_conditional: Vec::new(),
             active_type_params: Vec::new(),
             merged_interface_parts: FxHashMap::default(),
+            interface_bases: FxHashMap::default(),
+            deferred_interfaces: Vec::new(),
+            base_pending: false,
+            resume_refs: FxHashMap::default(),
             class_interface_parts: FxHashMap::default(),
             interface_property_issues: Vec::new(),
             declaration_collisions: Vec::new(),
@@ -714,21 +756,37 @@ impl<'a> TypeNamespace<'a> {
         }
     }
 
+    /// The bases an interface was declared to extend, with their type arguments.
+    pub fn interface_bases(&self, name: &str) -> &[(String, Vec<TypeId>)] {
+        self.interface_bases
+            .get(name)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
     /// Records that the project declares `name` globally but no type for it could be carried
     /// over.
-    pub fn mark_unmodelled_global(&mut self, name: &str) {
-        self.unmodelled_globals.insert(name.to_owned());
+    pub fn mark_lost_global(&mut self, name: &str, lost: crate::portable::LostGlobal) {
+        self.lost_globals.insert(name.to_owned(), lost);
     }
 
-    /// Records that an unmodelled global is only a type: it has no runtime value, so a use
-    /// of it as a value is an error and not an unknown.
-    pub fn mark_unmodelled_type_only(&mut self, name: &str) {
-        self.unmodelled_type_only.insert(name.to_owned());
+    /// Records the global interfaces the file being checked declares itself, which merge with
+    /// the library's declarations of the same name.
+    pub fn set_own_global_interfaces(&mut self, names: &[String]) {
+        self.own_global_interfaces = names.iter().cloned().collect();
     }
 
-    /// True when `name` is an unmodelled project global with no runtime value.
+    /// True when the file being checked declares a global interface called `name`.
+    pub fn has_own_global_interface(&self, name: &str) -> bool {
+        self.own_global_interfaces.contains(name)
+    }
+
+    /// True when `name` is an unmodelled project global with no runtime value, so a use of it as a
+    /// value is an error and not an unknown.
     pub fn is_unmodelled_type_only(&self, name: &str) -> bool {
-        self.unmodelled_type_only.contains(name)
+        self.lost_globals
+            .get(name)
+            .is_some_and(|lost| lost.type_only)
     }
 
     /// Records that the project declares `name` globally with `const`.
@@ -741,16 +799,9 @@ impl<'a> TypeNamespace<'a> {
         self.const_globals.contains(name)
     }
 
-    /// Records the type parameters of a generic global whose body could not be carried over.
-    /// Nothing is known about its type, but a reference to it still has to give the right
-    /// number of type arguments.
-    pub fn mark_unmodelled_generic(&mut self, name: &str, params: Vec<(String, bool)>) {
-        self.unmodelled_generics.insert(name.to_owned(), params);
-    }
-
     /// The `(required, total)` type argument counts of an unmodelled generic global.
     pub fn unmodelled_generic_arity(&self, name: &str) -> Option<(usize, usize)> {
-        let params = self.unmodelled_generics.get(name)?;
+        let params = self.lost_globals.get(name)?.generics.as_ref()?;
         Some((
             params
                 .iter()
@@ -763,14 +814,14 @@ impl<'a> TypeNamespace<'a> {
     /// An unmodelled generic global written with its parameter list (`Map<K, V>`), as tsc
     /// prints it in a diagnostic.
     pub fn unmodelled_generic_display(&self, name: &str) -> Option<String> {
-        let params = self.unmodelled_generics.get(name)?;
+        let params = self.lost_globals.get(name)?.generics.as_ref()?;
         let names: Vec<&str> = params.iter().map(|(param, _)| param.as_str()).collect();
         Some(format!("{name}<{}>", names.join(", ")))
     }
 
     /// True when `name` is a project global whose declaration could not be carried over.
     pub fn is_unmodelled_global(&self, name: &str) -> bool {
-        self.unmodelled_globals.contains(name)
+        self.lost_globals.contains_key(name)
     }
 
     pub fn contains(&self, name: &str) -> bool {
@@ -976,9 +1027,22 @@ impl<'a> TypeNamespace<'a> {
         args: &[TypeId],
         arena: &mut TypeArena,
     ) -> Option<TypeId> {
+        self.augmentation_member_on(interface, member, args, None, arena)
+    }
+
+    /// `augmentation_member` for a receiver: the interface's polymorphic `this` is the receiver
+    /// (`any` without one).
+    pub fn augmentation_member_on(
+        &mut self,
+        interface: &str,
+        member: &str,
+        args: &[TypeId],
+        receiver: Option<TypeId>,
+        arena: &mut TypeArena,
+    ) -> Option<TypeId> {
         if !matches!(
             self.entries.get(interface).map(|e| &e.kind),
-            Some(DeclKind::Interface(_))
+            Some(DeclKind::Interface(_) | DeclKind::Resolved)
         ) {
             return None;
         }
@@ -993,17 +1057,37 @@ impl<'a> TypeNamespace<'a> {
             .iter()
             .find(|p| &*p.name == member)?
             .type_id;
-        let Some(decl) = self.declared_type_param_decl(interface) else {
-            return Some(found);
+        // Every part of a merged interface declares its parameters again, and a member of a later
+        // part names its own part's `T` with its own id. The members are bound by name instead: a
+        // parameter the member mentions that the interface declares is the argument at its place.
+        let names: Vec<String> = match self.imported_generic(interface) {
+            Some(imported) => imported.params.iter().map(|p| p.name.clone()).collect(),
+            None => self
+                .declared_type_param_decl(interface)
+                .map(|decl| {
+                    decl.params
+                        .iter()
+                        .map(|p| p.name.name.to_string())
+                        .collect()
+                })
+                .unwrap_or_default(),
         };
-        let mut bindings: Bindings = Vec::with_capacity(decl.params.len());
-        for (index, param) in decl.params.iter().enumerate() {
-            let parameter_id =
-                TypeParameterId::with_file(self.file_id, param.span().start, index as u32);
-            let bound = args.get(index).copied().unwrap_or_else(|| arena.any());
-            bindings.push((parameter_id, bound));
+        let mut bindings: Bindings = Vec::new();
+        for (id, name) in crate::semantic::generics::named_free_generic_params(arena, found) {
+            if let Some(index) = names.iter().position(|n| *n == name) {
+                let bound = args.get(index).copied().unwrap_or_else(|| arena.any());
+                bindings.push((id, bound));
+            } else if name == "this" {
+                let bound = receiver.unwrap_or_else(|| arena.any());
+                bindings.push((id, bound));
+            }
         }
-        Some(substitute_type_params(arena, found, &bindings))
+        if bindings.is_empty() {
+            return Some(found);
+        }
+        Some(crate::semantic::generics::substitute_bound_type_params(
+            arena, found, &bindings,
+        ))
     }
 
     /// Every declaration part of the interface called `name`, in source order.
@@ -1017,6 +1101,28 @@ impl<'a> TypeNamespace<'a> {
             parts.extend(rest.iter().copied());
         }
         parts
+    }
+
+    /// True for an interface whose only part is the library's plain
+    /// `readonly [Symbol.toStringTag]: string`. It is left unread on purpose (see
+    /// `type_annotation`), the real members being in another unit, so not reading it loses
+    /// nothing and must not count as a lost declaration.
+    pub fn is_string_tag_only(&self, name: &str) -> bool {
+        use oxc_ast::ast::{TSSignature, TSType};
+        let Some(DeclKind::Interface(decl)) = self.entries.get(name).map(|entry| entry.kind) else {
+            return false;
+        };
+        if self.merged_interface_parts.contains_key(name) {
+            return false;
+        }
+        let [TSSignature::TSPropertySignature(property)] = &decl.body.body[..] else {
+            return false;
+        };
+        crate::type_annotation::well_known_symbol_key(&property.key)
+            .is_some_and(|key| key == "@@toStringTag")
+            && property.type_annotation.as_ref().is_some_and(|annotation| {
+                matches!(annotation.type_annotation, TSType::TSStringKeyword(_))
+            })
     }
 
     pub fn declared_type_param_decl(
@@ -1058,6 +1164,7 @@ impl<'a> TypeNamespace<'a> {
         name: &str,
         required: usize,
         expected: usize,
+        given: usize,
         span: Span,
     ) {
         if self
@@ -1071,6 +1178,7 @@ impl<'a> TypeNamespace<'a> {
             name: name.to_string(),
             required,
             expected,
+            given,
             span,
         });
     }
@@ -1106,7 +1214,18 @@ impl<'a> TypeNamespace<'a> {
         // An array base is kept as an array, as a class's is: the interface is `Array<E>` and
         // what it adds, so it is assignable where an array is wanted and indexes as one.
         for heritage in bases {
-            let base = crate::type_annotation::resolve_interface_base(heritage, self, arena)?;
+            let Some(base) = crate::type_annotation::resolve_interface_base(heritage, self, arena)
+            else {
+                tracing::debug!(target: "tsox::members", "an interface base could not be read");
+                return None;
+            };
+            // A base still waiting for its body reads as an empty object: the interface would
+            // inherit nothing and never say so. It is a cycle through the base's own members.
+            if arena.is_resolving_ref(base) {
+                tracing::debug!(target: "tsox::members", "an interface base is still being resolved");
+                self.base_pending = true;
+                return None;
+            }
             let inherited = match arena.get(base) {
                 Type::Object(object) => {
                     string_index = object.string_index.clone().or(string_index.take());
@@ -1122,8 +1241,12 @@ impl<'a> TypeNamespace<'a> {
                     }
                     Vec::new()
                 }
-                _ => return None,
+                other => {
+                    tracing::debug!(target: "tsox::members", base = ?other, name = ?heritage.type_name, "an interface base is not an object");
+                    return None;
+                }
             };
+            tracing::debug!(target: "tsox::members", at = heritage.span.start, count = inherited.len(), "interface base members");
             for property in inherited {
                 slots.put(property);
             }
@@ -1728,6 +1851,48 @@ impl<'a> TypeNamespace<'a> {
         std::mem::take(&mut self.depth_cut)
     }
 
+    /// The instance of an interface with its type parameters bound to `args` by position: the
+    /// library's `Array` with `[number]` is `Array<number>`. None when the interface does not
+    /// resolve here.
+    pub fn interface_instance(
+        &mut self,
+        interface: &str,
+        args: &[TypeId],
+        arena: &mut TypeArena,
+    ) -> Option<TypeId> {
+        // The parameters by name, as the heritage and augmentation paths bind them: a library
+        // interface's ids come from another file.
+        let names: Vec<String> = match self.imported_generic(interface) {
+            Some(imported) => imported.params.iter().map(|p| p.name.clone()).collect(),
+            None => self
+                .declared_type_param_decl(interface)
+                .map(|decl| {
+                    decl.params
+                        .iter()
+                        .map(|p| p.name.name.to_string())
+                        .collect()
+                })
+                .unwrap_or_default(),
+        };
+        let Resolution::Resolved(id) = self.resolve(interface, arena) else {
+            return None;
+        };
+        let body = arena.decl_parts(id).map_or(id, |(_, body)| body);
+        let bindings: Bindings = crate::semantic::generics::named_free_generic_params(arena, body)
+            .into_iter()
+            .filter_map(|(param, name)| {
+                if name == "this" {
+                    return Some((param, arena.any()));
+                }
+                let index = names.iter().position(|n| *n == name)?;
+                Some((param, *args.get(index)?))
+            })
+            .collect();
+        Some(crate::semantic::substitute_bound_type_params(
+            arena, body, &bindings,
+        ))
+    }
+
     pub fn resolve(&mut self, name: &str, arena: &mut TypeArena) -> Resolution {
         // A chain of declarations that each name the next can be as long as the file, and
         // each link is a recursive call. Past the stack budget the answer is the error
@@ -1742,7 +1907,17 @@ impl<'a> TypeNamespace<'a> {
         // The declaration is read in the scope it was written in, whoever asks.
         let entry_scope = match self.entries.get(&registered) {
             Some(entry) => entry.scope.clone(),
-            None => return Resolution::NotFound,
+            None => {
+                // A hidden name is asked for to see whether a project copy was parked under
+                // it; having none is the usual answer, not a failure.
+                if !Parked::is_parked(name) {
+                    tracing::debug!(
+                        target: "tsox::members", %name, %registered, scope = ?self.scope,
+                        "no declaration is registered under this name",
+                    );
+                }
+                return Resolution::NotFound;
+            }
         };
         let outer = std::mem::replace(&mut self.scope, entry_scope);
         let resolution = self.resolve_entry(&registered, arena);
@@ -1763,6 +1938,29 @@ impl<'a> TypeNamespace<'a> {
         }
 
         let kind = entry.kind;
+
+        if let DeclKind::Interface(decl) = kind {
+            // Only a non-generic interface: an application of a generic one is substituted
+            // against its body, which would still be empty.
+            let non_generic = decl
+                .type_parameters
+                .as_deref()
+                .is_none_or(|p| p.params.is_empty());
+            if non_generic
+                && !self.resume_refs.contains_key(name)
+                && self.has_unfinished_base(decl, name, arena)
+            {
+                let id = arena.alloc_ref();
+                arena.mark_closed_ref(id);
+                if let Some(entry) = self.entries.get_mut(name) {
+                    entry.resolved = Some(id);
+                }
+                self.resume_refs.insert(name.to_string(), id);
+                self.deferred_interfaces.push(name.to_string());
+                tracing::debug!(target: "tsox::members", %name, "interface deferred until its base is resolved");
+                return Resolution::Resolved(id);
+            }
+        }
 
         // A generic interface or type alias's own `<T, ...>` list is pushed as a
         // shadow, exactly like a generic function's, before its body is resolved,
@@ -1806,7 +2004,17 @@ impl<'a> TypeNamespace<'a> {
                 matches!(body, TSType::TSTypeLiteral(_)) || has_guarded_self_reference(body, name));
 
         let reference = if self_referenceable {
-            let id = arena.alloc_ref();
+            let id = match self.resume_refs.remove(name) {
+                Some(id) => id,
+                None => {
+                    let id = arena.alloc_ref();
+                    tracing::debug!(target: "tsox::members", %name, slot = ?arena.slot_of(id), "declaration slot");
+                    if type_params.is_none_or(|params| params.params.is_empty()) {
+                        arena.mark_closed_ref(id);
+                    }
+                    id
+                }
+            };
             if let Some(entry) = self.entries.get_mut(name) {
                 entry.resolved = Some(id);
             }
@@ -1821,6 +2029,16 @@ impl<'a> TypeNamespace<'a> {
         let scope = self.push_decl_type_params(arena, type_params);
 
         let resolved = match kind {
+            // `type BuiltinIteratorReturn = intrinsic`: the compiler picks the type from an
+            // option. Read as `any`, which never invents an error. The string mappings
+            // (`Uppercase<S>`) are intrinsic too, but they take a parameter and are named
+            // where they are used.
+            DeclKind::TypeAlias(body, params)
+                if matches!(body, oxc_ast::ast::TSType::TSIntrinsicKeyword(_))
+                    && params.is_none_or(|p| p.params.is_empty()) =>
+            {
+                Some(arena.any())
+            }
             DeclKind::TypeAlias(body, _) => resolve_ts_type(body, self, arena),
             DeclKind::Interface(decl) => {
                 let mut parts = vec![decl];
@@ -1828,7 +2046,7 @@ impl<'a> TypeNamespace<'a> {
                     parts.extend(merged.iter().copied());
                 }
                 let outer =
-                    std::mem::replace(&mut self.this_reads_as_any, is_typed_array_name(name));
+                    std::mem::replace(&mut self.this_reads_as_any, !self.signatures_enabled);
                 let shape = self.resolve_merged_interface_shape(
                     &parts,
                     Vec::new(),
@@ -1867,7 +2085,22 @@ impl<'a> TypeNamespace<'a> {
                 }
                 (Resolution::Resolved(reference), Some(reference))
             }
+            (Some(reference), None)
+                if std::mem::take(&mut self.base_pending)
+                    && is_non_generic
+                    && matches!(kind, DeclKind::Interface(_)) =>
+            {
+                // A base started waiting after this interface began: keep the reference and
+                // read the body once the base is done.
+                entry.resolved = Some(reference);
+                self.resume_refs.insert(name.to_string(), reference);
+                self.deferred_interfaces.push(name.to_string());
+                tracing::debug!(target: "tsox::members", %name, "interface deferred after its base began waiting");
+                (Resolution::Resolved(reference), None)
+            }
             (Some(reference), None) => {
+                self.base_pending = false;
+                tracing::debug!(target: "tsox::members", %name, "declaration could not be read");
                 arena.fail_ref(reference);
                 entry.resolved = None;
                 (Resolution::NotFound, None)
@@ -1884,7 +2117,10 @@ impl<'a> TypeNamespace<'a> {
                 entry.resolved = Some(type_id);
                 (Resolution::Resolved(type_id), None)
             }
-            (None, None) => (Resolution::NotFound, None),
+            (None, None) => {
+                tracing::debug!(target: "tsox::members", %name, "declaration could not be read");
+                (Resolution::NotFound, None)
+            }
         };
 
         if let Some(base) = completed_reference {
@@ -1894,7 +2130,80 @@ impl<'a> TypeNamespace<'a> {
                 self.fail_deferred_instantiations(base, arena);
             }
         }
+        self.resume_deferred_interfaces(arena);
         resolution
+    }
+
+    // True when an `extends` of this interface (any merged part) names a declaration that is
+    // still being resolved.
+    fn has_unfinished_base(
+        &self,
+        decl: &TSInterfaceDeclaration<'a>,
+        name: &str,
+        arena: &TypeArena,
+    ) -> bool {
+        let merged = self
+            .merged_interface_parts
+            .get(name)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        std::iter::once(decl)
+            .chain(merged.iter().copied())
+            .flat_map(|part| part.extends.iter())
+            .filter_map(|heritage| crate::type_annotation::dotted_type_name(&heritage.type_name))
+            .any(|base| {
+                let base = self.canonical(&base).into_owned();
+                base != name
+                    && self
+                        .entries
+                        .get(&base)
+                        .and_then(|entry| entry.resolved)
+                        .is_some_and(|id| arena.is_resolving_ref(id))
+            })
+    }
+
+    /// Reads every interface still waiting for a base once nothing else is being resolved: a
+    /// base that never finished (or finished by another path) must not leave a body unread.
+    pub fn flush_deferred(&mut self, arena: &mut TypeArena) {
+        self.resume_deferred_interfaces(arena);
+        // Bases that wait on each other (`A extends B`, `B extends A`) never become ready; each
+        // name is forced once, and a second wait is a cycle that is read as it stands.
+        let mut forced: Vec<String> = Vec::new();
+        while let Some(name) = self.deferred_interfaces.first().cloned() {
+            self.deferred_interfaces.remove(0);
+            let again = forced.contains(&name);
+            forced.push(name.clone());
+            if again {
+                if let Some(id) = self.resume_refs.remove(&name) {
+                    arena.fail_ref(id);
+                }
+                continue;
+            }
+            if let Some(entry) = self.entries.get_mut(&name) {
+                entry.resolved = None;
+            }
+            self.resolve(&name, arena);
+            self.resume_deferred_interfaces(arena);
+        }
+    }
+
+    // Reads the deferred interfaces whose bases are all done, each into the reference it was
+    // already handed.
+    fn resume_deferred_interfaces(&mut self, arena: &mut TypeArena) {
+        while !self.deferred_interfaces.is_empty() {
+            let ready = self.deferred_interfaces.iter().position(|name| {
+                match self.entries.get(name).map(|entry| entry.kind) {
+                    Some(DeclKind::Interface(decl)) => !self.has_unfinished_base(decl, name, arena),
+                    _ => true,
+                }
+            });
+            let Some(at) = ready else { return };
+            let name = self.deferred_interfaces.remove(at);
+            if let Some(entry) = self.entries.get_mut(&name) {
+                entry.resolved = None;
+            }
+            self.resolve(&name, arena);
+        }
     }
 
     /// Resolves the instance shape of an anonymous class expression/declaration for
@@ -2041,17 +2350,6 @@ impl<'a> TypeNamespace<'a> {
             .enumerate()
             .map(|(at, p)| (p.name.to_string(), at))
             .collect();
-        // A standard-library constructor interface (`SetConstructor`, `DateConstructor`, ...) is the
-        // value side of a `declare var`, and its construct signatures are what `new Set(...)` reads.
-        // Only `Set` and `Map`: the constructors no other library file augments and whose partial
-        // status the pinned library table does not record. `DateConstructor`, `WeakMapConstructor`
-        // and `WeakSetConstructor` are pinned there as partial, so they stay as they were.
-        let lib_constructor = !self.signatures_enabled
-            && parts.len() == 1
-            && matches!(
-                parts[0].id.name.as_str(),
-                "SetConstructor" | "MapConstructor"
-            );
         for part in parts {
             let part_spans: FxHashMap<String, Span> = {
                 let mut spans = FxHashMap::default();
@@ -2061,15 +2359,41 @@ impl<'a> TypeNamespace<'a> {
                 spans
             };
             let members: Vec<&TSSignature> = part.body.body.iter().collect();
-            let saved_signatures = self.signatures_enabled;
-            self.signatures_enabled |= lib_constructor;
-            let own =
-                crate::type_annotation::resolve_object_members_with(&members, self, arena, true);
-            self.signatures_enabled = saved_signatures;
+            // `Array` and `String` keep their other members when one cannot be represented.
+            let lenient = matches!(parts[0].id.name.as_str(), "Array" | "String");
+            let own = if lenient {
+                crate::type_annotation::resolve_object_members_lenient(&members, self, arena, true)
+            } else {
+                crate::type_annotation::resolve_object_members_with(&members, self, arena, true)
+            };
             let own = own?;
             let (own_signatures, own) = split_signatures(arena, own);
             signatures.extend(own_signatures);
             let bases: Vec<&oxc_ast::ast::TSInterfaceHeritage> = part.extends.iter().collect();
+            for heritage in &bases {
+                let Some(base_name) = crate::type_annotation::dotted_type_name(&heritage.type_name)
+                else {
+                    continue;
+                };
+                let arguments: Option<Vec<TypeId>> = heritage
+                    .type_arguments
+                    .as_ref()
+                    .map(|list| {
+                        list.params
+                            .iter()
+                            .map(|argument| {
+                                crate::type_annotation::resolve_ts_type(argument, self, arena)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_else(|| Some(Vec::new()));
+                if let Some(arguments) = arguments {
+                    self.interface_bases
+                        .entry(parts[0].id.name.to_string())
+                        .or_default()
+                        .push((base_name, arguments));
+                }
+            }
             let shape = if bases.is_empty() {
                 own
             } else {
@@ -2175,34 +2499,64 @@ impl<'a> TypeNamespace<'a> {
                     // type_annotation.rs. A parent with no type parameters, or
                     // heritage with no `<...>` at all, just uses the parent's
                     // shape as-is -- the common, non-generic case.
-                    let parent_type = match self.declared_type_param_decl(&parent_name.name) {
-                        Some(decl) => {
-                            let mut bindings: Bindings = Vec::with_capacity(decl.params.len());
-                            for (index, param) in decl.params.iter().enumerate() {
-                                let parameter_id = TypeParameterId::with_file(
-                                    self.file_id,
-                                    param.span().start,
-                                    index as u32,
-                                );
-                                let bound = heritage
+                    // The parent's parameters, by name: a library parent has no declaration
+                    // here, only its imported record, and its ids come from another file.
+                    let names: Vec<String> = match self.imported_generic(&parent_name.name) {
+                        Some(imported) => imported.params.iter().map(|p| p.name.clone()).collect(),
+                        None => self
+                            .declared_type_param_decl(&parent_name.name)
+                            .map(|decl| {
+                                decl.params
+                                    .iter()
+                                    .map(|p| p.name.name.to_string())
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                    };
+                    let parent_type = if names.is_empty() {
+                        parent_type
+                    } else {
+                        let args: Vec<TypeId> = (0..names.len())
+                            .map(|index| {
+                                heritage
                                     .type_arguments
                                     .as_ref()
                                     .and_then(|args| args.params.get(index))
                                     .and_then(|arg| resolve_ts_type(arg, self, arena))
-                                    .unwrap_or_else(|| arena.error());
-                                bindings.push((parameter_id, bound));
+                                    .unwrap_or_else(|| arena.error())
+                            })
+                            .collect();
+                        let mut bindings: Bindings = Vec::new();
+                        for (id, name) in
+                            crate::semantic::generics::named_free_generic_params(arena, parent_type)
+                        {
+                            if let Some(index) = names.iter().position(|n| *n == name) {
+                                bindings.push((id, args[index]));
                             }
-                            substitute_type_params(arena, parent_type, &bindings)
                         }
-                        None => parent_type,
+                        crate::semantic::substitute_bound_type_params(arena, parent_type, &bindings)
                     };
-                    if let Type::Object(parent_object) = arena.get(parent_type) {
-                        properties = parent_object.properties.to_vec();
+                    // A library array parent is an intersection of its array base and its
+                    // object: the object's members are inherited, the array base is added by
+                    // the instance shape below.
+                    let parts: Vec<TypeId> = match arena.get(parent_type) {
+                        Type::Intersection(members) => members.to_vec(),
+                        _ => vec![parent_type],
+                    };
+                    for part in parts {
+                        if let Type::Object(parent_object) = arena.get(part) {
+                            for property in parent_object.properties.iter() {
+                                if !properties.iter().any(|p| p.name == property.name) {
+                                    properties.push(property.clone());
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
 
+        let mut indexes: [Option<crate::types::IndexSignature>; 2] = [None, None];
         for element in &class.body.body {
             // `7n: string` is TS1539, reported where the name is written; tsc leaves such a
             // member out of the class, so the rest of the shape is still modelled.
@@ -2457,6 +2811,16 @@ impl<'a> TypeNamespace<'a> {
                     }
                 }
 
+                // `[x: string]: string` in a class body is the instance's index signature.
+                ClassElement::TSIndexSignature(signature) if !signature.r#static => {
+                    crate::type_annotation::read_index_signature(
+                        signature,
+                        self,
+                        arena,
+                        &mut indexes,
+                    );
+                }
+
                 _ => {}
             }
         }
@@ -2471,7 +2835,10 @@ impl<'a> TypeNamespace<'a> {
                 property.modifiers.readonly,
             );
         }
-        let own = arena.alloc(Type::Object(ObjectType::new(properties)));
+        let [string_index, number_index] = indexes;
+        let own = arena.alloc(Type::Object(
+            ObjectType::new(properties).with_indexes(string_index, number_index),
+        ));
         // `class C<T> extends Array<T>`: the instance is an array as well as what the class adds,
         // so it has the array's members and is assignable where an array is wanted.
         if let Some(heritage) = &class.heritage
@@ -2742,25 +3109,6 @@ fn alloc_with_indexes(
     arena.alloc(Type::Object(
         ObjectType::new(properties).with_indexes(string_index, number_index),
     ))
-}
-
-// The library's typed arrays (`Uint8Array`, `Float64Array`, `BigInt64Array`, ...).
-fn is_typed_array_name(name: &str) -> bool {
-    matches!(
-        name,
-        "Int8Array"
-            | "Uint8Array"
-            | "Uint8ClampedArray"
-            | "Int16Array"
-            | "Uint16Array"
-            | "Int32Array"
-            | "Uint32Array"
-            | "Float16Array"
-            | "Float32Array"
-            | "Float64Array"
-            | "BigInt64Array"
-            | "BigUint64Array"
-    )
 }
 
 /// Properties in the order they were put, a later one of the same name replacing the earlier
