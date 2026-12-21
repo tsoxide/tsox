@@ -568,3 +568,5 @@ pub fn enabled() -> bool {
         matches!(std::env::var("TSOX_EFFECTS").as_deref(), Ok(value) if !value.is_empty() && value != "0")
     })
 }
+
+pub use effects::{FunctionVerdict, Verdict, function_verdicts};

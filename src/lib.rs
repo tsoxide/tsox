@@ -285,3 +285,6 @@ mod options_tests {
         );
     }
 }
+
+#[cfg(feature = "experimental")]
+pub use tsox_checker::bridge::experiments::{FunctionVerdict, Verdict, function_verdicts};

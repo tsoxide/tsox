@@ -30,3 +30,7 @@ tsox-base = { path = "../tsox-base" }
 [dev-dependencies]
 serde_json = "1"
 tempfile = "3.27.0"
+
+[features]
+# Side-effect verdicts as inlay hints. Needs the experimental checker layer.
+experimental = ["tsox/experimental"]

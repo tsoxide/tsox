@@ -31,6 +31,9 @@ use tower_lsp_server::ls_types::{
 };
 use tower_lsp_server::{Client, LanguageServer, LspService};
 
+#[cfg(feature = "experimental")]
+use tower_lsp_server::ls_types::{InlayHint, InlayHintLabel, InlayHintParams};
+
 use crate::completion::{self, Kind as CompletionKind};
 use crate::hover as hover_text;
 use crate::navigate::{self, Access, Hit, Host, RenameError, Snapshot};
@@ -405,6 +408,8 @@ impl LanguageServer for Backend {
                 )),
                 document_symbol_provider: Some(OneOf::Left(true)),
                 hover_provider: Some(HoverProviderCapability::Simple(true)),
+                #[cfg(feature = "experimental")]
+                inlay_hint_provider: Some(OneOf::Left(true)),
                 completion_provider: Some(CompletionOptions {
                     trigger_characters: Some(
                         [".", "\"", "'", "/"]
@@ -697,6 +702,35 @@ impl LanguageServer for Backend {
                 Err(tower_lsp_server::jsonrpc::Error::internal_error())
             }
         }
+    }
+
+    /// Each function's verdict, shown after its name. A verdict is read from this file alone.
+    #[cfg(feature = "experimental")]
+    async fn inlay_hint(&self, params: InlayHintParams) -> Result<Option<Vec<InlayHint>>> {
+        let Some((path, text)) = self.document(&params.text_document.uri) else {
+            return Ok(None);
+        };
+        let index = crate::text::LineMap::new(&text);
+        let hints = tsox::function_verdicts(&text, &file_name_of(&path))
+            .into_iter()
+            .map(|function| {
+                let start = function.start as usize;
+                let name_end = text[start..]
+                    .find(&function.name)
+                    .map_or(start, |at| start + at + function.name.len());
+                InlayHint {
+                    position: index.position(&text, name_end),
+                    label: InlayHintLabel::String(format!(": {}", verdict_label(function.verdict))),
+                    kind: None,
+                    text_edits: None,
+                    tooltip: None,
+                    padding_left: Some(true),
+                    padding_right: None,
+                    data: None,
+                }
+            })
+            .collect();
+        Ok(Some(hints))
     }
 
     async fn references(&self, params: ReferenceParams) -> Result<Option<Vec<Location>>> {
@@ -1060,6 +1094,17 @@ impl LanguageServer for Backend {
 }
 
 /// The file name of a path, which decides the dialect.
+/// The words a reader sees for a verdict. A function that is not known to be pure is never
+/// labelled as having no side effects: "no known side effects" is all the layer can claim.
+#[cfg(feature = "experimental")]
+fn verdict_label(verdict: tsox::Verdict) -> &'static str {
+    match verdict {
+        tsox::Verdict::Effectful => "has side effects",
+        tsox::Verdict::NoKnownEffects => "no known side effects",
+        tsox::Verdict::Unknown => "side effects unknown",
+    }
+}
+
 fn file_name_of(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -1126,5 +1171,19 @@ mod watch_tests {
         assert!(!is_watch_noise(Path::new("/w/src/a.ts")));
         assert!(is_config_file(Path::new("/w/tsconfig.build.json")));
         assert!(!is_config_file(Path::new("/w/package.json")));
+    }
+
+    #[cfg(feature = "experimental")]
+    #[test]
+    fn a_verdict_is_never_labelled_as_having_no_side_effects_unless_nothing_is_known() {
+        assert_eq!(verdict_label(tsox::Verdict::Effectful), "has side effects");
+        assert_eq!(
+            verdict_label(tsox::Verdict::NoKnownEffects),
+            "no known side effects"
+        );
+        assert_eq!(
+            verdict_label(tsox::Verdict::Unknown),
+            "side effects unknown"
+        );
     }
 }
