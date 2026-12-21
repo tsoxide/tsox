@@ -32,6 +32,7 @@ use tower_lsp_server::ls_types::{
 use tower_lsp_server::{Client, LanguageServer, LspService};
 
 use std::str::FromStr;
+use tower_lsp_server::ls_types::DiagnosticSeverity;
 use tower_lsp_server::ls_types::{
     CodeLens, CodeLensOptions, CodeLensParams, Command as LspCommand, ExecuteCommandOptions,
     ExecuteCommandParams,
@@ -92,9 +93,43 @@ struct Inner {
     /// Resolvers of import specifiers, one per `tsconfig.json` (or none). They cache what
     /// they read from disk, so they are kept until a watched file changes.
     resolvers: Mutex<HashMap<Option<PathBuf>, Arc<tsox::ModuleResolver>>>,
+    /// The loaded module graph of each project, by its tsconfig. Kept until a watched file changes.
+    projects: Mutex<HashMap<PathBuf, Arc<crate::impact::Project>>>,
+    /// The error count of each file as the worker last reported it.
+    error_counts: Mutex<HashMap<PathBuf, usize>>,
 }
 
 impl Inner {
+    /// The module graph of the project that owns `file`, loaded once and kept until a watched
+    /// file changes.
+    fn project_for(&self, file: &Path) -> Option<Arc<crate::impact::Project>> {
+        let config = find_tsconfig(file.parent().unwrap_or(Path::new(".")))?;
+        let mut projects = self.projects.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(project) = projects.get(&config) {
+            return Some(Arc::clone(project));
+        }
+        let project = Arc::new(crate::impact::Project::load(&config).ok()?);
+        projects.insert(config, Arc::clone(&project));
+        Some(project)
+    }
+
+    /// The files a change to the top-level function `name` in `file` reaches, with the number of
+    /// errors the worker last reported for each of them.
+    fn reach_with_errors(&self, file: &Path, name: &str) -> Vec<(PathBuf, Vec<String>, usize)> {
+        let Some(project) = self.project_for(file) else {
+            return Vec::new();
+        };
+        let counts = self.error_counts.lock().unwrap_or_else(|e| e.into_inner());
+        project
+            .reach(file, name)
+            .into_iter()
+            .map(|(path, names)| {
+                let errors = counts.get(&path).copied().unwrap_or(0);
+                (path, names, errors)
+            })
+            .collect()
+    }
+
     fn documents(&self) -> MutexGuard<'_, HashMap<PathBuf, Open>> {
         self.documents.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -118,6 +153,10 @@ impl Inner {
             .map(|root| root.join("tsconfig.json"))
             .filter(|candidate| candidate.is_file())
             .or_else(|| from.parent().and_then(find_tsconfig));
+        self.projects
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         let mut resolvers = self.resolvers.lock().unwrap_or_else(|e| e.into_inner());
         Arc::clone(resolvers.entry(config.clone()).or_insert_with(|| {
             Arc::new(match config {
@@ -185,6 +224,14 @@ impl Inner {
                     diagnostics,
                 } in files
                 {
+                    let errors = diagnostics
+                        .iter()
+                        .filter(|d| d.severity == Some(DiagnosticSeverity::ERROR))
+                        .count();
+                    self.error_counts
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(path.clone(), errors);
                     let Some(open) = documents.get(&path) else {
                         continue;
                     };
@@ -284,6 +331,8 @@ impl Backend {
                 outbox,
                 root: Mutex::new(None),
                 resolvers: Mutex::new(HashMap::new()),
+                projects: Mutex::new(HashMap::new()),
+                error_counts: Mutex::new(HashMap::new()),
             }),
             client,
             outbox_rx: Mutex::new(Some(outbox_rx)),
@@ -698,15 +747,41 @@ impl LanguageServer for Backend {
                         .as_ref()
                         .and_then(|q| q.type_at(&path, at, Some(version)))
                 };
-                let found = hover_text::hover(&snapshot, &path, &text, offset, &type_at)?;
+                let found = hover_text::hover(&snapshot, &path, &text, offset, &type_at);
+                let affected = affected_section(&inner, &path, &text, offset as usize);
                 let map = LineMap::new(&text);
-                Some(Hover {
-                    contents: HoverContents::Markup(MarkupContent {
-                        kind: MarkupKind::Markdown,
-                        value: found.markdown,
+                match (found, affected) {
+                    (Some(found), Some(section)) => Some(Hover {
+                        contents: HoverContents::Markup(MarkupContent {
+                            kind: MarkupKind::Markdown,
+                            value: format!("{}\n\n{}", found.markdown, section.0),
+                        }),
+                        range: Some(map.range(
+                            &text,
+                            found.range.0 as usize,
+                            found.range.1 as usize,
+                        )),
                     }),
-                    range: Some(map.range(&text, found.range.0 as usize, found.range.1 as usize)),
-                })
+                    (Some(found), None) => Some(Hover {
+                        contents: HoverContents::Markup(MarkupContent {
+                            kind: MarkupKind::Markdown,
+                            value: found.markdown,
+                        }),
+                        range: Some(map.range(
+                            &text,
+                            found.range.0 as usize,
+                            found.range.1 as usize,
+                        )),
+                    }),
+                    (None, Some(section)) => Some(Hover {
+                        contents: HoverContents::Markup(MarkupContent {
+                            kind: MarkupKind::Markdown,
+                            value: section.0,
+                        }),
+                        range: Some(map.range(&text, section.1.0 as usize, section.1.1 as usize)),
+                    }),
+                    (None, None) => None,
+                }
             })
         })
         .await;
@@ -748,49 +823,18 @@ impl LanguageServer for Backend {
         Ok(Some(hints))
     }
 
-    /// Each top-level function gets a lens: how many files a change to it reaches.
+    /// Each top-level function gets a lens: how many files a change to it reaches, and the errors
+    /// the worker last reported in them.
     async fn code_lens(&self, params: CodeLensParams) -> Result<Option<Vec<CodeLens>>> {
         let Some((path, text)) = self.document(&params.text_document.uri) else {
             return Ok(None);
         };
-        let Some(config) = crate::worker::find_tsconfig(path.parent().unwrap_or(Path::new(".")))
-        else {
-            return Ok(None);
-        };
-        let Ok(project) = crate::impact::Project::load(&config) else {
-            return Ok(None);
-        };
-        let Ok(items) = tsox::inspect::items_of_source(&text, &file_name_of(&path)) else {
-            return Ok(None);
-        };
-        let lines = crate::text::LineMap::new(&text);
         let uri = params.text_document.uri.as_str().to_owned();
-        let lenses = items
-            .iter()
-            .filter(|item| {
-                matches!(item.kind, tsox::inspect::ItemKind::Function) && item.path.len() == 1
-            })
-            .map(|item| {
-                let name = item.path[0].to_string();
-                let count = project.reach(&path, &name).len();
-                let title = match count {
-                    0 => "affects no other file".to_owned(),
-                    1 => "affects 1 file".to_owned(),
-                    n => format!("affects {n} files"),
-                };
-                let start = item.span.0 as usize;
-                CodeLens {
-                    range: lines.range(&text, start, start),
-                    command: Some(LspCommand {
-                        title,
-                        command: AFFECTED_COMMAND.to_owned(),
-                        arguments: Some(vec![serde_json::json!(uri), serde_json::json!(name)]),
-                    }),
-                    data: None,
-                }
-            })
-            .collect();
-        Ok(Some(lenses))
+        let inner = Arc::clone(&self.inner);
+        let lenses = tokio::task::spawn_blocking(move || file_lenses(&inner, &path, &text, &uri))
+            .await
+            .unwrap_or(None);
+        Ok(lenses)
     }
 
     /// The files a function's change reaches, with the names each must check again.
@@ -810,20 +854,23 @@ impl LanguageServer for Backend {
         let Some(path) = Uri::from_str(uri).ok().and_then(|uri| uri_to_path(&uri)) else {
             return Ok(None);
         };
-        let Some(config) = crate::worker::find_tsconfig(path.parent().unwrap_or(Path::new(".")))
-        else {
-            return Ok(None);
-        };
-        let Ok(project) = crate::impact::Project::load(&config) else {
-            return Ok(None);
-        };
-        let list: Vec<serde_json::Value> = project
-            .reach(&path, name)
-            .into_iter()
-            .map(|(file, names)| {
-                serde_json::json!({ "file": file.display().to_string(), "names": names })
-            })
-            .collect();
+        let inner = Arc::clone(&self.inner);
+        let name = name.to_owned();
+        let list = tokio::task::spawn_blocking(move || {
+            inner
+                .reach_with_errors(&path, &name)
+                .into_iter()
+                .map(|(file, names, errors)| {
+                    serde_json::json!({
+                        "file": file.display().to_string(),
+                        "names": names,
+                        "errors": errors,
+                    })
+                })
+                .collect::<Vec<serde_json::Value>>()
+        })
+        .await
+        .unwrap_or_default();
         Ok(Some(serde_json::Value::Array(list)))
     }
 
@@ -1188,6 +1235,83 @@ impl LanguageServer for Backend {
 }
 
 /// The file name of a path, which decides the dialect.
+/// The lens for each top-level function of a file.
+fn file_lenses(inner: &Inner, path: &Path, text: &str, uri: &str) -> Option<Vec<CodeLens>> {
+    let items = tsox::inspect::items_of_source(text, &file_name_of(path)).ok()?;
+    let lines = LineMap::new(text);
+    Some(
+        items
+            .iter()
+            .filter(|item| {
+                matches!(item.kind, tsox::inspect::ItemKind::Function) && item.path.len() == 1
+            })
+            .map(|item| {
+                let name = item.path[0].to_string();
+                let reached = inner.reach_with_errors(path, &name);
+                let files = reached.len();
+                let errors: usize = reached.iter().map(|(_, _, errors)| errors).sum();
+                let start = item.span.0 as usize;
+                CodeLens {
+                    range: lines.range(text, start, start),
+                    command: Some(LspCommand {
+                        title: lens_title(files, errors),
+                        command: AFFECTED_COMMAND.to_owned(),
+                        arguments: Some(vec![serde_json::json!(uri), serde_json::json!(name)]),
+                    }),
+                    data: None,
+                }
+            })
+            .collect(),
+    )
+}
+
+/// The words of a lens. A file count alone is shown when no other file has errors.
+fn lens_title(files: usize, errors: usize) -> String {
+    let files = match files {
+        0 => return "affects no other file".to_owned(),
+        1 => "affects 1 file".to_owned(),
+        n => format!("affects {n} files"),
+    };
+    match errors {
+        0 => files,
+        1 => format!("{files} · 1 error in other files"),
+        n => format!("{files} · {n} errors in other files"),
+    }
+}
+
+/// The hover section for a top-level function's name: the files its change reaches, with the names
+/// each must check again. Its range is the name.
+fn affected_section(
+    inner: &Inner,
+    path: &Path,
+    text: &str,
+    offset: usize,
+) -> Option<(String, (u32, u32))> {
+    let items = tsox::inspect::items_of_source(text, &file_name_of(path)).ok()?;
+    let item = items.iter().find(|item| {
+        matches!(item.kind, tsox::inspect::ItemKind::Function)
+            && item.path.len() == 1
+            && item.span.0 as usize <= offset
+            && offset < item.span.1 as usize
+    })?;
+    let name = item.path[0].to_string();
+    let start = item.span.0 as usize;
+    let at = text.get(start..)?.find(&name)? + start;
+    let range = (at as u32, (at + name.len()) as u32);
+    if !(range.0 as usize..=range.1 as usize).contains(&offset) {
+        return None;
+    }
+    let reached = inner.reach_with_errors(path, &name);
+    let mut section = format!(
+        "**Affects** {}\n",
+        lens_title(reached.len(), reached.iter().map(|(_, _, e)| e).sum())
+    );
+    for (file, names, _) in &reached {
+        section.push_str(&format!("\n- `{}`: {}", file.display(), names.join(", ")));
+    }
+    Some((section, range))
+}
+
 /// The words a reader sees for a verdict. A function that is not known to be pure is never
 /// labelled as having no side effects: "no known side effects" is all the layer can claim.
 #[cfg(feature = "experimental")]
@@ -1279,5 +1403,17 @@ mod watch_tests {
             verdict_label(tsox::Verdict::Unknown),
             "side effects unknown"
         );
+    }
+
+    #[test]
+    fn a_lens_names_the_files_and_the_errors_in_them() {
+        assert_eq!(lens_title(0, 0), "affects no other file");
+        assert_eq!(lens_title(1, 0), "affects 1 file");
+        assert_eq!(lens_title(3, 0), "affects 3 files");
+        assert_eq!(
+            lens_title(3, 2),
+            "affects 3 files · 2 errors in other files"
+        );
+        assert_eq!(lens_title(1, 1), "affects 1 file · 1 error in other files");
     }
 }
