@@ -132,6 +132,11 @@ pub struct TypeArenaStats {
     pub record_types: usize,
 }
 
+pub type SubstitutionKey = (TypeId, bool, Vec<(TypeParameterId, TypeId)>);
+
+#[derive(Default)]
+struct SubstitutionMemo(RefCell<(u64, FxHashMap<SubstitutionKey, TypeId>)>);
+
 pub struct TypeArena {
     types: Vec<Type>,
 
@@ -211,6 +216,11 @@ pub struct TypeArena {
     // instantiated is asked about at each step: quadratic in the size of the graph at best.
     // Emptied wherever param_scan is, for the same reason.
     free_param_sets: RefCell<FxHashMap<TypeId, std::rc::Rc<[(TypeParameterId, TypeId)]>>>,
+
+    // What a whole substitution came to, by the type, whether unbound parameters were kept and
+    // only the bindings the type's own free parameters take: another call that binds other
+    // parameters gets the same answer. Good while `generation` has not moved.
+    substitution_memo: SubstitutionMemo,
 
     // Answers already given by structurally_equal_cached, one entry per unordered
     // pair (equality is symmetric, so (a, b) and (b, a) share a slot).
@@ -343,6 +353,7 @@ impl TypeArena {
             closed_refs: FxHashMap::default(),
             param_scan: RefCell::new(Vec::new()),
             free_param_sets: RefCell::new(FxHashMap::default()),
+            substitution_memo: SubstitutionMemo::default(),
             equality_cache: FxHashMap::default(),
             empty_intersections: RefCell::new(FxHashMap::default()),
             generation: 0,
@@ -1883,6 +1894,23 @@ impl TypeArena {
         self.equality_cache.clear();
         self.empty_intersections.get_mut().clear();
         debug_assert_eq!(self.types.len() as u32, FIXED_SLOTS);
+    }
+
+    pub fn remembered_substitution(&self, key: &SubstitutionKey) -> Option<TypeId> {
+        let memo = self.substitution_memo.0.borrow();
+        if memo.0 != self.generation {
+            return None;
+        }
+        memo.1.get(key).copied()
+    }
+
+    pub fn remember_substitution(&self, key: SubstitutionKey, result: TypeId) {
+        let mut memo = self.substitution_memo.0.borrow_mut();
+        if memo.0 != self.generation {
+            memo.0 = self.generation;
+            memo.1.clear();
+        }
+        memo.1.insert(key, result);
     }
 
     pub fn generation(&self) -> u64 {

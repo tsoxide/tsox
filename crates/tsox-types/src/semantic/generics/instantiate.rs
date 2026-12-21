@@ -65,8 +65,24 @@ pub(super) fn substitute_impl(
     if substitution_is_noop(arena, type_id, bindings, keep_unbound) {
         return type_id;
     }
+    let key = (
+        type_id,
+        keep_unbound,
+        free_generic_params(arena, type_id)
+            .iter()
+            .filter_map(|&(parameter, _)| {
+                bindings
+                    .iter()
+                    .find(|&&(bound, _)| bound == parameter)
+                    .copied()
+            })
+            .collect::<Vec<_>>(),
+    );
+    if let Some(known) = arena.remembered_substitution(&key) {
+        return known;
+    }
     let mut outermost_cut = usize::MAX;
-    Substitution {
+    let result = Substitution {
         bindings,
         keep_unbound,
         preserve: Vec::new(),
@@ -75,7 +91,9 @@ pub(super) fn substitute_impl(
         closing: FxHashMap::default(),
         cyclic: Vec::new(),
     }
-    .rewrite(arena, type_id, &mut outermost_cut)
+    .rewrite(arena, type_id, &mut outermost_cut);
+    arena.remember_substitution(key, result);
+    result
 }
 
 // Scratch state for one substitute_impl call, so that everything learned while
