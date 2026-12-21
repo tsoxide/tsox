@@ -31,8 +31,16 @@ use tower_lsp_server::ls_types::{
 };
 use tower_lsp_server::{Client, LanguageServer, LspService};
 
+use std::str::FromStr;
+use tower_lsp_server::ls_types::{
+    CodeLens, CodeLensOptions, CodeLensParams, Command as LspCommand, ExecuteCommandOptions,
+    ExecuteCommandParams,
+};
 #[cfg(feature = "experimental")]
 use tower_lsp_server::ls_types::{InlayHint, InlayHintLabel, InlayHintParams};
+
+/// The command a code lens runs to list the files a function reaches.
+const AFFECTED_COMMAND: &str = "tsox.affectedFiles";
 
 use crate::completion::{self, Kind as CompletionKind};
 use crate::hover as hover_text;
@@ -408,6 +416,13 @@ impl LanguageServer for Backend {
                 )),
                 document_symbol_provider: Some(OneOf::Left(true)),
                 hover_provider: Some(HoverProviderCapability::Simple(true)),
+                code_lens_provider: Some(CodeLensOptions {
+                    resolve_provider: Some(false),
+                }),
+                execute_command_provider: Some(ExecuteCommandOptions {
+                    commands: vec![AFFECTED_COMMAND.to_owned()],
+                    work_done_progress_options: Default::default(),
+                }),
                 #[cfg(feature = "experimental")]
                 inlay_hint_provider: Some(OneOf::Left(true)),
                 completion_provider: Some(CompletionOptions {
@@ -731,6 +746,85 @@ impl LanguageServer for Backend {
             })
             .collect();
         Ok(Some(hints))
+    }
+
+    /// Each top-level function gets a lens: how many files a change to it reaches.
+    async fn code_lens(&self, params: CodeLensParams) -> Result<Option<Vec<CodeLens>>> {
+        let Some((path, text)) = self.document(&params.text_document.uri) else {
+            return Ok(None);
+        };
+        let Some(config) = crate::worker::find_tsconfig(path.parent().unwrap_or(Path::new(".")))
+        else {
+            return Ok(None);
+        };
+        let Ok(project) = crate::impact::Project::load(&config) else {
+            return Ok(None);
+        };
+        let Ok(items) = tsox::inspect::items_of_source(&text, &file_name_of(&path)) else {
+            return Ok(None);
+        };
+        let lines = crate::text::LineMap::new(&text);
+        let uri = params.text_document.uri.as_str().to_owned();
+        let lenses = items
+            .iter()
+            .filter(|item| {
+                matches!(item.kind, tsox::inspect::ItemKind::Function) && item.path.len() == 1
+            })
+            .map(|item| {
+                let name = item.path[0].to_string();
+                let count = project.reach(&path, &name).len();
+                let title = match count {
+                    0 => "affects no other file".to_owned(),
+                    1 => "affects 1 file".to_owned(),
+                    n => format!("affects {n} files"),
+                };
+                let start = item.span.0 as usize;
+                CodeLens {
+                    range: lines.range(&text, start, start),
+                    command: Some(LspCommand {
+                        title,
+                        command: AFFECTED_COMMAND.to_owned(),
+                        arguments: Some(vec![serde_json::json!(uri), serde_json::json!(name)]),
+                    }),
+                    data: None,
+                }
+            })
+            .collect();
+        Ok(Some(lenses))
+    }
+
+    /// The files a function's change reaches, with the names each must check again.
+    async fn execute_command(
+        &self,
+        params: ExecuteCommandParams,
+    ) -> Result<Option<serde_json::Value>> {
+        if params.command != AFFECTED_COMMAND {
+            return Ok(None);
+        }
+        let (Some(uri), Some(name)) = (
+            params.arguments.first().and_then(|value| value.as_str()),
+            params.arguments.get(1).and_then(|value| value.as_str()),
+        ) else {
+            return Ok(None);
+        };
+        let Some(path) = Uri::from_str(uri).ok().and_then(|uri| uri_to_path(&uri)) else {
+            return Ok(None);
+        };
+        let Some(config) = crate::worker::find_tsconfig(path.parent().unwrap_or(Path::new(".")))
+        else {
+            return Ok(None);
+        };
+        let Ok(project) = crate::impact::Project::load(&config) else {
+            return Ok(None);
+        };
+        let list: Vec<serde_json::Value> = project
+            .reach(&path, name)
+            .into_iter()
+            .map(|(file, names)| {
+                serde_json::json!({ "file": file.display().to_string(), "names": names })
+            })
+            .collect();
+        Ok(Some(serde_json::Value::Array(list)))
     }
 
     async fn references(&self, params: ReferenceParams) -> Result<Option<Vec<Location>>> {

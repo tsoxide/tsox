@@ -24,7 +24,7 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "io-std",
 tower-lsp-server = "0.23.0"
 tracing.workspace = true
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
-tsox = { path = "../..", features = ["incremental"] }
+tsox = { path = "../..", features = ["incremental", "inspect-analysis"] }
 tsox-base = { path = "../tsox-base" }
 
 [dev-dependencies]
