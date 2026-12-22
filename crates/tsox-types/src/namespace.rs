@@ -1982,6 +1982,18 @@ impl<'a> TypeNamespace<'a> {
 
         let kind = entry.kind;
 
+        // An interface whose `extends` chain leads back to itself (`A extends B`, `B extends A`)
+        // is a cycle tsc reports (TS2310) and this checker does not model. It is read as an
+        // unknown rather than as an empty object, so no member access on it invents an error.
+        if matches!(kind, DeclKind::Interface(_)) && self.interface_extends_cycle(name) {
+            let id = arena.alloc_ref();
+            arena.fail_ref(id);
+            if let Some(entry) = self.entries.get_mut(name) {
+                entry.resolved = Some(id);
+            }
+            return Resolution::Resolved(id);
+        }
+
         if let DeclKind::Interface(decl) = kind {
             // Only a non-generic interface: an application of a generic one is substituted
             // against its body, which would still be empty.
@@ -2175,6 +2187,42 @@ impl<'a> TypeNamespace<'a> {
         }
         self.resume_deferred_interfaces(arena);
         resolution
+    }
+
+    // True when following the `extends` names of interfaces from `name` leads back to `name`.
+    fn interface_extends_cycle(&self, name: &str) -> bool {
+        let mut seen: Vec<String> = Vec::new();
+        let mut pending = vec![name.to_string()];
+        while let Some(current) = pending.pop() {
+            let Some(DeclKind::Interface(decl)) =
+                self.entries.get(&current).map(|entry| entry.kind)
+            else {
+                continue;
+            };
+            let merged = self
+                .merged_interface_parts
+                .get(&current)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            for heritage in std::iter::once(decl)
+                .chain(merged.iter().copied())
+                .flat_map(|part| part.extends.iter())
+            {
+                let Some(base) = crate::type_annotation::dotted_type_name(&heritage.type_name)
+                else {
+                    continue;
+                };
+                let base = self.canonical(&base).into_owned();
+                if base == name {
+                    return true;
+                }
+                if !seen.contains(&base) {
+                    seen.push(base.clone());
+                    pending.push(base);
+                }
+            }
+        }
+        false
     }
 
     // True when an `extends` of this interface (any merged part) names a declaration that is

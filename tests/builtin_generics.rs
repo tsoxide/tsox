@@ -154,5 +154,8 @@ fn generic_record_preserves_its_key_domain_across_access_and_projections() {
         include_str!("fixtures/builtin-generics/generic_record_key_domain_is_preserved.ts");
     let diagnostics = check(source, "generic_record_key_domain_is_preserved.ts");
     let found = errors(&diagnostics);
-    assert_eq!(found.len(), 4, "got: {diagnostics:?}");
+    // The three errors tsc reports: two foreign property names and one object literal. The
+    // projection `keyof Record<K, number>` is K, so `preserveKeyof` is not an error (it was
+    // counted here before, as a false positive). Reads with a non-literal key stay warnings.
+    assert_eq!(found.len(), 3, "got: {diagnostics:?}");
 }

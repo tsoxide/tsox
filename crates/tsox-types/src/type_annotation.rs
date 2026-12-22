@@ -522,6 +522,13 @@ pub fn resolve_ts_type(
             if let Some(keys) = arena.record_key_type(operand) {
                 return Some(keys);
             }
+            // `{ [P in C]: V }` without an `as` clause has exactly the keys C, whether or not
+            // C is generic: the library's Record<K, V> is this shape, so keyof it is K.
+            if let Type::Mapped(mapped) = arena.get(operand).clone()
+                && mapped.name_type.is_none()
+            {
+                return Some(mapped.constraint);
+            }
             if crate::semantic::generics::contains_type_param(arena, operand) {
                 return Some(arena.alloc(Type::Keyof(operand)));
             }
@@ -862,6 +869,14 @@ pub fn resolve_named_reference(
         }
         let arguments = bindings.iter().map(|&(_, bound)| bound).collect();
         let application = arena.alloc_app(slot, arguments, result);
+        // Recorded like a deferred application, so a later substitution that binds the
+        // arguments' own parameters (the `Item` of `Flatten<Item>`) re-expands the
+        // declaration rather than reusing this body, which still holds the infer variable.
+        arena.register_app_template(
+            application,
+            base,
+            bindings.iter().map(|(parameter, _)| *parameter).collect(),
+        );
 
         // Stored only here, inside `result != base`: an unchanged result
         // means `base` was still an unresolved Ref (a reference from inside

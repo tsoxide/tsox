@@ -318,7 +318,10 @@ impl ImportSource for RecordingImports<'_> {
 
     fn export_effects(&self, key: DeclKey) -> Option<tsox_types::portable::ExportEffects> {
         let answer = self.inner.export_effects(key);
-        self.note(|| ProbeCall::ExportEffects(key), || fp_hashed(format!("{answer:?}")));
+        self.note(
+            || ProbeCall::ExportEffects(key),
+            || fp_hashed(format!("{answer:?}")),
+        );
         answer
     }
 

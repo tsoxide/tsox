@@ -13,7 +13,11 @@ fn impact_names_the_importers_of_the_edited_file_through_the_project() {
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
     fs::write(root.join("old.ts"), "export function save(): void {}\n").unwrap();
-    fs::write(root.join("a.ts"), "export function save(x: number): void {}\n").unwrap();
+    fs::write(
+        root.join("a.ts"),
+        "export function save(x: number): void {}\n",
+    )
+    .unwrap();
     fs::write(
         root.join("b.ts"),
         "import { save } from \"./a\";\nexport const run = save;\n",
@@ -38,7 +42,17 @@ fn impact_names_the_importers_of_the_edited_file_through_the_project() {
         .output()
         .expect("runs tsox");
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
-    assert!(stdout.contains("b.ts"), "importer b.ts is missing: {stdout}");
-    assert!(!stdout.contains("c.ts"), "unrelated c.ts is listed: {stdout}");
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        stdout.contains("b.ts"),
+        "importer b.ts is missing: {stdout}"
+    );
+    assert!(
+        !stdout.contains("c.ts"),
+        "unrelated c.ts is listed: {stdout}"
+    );
 }
