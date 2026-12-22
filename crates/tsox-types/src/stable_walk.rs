@@ -39,9 +39,10 @@ pub struct InferBinder {
 pub struct StableHasher<'a, R: KeyResolver> {
     arena: &'a TypeArena,
     resolver: &'a R,
-    // Per TypeId, filled lazily: only types that reach an export boundary are hashed.
-    // Some(None) records a type that cannot be hashed, so it is not retried.
-    cache: Vec<Option<Option<NodeHash>>>,
+    // Per TypeId, filled lazily: only types that reach an export boundary are hashed. Sparse,
+    // so a hasher costs what it hashes rather than the size of the arena. Some(None) records a
+    // type that cannot be hashed, so it is not retried.
+    cache: crate::fxhash::FxHashMap<u32, Option<NodeHash>>,
     // Whether parameter names enter the hash. Off for identity (keys, SigHash), on for
     // the export's own de-duplication, which must not merge two functions whose
     // parameters are named differently.
@@ -81,7 +82,7 @@ impl<'a, R: KeyResolver> StableHasher<'a, R> {
         Self {
             arena,
             resolver,
-            cache: Vec::new(),
+            cache: crate::fxhash::FxHashMap::default(),
             names: false,
             own: None,
             unrolling: Vec::new(),
@@ -120,11 +121,7 @@ impl<'a, R: KeyResolver> StableHasher<'a, R> {
             self.stacked.insert(key, h);
             return h;
         }
-        // Grown on demand, so this needs nothing from the arena but the id.
-        if at >= self.cache.len() {
-            self.cache.resize(at + 1, None);
-        }
-        if let Some(done) = self.cache[at] {
+        if let Some(&done) = self.cache.get(&id.index()) {
             return done;
         }
         let h = self.compute(id);
@@ -141,7 +138,7 @@ impl<'a, R: KeyResolver> StableHasher<'a, R> {
             };
             tracing::trace!(target: "tsox::export", node = %&shown[..shown.len().min(160)], ?slot, "no stable identity");
         }
-        self.cache[at] = Some(h);
+        self.cache.insert(id.index(), h);
         h
     }
 
