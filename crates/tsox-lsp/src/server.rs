@@ -1329,10 +1329,9 @@ fn affected_section(
         return None;
     }
     let reached = inner.reach_with_errors(path, &name);
-    let mut section = format!(
-        "**Affects** {}\n",
-        lens_title(reached.len(), reached.iter().map(|(_, _, e)| e).sum())
-    );
+    let title = lens_title(reached.len(), reached.iter().map(|(_, _, e)| e).sum());
+    let summary = title.strip_prefix("affects ").unwrap_or(&title);
+    let mut section = format!("**Affects** {summary}\n");
     for (file, names, _) in &reached {
         section.push_str(&format!("\n- `{}`: {}", file.display(), names.join(", ")));
     }
