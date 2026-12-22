@@ -55,7 +55,15 @@ fn relation_budget() -> i64 {
     }
     #[cfg(not(test))]
     {
-        RELATION_BUDGET
+        // `TSOX_RELATION_BUDGET` overrides the default for a project that needs it; read once.
+        static CONFIGURED: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+        *CONFIGURED.get_or_init(|| {
+            std::env::var("TSOX_RELATION_BUDGET")
+                .ok()
+                .and_then(|text| text.trim().parse::<i64>().ok())
+                .filter(|budget| *budget > 0)
+                .unwrap_or(RELATION_BUDGET)
+        })
     }
 }
 
