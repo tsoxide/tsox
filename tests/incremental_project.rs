@@ -139,6 +139,16 @@ fn assert_same_as_cold(project: &mut IncrementalProject, dir: &Dir) -> ProjectRe
     incremental
 }
 
+// How many random rounds a test runs. Every round re-checks the project against a cold check,
+// so a quarter of `full` is the default; `TSOX_SOAK=1` runs all of them.
+fn rounds(full: usize) -> usize {
+    if std::env::var_os("TSOX_SOAK").is_some() {
+        full
+    } else {
+        full.div_ceil(4)
+    }
+}
+
 // The names of the units the checker ran for, sorted.
 fn ran(project: &mut IncrementalProject) -> Vec<String> {
     let mut units: Vec<String> = project
@@ -493,7 +503,7 @@ fn random_edits_always_equal_a_cold_check() {
         state ^= state << 17;
         state
     };
-    for round in 0..40 {
+    for round in 0..rounds(40) {
         let pick = (next() % names.len() as u64) as usize;
         let name = names[pick];
         let text = &mut files[pick].1;
@@ -727,7 +737,7 @@ fn random_graph_edits_always_equal_a_cold_check() {
         state ^= state << 17;
         state
     };
-    for round in 0..60 {
+    for round in 0..rounds(60) {
         let pick = (next() % names.len() as u64) as usize;
         let name = names[pick];
         match next() % 4 {
@@ -883,7 +893,7 @@ fn random_edits_with_providers_always_equal_a_cold_check() {
         state ^= state << 17;
         state
     };
-    for round in 0..40 {
+    for round in 0..rounds(40) {
         match next() % 6 {
             0 => dir.write(
                 "types.d.ts",
@@ -1145,7 +1155,7 @@ fn random_edits_with_globals_always_equal_a_cold_check() {
         state ^= state << 17;
         (state % bound as u64) as usize
     };
-    for _ in 0..40 {
+    for _ in 0..rounds(40) {
         match next(4) {
             0 => dir.write("g.ts", g[next(g.len())]),
             1 => dir.write("use.ts", u[next(u.len())]),
@@ -1541,7 +1551,7 @@ fn random_edits_in_a_cycle_always_equal_a_cold_check() {
     assert_same_as_cold(&mut project, &dir);
     project.take_log();
     let mut shortcuts = 0;
-    for round in 0..80 {
+    for round in 0..rounds(80) {
         let index = next(FILES as u64) as usize;
         let kind = next(3);
         let value = next(1000);

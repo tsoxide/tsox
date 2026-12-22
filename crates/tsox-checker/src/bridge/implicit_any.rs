@@ -72,17 +72,30 @@ fn report_missing_implementations(program: &Program<'_>, ctx: &mut CheckContext<
         // A following function declaration of any name is either the implementation (tsc's
         // TS2389 when the name differs) or the start of another run, so only a run followed by
         // something else, or by nothing, is a missing implementation.
-        let followed_by_function =
-            matches!(body.get(last + 1), Some(Statement::FunctionDeclaration(_)));
-        if !followed_by_function {
-            let Statement::FunctionDeclaration(tail) = &body[last] else {
-                unreachable!("the run is made of function declarations")
-            };
-            if let Some(tail_id) = &tail.id {
-                ctx.error(
-                    crate::diagnostic_messages::messages::function_implementation_missing(),
-                    tail_id.span,
-                );
+        match body.get(last + 1) {
+            Some(Statement::FunctionDeclaration(next)) => {
+                if next.body.is_some()
+                    && let Some(next_id) = &next.id
+                    && next_id.name != id.name
+                {
+                    ctx.error(
+                        crate::diagnostic_messages::messages::function_implementation_name_mismatch(
+                            &id.name,
+                        ),
+                        next_id.span,
+                    );
+                }
+            }
+            _ => {
+                let Statement::FunctionDeclaration(tail) = &body[last] else {
+                    unreachable!("the run is made of function declarations")
+                };
+                if let Some(tail_id) = &tail.id {
+                    ctx.error(
+                        crate::diagnostic_messages::messages::function_implementation_missing(),
+                        tail_id.span,
+                    );
+                }
             }
         }
         index = last + 1;
@@ -224,12 +237,88 @@ impl<'a> Visit<'a> for Walker<'_, '_, '_> {
         let ambient = class.declare;
         self.ambient += u32::from(ambient);
         let mut assigned = ThisAssignments::default();
+        let mut last_ctor_sig_span: Option<Span> = None;
+        let mut has_ctor_impl = false;
         for element in &class.body.body {
             if let oxc_ast::ast::ClassElement::MethodDefinition(method) = element
                 && method.kind == MethodDefinitionKind::Constructor
-                && let Some(body) = &method.value.body
             {
-                assigned.visit_function_body(body);
+                if let Some(body) = &method.value.body {
+                    has_ctor_impl = true;
+                    assigned.visit_function_body(body);
+                } else {
+                    last_ctor_sig_span = Some(method.key.span());
+                }
+            }
+        }
+        if self.ambient == 0
+            && !is_declaration_file_name(&self.ctx.file_name)
+            && !has_ctor_impl
+            && let Some(span) = last_ctor_sig_span
+        {
+            self.ctx
+                .error(messages::constructor_implementation_missing(), span);
+        }
+        if self.ambient == 0 && !is_declaration_file_name(&self.ctx.file_name) {
+            let elements = &class.body.body;
+            let mut idx = 0;
+            while idx < elements.len() {
+                let oxc_ast::ast::ClassElement::MethodDefinition(method) = &elements[idx] else {
+                    idx += 1;
+                    continue;
+                };
+                // An abstract method has no body and no implementation to wait for.
+                if method.kind != MethodDefinitionKind::Method
+                    || method.optional
+                    || method.value.body.is_some()
+                    || method.r#type
+                        == oxc_ast::ast::MethodDefinitionType::TSAbstractMethodDefinition
+                {
+                    idx += 1;
+                    continue;
+                }
+                let Some(name) = method.key.static_name() else {
+                    idx += 1;
+                    continue;
+                };
+                let is_static = method.r#static;
+                let mut last = idx;
+                while let Some(oxc_ast::ast::ClassElement::MethodDefinition(next)) =
+                    elements.get(last + 1)
+                    && next.kind == MethodDefinitionKind::Method
+                    && next.r#static == is_static
+                    && next.value.body.is_none()
+                    && !next.optional
+                    && next.r#type != oxc_ast::ast::MethodDefinitionType::TSAbstractMethodDefinition
+                    && next.key.static_name().is_some_and(|n| n == name)
+                {
+                    last += 1;
+                }
+                match elements.get(last + 1) {
+                    Some(oxc_ast::ast::ClassElement::MethodDefinition(next))
+                        if next.kind == MethodDefinitionKind::Method
+                            && next.r#static == is_static =>
+                    {
+                        if next.value.body.is_some()
+                            && next.key.static_name().is_some_and(|n| n != name)
+                        {
+                            self.ctx.error(
+                                messages::function_implementation_name_mismatch(&name),
+                                next.key.span(),
+                            );
+                        }
+                    }
+                    _ => {
+                        if let oxc_ast::ast::ClassElement::MethodDefinition(tail) = &elements[last]
+                        {
+                            self.ctx.error(
+                                messages::function_implementation_missing(),
+                                tail.key.span(),
+                            );
+                        }
+                    }
+                }
+                idx = last + 1;
             }
         }
         self.constructor_assigned.push(assigned.names);
@@ -563,4 +652,15 @@ impl<'a> Visit<'a> for ThisAssignments {
         }
         walk::walk_assignment_expression(self, assignment);
     }
+}
+
+// `.d.ts`, `.d.mts`, `.d.cts` and `.d.<ext>.ts` (`component.d.html.ts`): every declaration in one
+// is ambient, so a body-less member there has nothing to implement.
+fn is_declaration_file_name(file_name: &str) -> bool {
+    file_name.ends_with(".ts")
+        && (file_name.contains(".d.")
+            || file_name.ends_with(".d.mts")
+            || file_name.ends_with(".d.cts"))
+        || file_name.ends_with(".d.mts")
+        || file_name.ends_with(".d.cts")
 }

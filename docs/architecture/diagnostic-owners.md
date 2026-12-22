@@ -147,6 +147,14 @@ the message function that builds it, and the code areas that call that function 
 | TSR1992 | `PrivateConstructorAccess` | TS2673 | `private_constructor_access` | `tsox-checker/bridge/accessibility` |
 | TSR1993 | `ProtectedConstructorAccess` | TS2674 | `protected_constructor_access` | `tsox-checker/bridge/accessibility` |
 | TSR1994 | `DynamicImportSpecifierNotString` | TS7036 | `dynamic_import_specifier_not_string` | `tsox-checker/bridge/expressions` |
+| TSR1995 | `AbstractClassInstantiation` | TS2511 | `cannot_create_abstract_class` | `tsox-checker/bridge/expressions`, `tsox-checker/bridge/statements` |
+| TSR1996 | `FunctionImplementationNameMismatch` | TS2389 | `function_implementation_name_mismatch` | `tsox-checker/bridge/implicit_any` |
+| TSR1997 | `ConstructorImplementationMissing` | TS2390 | `constructor_implementation_missing` | `tsox-checker/bridge/implicit_any` |
+| TSR1998 | `ClassNameCannotBe` | TS2414 | `class_name_cannot_be` | `tsox-checker/bridge/strict_mode_names` |
+| TSR1999 | `InterfaceNameCannotBe` | TS2427 | `interface_name_cannot_be` | `tsox-checker/bridge/strict_mode_names` |
+| TSR2000 | `ExportAssignmentWithOtherExports` | TS2309 | `export_assignment_with_other_exports` | `tsox-checker/bridge/strict_mode_names` |
+| TSR2001 | `AbstractPropertyInNonAbstractClass` | TS1253 | `abstract_property_in_non_abstract_class` | `tsox-checker/bridge/statements` |
+| TSR2002 | `AccessorsMustBothBeAbstract` | TS2676 | `accessors_must_both_be_abstract` | `tsox-checker/bridge/statements` |
 | TSR3000 | `UnaryBeforeExponent` | TS17006 | - | `tsox-checker/bridge/syntax_errors` |
 | TSR3001 | `ModifierOrder` | TS1029 | - | `tsox-checker/bridge/syntax_errors` |
 | TSR3002 | `ModifierRepeated` | TS1030 | - | `tsox-checker/bridge/syntax_errors` |

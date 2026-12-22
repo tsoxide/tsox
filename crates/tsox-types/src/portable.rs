@@ -2433,13 +2433,15 @@ mod tests {
 
     #[test]
     fn the_golden_export_does_not_change() {
-        // If this fails the portable encoding or the hash changed: bump ENC_VERSION.
+        // If this fails the portable encoding or the hash changed: bump the snapshot format in `unit_snapshot.rs`.
         let mut a = TypeArena::new();
         let (f, _) = f_and_node(&mut a);
         assert_eq!(f.sig.as_u128(), GOLDEN_F_SIG, "{:032x}", f.sig.as_u128());
     }
 
-    const GOLDEN_F_SIG: u128 = 0x7f064bd9759f6fef3a369f79740bc0ee;
+    // Last changed by af89ff22, which put an interface's `extends` list into the signature hash
+    // (and bumped the snapshot format to 10). The hash of every declaration changed with it.
+    const GOLDEN_F_SIG: u128 = 0xbb0ebc93acd61e7e53b7df3bae74bb83;
 
     // -- infer binders (phase 11C) -------------------------------------------------------
 

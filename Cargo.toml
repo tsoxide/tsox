@@ -144,6 +144,10 @@ codegen-units = 1
 # For the corpus loop (`cargo xtask corpus run` with TSOX_BIN=target/corpus/tsox): the same code,
 # optimised enough to run all 10,083 files in well under a minute, and rebuilt incrementally in
 # seconds instead of the minutes fat LTO takes. Not for timing or for a release.
+# The incremental tests re-check the whole library per edit; unoptimised that is minutes a test.
+[profile.test]
+opt-level = 1
+
 [profile.corpus]
 inherits = "release"
 opt-level = 1

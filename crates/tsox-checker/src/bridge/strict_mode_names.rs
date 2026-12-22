@@ -20,10 +20,50 @@ use super::exports::is_module_file;
 // assignment (compound included), and the operand of `++` and `--`. Strict means the file is a
 // module, `alwaysStrict` is on, a class encloses the code, or the file opens with "use strict".
 // Cost: a function body with its own "use strict" directive is not noticed.
+fn is_predefined_type_name(name: &str) -> bool {
+    matches!(
+        name,
+        "any"
+            | "unknown"
+            | "never"
+            | "number"
+            | "object"
+            | "boolean"
+            | "string"
+            | "symbol"
+            | "bigint"
+            | "void"
+            | "undefined"
+    )
+}
+
 pub fn report_strict_mode_names<'ast>(
     program: &'ast Program<'ast>,
     ctx: &mut CheckContext<'ast, '_>,
 ) {
+    let has_other_exports = program.body.iter().any(|stmt| {
+        matches!(
+            stmt,
+            // `export {}` exports nothing, so `export =` beside it is not beside an export.
+            oxc_ast::ast::Statement::ExportNamedDeclaration(named)
+                if !named.specifiers.is_empty()
+        ) || matches!(
+            stmt,
+            oxc_ast::ast::Statement::ExportDeclaration(_)
+                | oxc_ast::ast::Statement::ExportDefaultDeclaration(_)
+                | oxc_ast::ast::Statement::ExportAllDeclaration(_)
+        )
+    });
+    if has_other_exports {
+        for stmt in &program.body {
+            if let oxc_ast::ast::Statement::TSExportAssignment(assign) = stmt {
+                ctx.error(
+                    messages::export_assignment_with_other_exports(),
+                    assign.span,
+                );
+            }
+        }
+    }
     let in_module = is_module_file(
         program,
         ctx.option(crate::check_options::OptionField::ModuleDetectionForce),
@@ -163,11 +203,27 @@ impl Walker<'_, '_, '_> {
 
 impl<'a> Visit<'a> for Walker<'_, '_, '_> {
     fn visit_class(&mut self, it: &Class<'a>) {
+        if let Some(id) = &it.id
+            && is_predefined_type_name(id.name.as_str())
+        {
+            self.ctx
+                .error(messages::class_name_cannot_be(id.name.as_str()), id.span);
+        }
         self.class_depth += 1;
         self.ambient_depth += u32::from(it.declare);
         walk::walk_class(self, it);
         self.ambient_depth -= u32::from(it.declare);
         self.class_depth -= 1;
+    }
+
+    fn visit_ts_interface_declaration(&mut self, it: &oxc_ast::ast::TSInterfaceDeclaration<'a>) {
+        if is_predefined_type_name(it.id.name.as_str()) {
+            self.ctx.error(
+                messages::interface_name_cannot_be(it.id.name.as_str()),
+                it.id.span,
+            );
+        }
+        walk::walk_ts_interface_declaration(self, it);
     }
 
     fn visit_ts_namespace_declaration(&mut self, it: &TSNamespaceDeclaration<'a>) {

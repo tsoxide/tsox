@@ -88,7 +88,7 @@ fn a_diagnostic_that_changes_in_another_file_is_in_an_impacted_item() {
 // A body-only edit: `f` keeps its signature text, but its return type is inferred from the
 // body, so the importer's `const y: number = f(1)` changes from clean to an error.
 const A_BODY_OLD: &str = "export function f(x: number) { return x; }\n";
-const A_BODY_NEW: &str = "export function f(x: number) { return x.toFixed(0); }\n";
+const A_BODY_NEW: &str = "export function f(x: number) { return \"s\" + x; }\n";
 const B_INFERRED: &str = "import { f } from \"./a\";\nconst y: number = f(1);\n";
 
 #[test]

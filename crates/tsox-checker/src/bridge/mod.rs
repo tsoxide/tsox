@@ -369,6 +369,24 @@ fn bodies_phase<'ast>(
 
 // Turns what the passes left in the namespace into diagnostics and returns the file's
 // diagnostics in order, with the metrics of the check that made them.
+// Whether a type argument's violation is reported: see the loop above.
+fn type_argument_is_judged(ctx: &CheckContext<'_, '_>, actual: crate::arena::TypeId) -> bool {
+    use crate::types::Type;
+    match ctx.arena.get(actual) {
+        Type::Conditional(_)
+        | Type::Mapped(_)
+        | Type::IndexedAccess(..)
+        | Type::Error
+        | Type::Keyof(_)
+        | Type::Variadic(_) => false,
+        Type::GenericParameter(id, _, _) => {
+            *id != crate::types::polymorphic_this_id() && !ctx.namespace.is_infer_type_param(*id)
+        }
+        Type::Array(element) => type_argument_is_judged(ctx, *element),
+        _ => !crate::semantic::GenericSolver::contains_type_param(&ctx.arena, actual),
+    }
+}
+
 fn publish(ctx: &mut CheckContext<'_, '_>) -> (Vec<Diagnostic>, CheckMetrics) {
     for issue in ctx.namespace.take_interface_property_issues() {
         if issue.modifier_mismatch {
@@ -485,20 +503,12 @@ fn publish(ctx: &mut CheckContext<'_, '_>) -> (Vec<Diagnostic>, CheckMetrics) {
     }
 
     for (_, actual, constraint, span) in ctx.namespace.take_constraint_violations() {
-        // A type argument that is still generic (a type parameter, a conditional, mapped or
-        // indexed type) or that failed to resolve is not judged: tsc defers those to the
-        // instantiation, and this checker cannot reason about them yet.
-        if crate::semantic::GenericSolver::contains_type_param(&ctx.arena, actual)
-            || matches!(
-                ctx.arena.get(actual),
-                crate::types::Type::Conditional(_)
-                    | crate::types::Type::Mapped(_)
-                    | crate::types::Type::IndexedAccess(..)
-                    | crate::types::Type::Error
-                    | crate::types::Type::Keyof(_)
-                    | crate::types::Type::Variadic(_)
-            )
-        {
+        // A type argument that is still generic in a way this checker cannot read (a
+        // conditional, mapped or indexed type, an `infer` parameter, `this`) or that failed to
+        // resolve is not judged: tsc defers those to the instantiation. A declared type
+        // parameter, or an array of one, is: it stands for the unknown type its own bound allows,
+        // so `Box<V>` for an unconstrained `V` does not satisfy `T extends string`.
+        if !type_argument_is_judged(ctx, actual) {
             continue;
         }
         ctx.error(

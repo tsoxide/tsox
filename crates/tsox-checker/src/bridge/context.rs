@@ -86,6 +86,9 @@ pub struct CheckContext<'ast, 'src> {
     // narrowing then drops the `undefined` arm of `x` on the fall-through. Set once in
     // `analyze_flow`; read by the ctx-aware `statement_leaves_flow`.
     pub never_functions: std::collections::HashSet<oxc_semantic::SymbolId>,
+    // Whether a class's first declaration is abstract, by symbol: merged declarations of one name
+    // take their abstractness from the first, as tsc does.
+    pub abstract_classes: FxHashMap<SymbolId, bool>,
 
     // What the checker knows about each function's return type, by where the function starts:
     // the declared type if it has an annotation, and the types its body returned when this
@@ -619,6 +622,7 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
             narrow: NarrowState::new(),
             flow: crate::reachability::Reachability::default(),
             never_functions: std::collections::HashSet::new(),
+            abstract_classes: FxHashMap::default(),
             function_returns: std::collections::HashMap::new(),
             shadow: None,
             relation_cache: RelationCache::default(),
