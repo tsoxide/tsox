@@ -1,4 +1,4 @@
-// The cold engine: the whole project is read, built and checked once, as one batch, the way the
+// The fast engine: the whole project is read, built and checked once, as one batch, the way the
 // CLI's `--fast` checks it. Nothing is kept between calls except the file map; a change makes the
 // next `diagnostics` call rebuild everything. It is the reference the incremental engine agrees
 // with, and it is what `fast: true` selects in `TsoxProject`.
@@ -21,7 +21,7 @@ struct Built {
     report: tsox::ProjectReport,
 }
 
-pub struct Flat {
+pub struct Fast {
     files: Arc<MemoryHost>,
     counting: Arc<Counting>,
     host: Arc<dyn Host>,
@@ -37,7 +37,7 @@ pub struct Flat {
     applied: usize,
 }
 
-impl Flat {
+impl Fast {
     /// `files` maps absolute paths to text. `tsconfig` is the path of a config file inside
     /// `files`; with none, a `tsconfig.json` is made from `compiler_options_json` (the text of a
     /// `compilerOptions` object, `{}` for none) at `<root>/tsconfig.json`.

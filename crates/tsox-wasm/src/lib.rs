@@ -236,10 +236,13 @@ impl Default for TsoxChecker {
 // `files`) and `compilerOptions` (an object, tsconfig's names and values). With no `tsconfig`,
 // one is made from `compilerOptions`.
 //
-// The first `diagnostics` call that needs a build builds one graph over every source file, and
-// checks it once; later calls for those files are lookups. `setFile` and `removeFile` record a
-// change and do no work; the next `diagnostics` call applies the batch and rebuilds once. After any call throws a `RuntimeError` or a `RangeError`
-// (the host's stack ran out), discard the module instance: a trap leaves its stack unusable.
+// The first `diagnostics` call opens the project and checks what it needs. `setFile` and
+// `removeFile` record a change and do no work; the next `diagnostics` call applies the batch,
+// rechecks only the units the change reaches, and rebuilds the graph only when a file is added
+// or removed.
+//
+// After any call throws a `RuntimeError` or a `RangeError` (the host's stack ran out), discard
+// the module instance: a trap leaves its stack unusable.
 #[wasm_bindgen]
 pub struct TsoxProject {
     engine: project::Engine,

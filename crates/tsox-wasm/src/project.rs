@@ -15,8 +15,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tsox::{EmbeddedLibraries, FileOutcome, Host, HostStat, IncrementalProject, LineIndex, MemoryHost};
 
-mod flat;
-pub use flat::Flat;
+mod fast;
+pub use fast::Fast;
 
 use crate::WasmDiagnostic;
 
@@ -261,7 +261,7 @@ pub(crate) fn absolute(root: &Path, path: &str) -> PathBuf {
 /// The engine `TsoxProject` uses: the incremental checker, or with `fast` the cold batch check.
 pub enum Engine {
     Incremental(Incremental),
-    Flat(Flat),
+    Fast(Fast),
 }
 
 impl Engine {
@@ -273,7 +273,7 @@ impl Engine {
         fast: bool,
     ) -> Result<Self, String> {
         Ok(if fast {
-            Engine::Flat(Flat::new(files, root, tsconfig, compiler_options_json)?)
+            Engine::Fast(Fast::new(files, root, tsconfig, compiler_options_json)?)
         } else {
             Engine::Incremental(Incremental::new(files, root, tsconfig, compiler_options_json)?)
         })
@@ -282,28 +282,28 @@ impl Engine {
     pub fn set_file(&mut self, path: &str, text: String) {
         match self {
             Engine::Incremental(engine) => engine.set_file(path, text),
-            Engine::Flat(engine) => engine.set_file(path, text),
+            Engine::Fast(engine) => engine.set_file(path, text),
         }
     }
 
     pub fn remove_file(&mut self, path: &str) {
         match self {
             Engine::Incremental(engine) => engine.remove_file(path),
-            Engine::Flat(engine) => engine.remove_file(path),
+            Engine::Fast(engine) => engine.remove_file(path),
         }
     }
 
     pub fn stats(&self) -> Stats {
         match self {
             Engine::Incremental(engine) => engine.stats(),
-            Engine::Flat(engine) => engine.stats(),
+            Engine::Fast(engine) => engine.stats(),
         }
     }
 
     pub fn diagnostics(&mut self, path: &str) -> Result<Vec<WasmDiagnostic>, String> {
         match self {
             Engine::Incremental(engine) => engine.diagnostics(path),
-            Engine::Flat(engine) => engine.diagnostics(path),
+            Engine::Fast(engine) => engine.diagnostics(path),
         }
     }
 }

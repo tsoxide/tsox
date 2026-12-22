@@ -57,7 +57,7 @@ test("a project file is checked with what it imports, and the libraries are embe
   assert.equal(list[0].start_line, 2);
 });
 
-test("one build covers every file of the project", () => {
+test("the project is checked once; a file nothing imports is a lookup", () => {
   const project = new TsoxProject(files(), { compilerOptions: { strict: true } });
   project.diagnostics("/project/src/a.ts");
   const afterFirst = project.stats();
