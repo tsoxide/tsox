@@ -181,10 +181,10 @@ pub fn check_file(
     if !(skip_bodies && !declarations_need_the_pass(&semantic)) {
         bodies_phase(&program, &semantic, &mut ctx);
     }
-    // Effects layer (`TSOX_EFFECTS`): reads the checked types of discarded calls and reports each
+    // Effects layer (`CheckOptions::effects`): reads the checked types of discarded calls and reports each
     // function's v1 call effects. It only adds warnings; with the switch off it does nothing.
     #[cfg(feature = "insight-effects")]
-    if experiments::enabled() {
+    if experiments::effects_on(&ctx) {
         let calls = experiments::typed::observe(
             &program,
             semantic.scoping(),

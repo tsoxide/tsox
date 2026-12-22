@@ -61,6 +61,9 @@ pub struct CheckOptions {
     /// `experimentalDecorators`: the legacy (TypeScript 4) decorator rules, where a parameter can
     /// be decorated; without it decorators follow the ECMAScript proposal.
     pub experimental_decorators: bool,
+    /// The effects layer. Not a tsconfig option: the caller sets it for a project or a run (the
+    /// CLI's `--effects`), and a unit's cached result depends on it.
+    pub effects: bool,
 }
 
 impl CheckOptions {
@@ -71,6 +74,7 @@ impl CheckOptions {
     pub const fn typescript_defaults() -> Self {
         Self {
             flow: FlowOptions::DEFAULT,
+            effects: false,
             strict: false,
             no_implicit_any: false,
             no_implicit_this: false,
@@ -101,6 +105,7 @@ impl CheckOptions {
     pub const fn comparison_harness_defaults() -> Self {
         Self {
             flow: FlowOptions::DEFAULT,
+            effects: false,
             // The null and initialization checks this profile has always run. They were not
             // options until they were read, so the profile did not say so; it does now.
             no_implicit_any: true,
@@ -150,10 +155,12 @@ pub enum OptionField {
     ModuleIsEs,
     ModuleDetectionForce,
     ExperimentalDecorators,
+    /// Not a tsconfig option: whether the effects layer runs.
+    Effects,
 }
 
 impl OptionField {
-    pub const ALL: [OptionField; 22] = [
+    pub const ALL: [OptionField; 23] = [
         OptionField::Strict,
         OptionField::NoImplicitAny,
         OptionField::NoImplicitThis,
@@ -176,6 +183,7 @@ impl OptionField {
         OptionField::ModuleIsEs,
         OptionField::ModuleDetectionForce,
         OptionField::ExperimentalDecorators,
+        OptionField::Effects,
     ];
 
     /// The tsconfig spelling, for reports.
@@ -194,6 +202,7 @@ impl OptionField {
             OptionField::AllowUnreachableCode => "allowUnreachableCode",
             OptionField::AllowUnreachableCodeSet => "allowUnreachableCode (written)",
             OptionField::ClassicModuleResolution => "classic module resolution",
+            OptionField::Effects => "effects",
             OptionField::UseUnknownInCatchVariables => "useUnknownInCatchVariables",
             OptionField::ExactOptionalPropertyTypes => "exactOptionalPropertyTypes",
             OptionField::NoPropertyAccessFromIndexSignature => "noPropertyAccessFromIndexSignature",
@@ -218,6 +227,7 @@ impl CheckOptions {
             OptionField::StrictNullChecks => self.strict_null_checks,
             OptionField::StrictFunctionTypes => self.strict_function_types,
             OptionField::StrictBindCallApply => self.strict_bind_call_apply,
+            OptionField::Effects => self.effects,
             OptionField::StrictPropertyInitialization => self.strict_property_initialization,
             OptionField::AlwaysStrict => self.always_strict,
             OptionField::StrictBuiltinIteratorReturn => self.strict_builtin_iterator_return,
@@ -294,6 +304,7 @@ mod read_tests {
     fn every_field_is_readable_and_names_are_unique() {
         let mut names = std::collections::HashSet::new();
         let on = CheckOptions {
+            effects: true,
             strict: true,
             no_implicit_any: true,
             no_implicit_this: true,

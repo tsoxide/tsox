@@ -39,9 +39,8 @@ fn a_function_takes_the_record_of_the_imported_function_it_calls() {
             ),
         ],
     );
-    // SAFETY: this test binary sets the variable once, before any check starts.
-    unsafe { std::env::set_var("TSOX_EFFECTS", "1") };
     let mut project = IncrementalProject::open(&root.join("tsconfig.json")).unwrap();
+    project.set_effects(true).unwrap();
     project.check().unwrap();
     let records = project
         .function_records(&root.join("b.ts"))

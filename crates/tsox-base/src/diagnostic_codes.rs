@@ -301,7 +301,7 @@ pub enum DiagnosticCode {
     NestingTooDeep,
     FlowShadowDisagreement,
     FlowShadowRead,
-    /// Call effects of a function, reported by the effects layer (`TSOX_EFFECTS=1`).
+    /// Call effects of a function, reported by the effects layer (the `effects` option).
     EffectSummary,
 }
 

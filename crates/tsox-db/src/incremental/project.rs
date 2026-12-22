@@ -1294,6 +1294,8 @@ pub struct IncrementalProject {
     project: ProjectInput,
     // The flow settings every graph this project builds carries.
     flow: tsox_base::check_options::FlowOptions,
+    // Whether the effects layer runs. Set by `set_effects`, carried by every graph this builds.
+    effects: bool,
     epoch: u64,
     generation: u64,
     states: BTreeMap<PathBuf, FileState>,
@@ -1518,6 +1520,7 @@ impl IncrementalProject {
             &entries,
             &no_buffers,
             FlowOptions::DEFAULT,
+            false,
         )?;
         let (bundle, states, headers, unreadable, missing) =
             Self::bundle_for(&host, &mut db, graph, &no_buffers)?;
@@ -1534,6 +1537,7 @@ impl IncrementalProject {
             entries,
             project,
             flow: FlowOptions::DEFAULT,
+            effects: false,
             epoch: 0,
             generation: 0,
             states,
@@ -1562,6 +1566,7 @@ impl IncrementalProject {
         fixed: &[PathBuf],
         buffers: &BTreeMap<PathBuf, Arc<str>>,
         flow: FlowOptions,
+        effects: bool,
     ) -> Result<(ModuleGraph, Vec<PathBuf>), String> {
         let (resolver, root) = match config {
             Some(config) => (
@@ -1587,7 +1592,8 @@ impl IncrementalProject {
         let mut graph = ModuleGraph::build_with_overlay(&entries, &resolver, &overlay)
             .map_err(|e| e.to_string())?
             .with_host(Arc::clone(host))
-            .with_flow(flow);
+            .with_flow(flow)
+            .with_effects(effects);
         if let (Some(config), Some(root)) = (config, root) {
             graph = graph
                 .with_root(root)
@@ -1802,6 +1808,15 @@ impl IncrementalProject {
         })
     }
 
+    /// Turns the effects layer on or off and rebuilds, so no record from the other setting is kept.
+    pub fn set_effects(&mut self, on: bool) -> Result<(), String> {
+        if self.effects == on {
+            return Ok(());
+        }
+        self.effects = on;
+        self.rebuild()
+    }
+
     /// Sets the flow settings and rebuilds, so no result from the old settings is reused.
     pub fn set_flow(&mut self, flow: FlowOptions) -> Result<(), String> {
         if self.flow == flow {
@@ -1825,6 +1840,7 @@ impl IncrementalProject {
             &self.entries,
             &self.buffers,
             self.flow,
+            self.effects,
         )?;
         self.entries = entries;
         self.walk = Mutex::new(WalkWatch::new(&*self.host, self.config.as_ref()));

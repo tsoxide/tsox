@@ -2943,7 +2943,7 @@ fn check_file(project: &Project<'_>, worker: &mut Worker, id: FileId) -> Checked
                 let mut entry = cache_key
                     .and_then(|(cache, key)| cache.load(key))
                     .and_then(|bytes| tsox_checker::unit_snapshot::CacheEntry::decode(&bytes).ok())
-                    .filter(|entry| !records_on() || entry.records_kept());
+                    .filter(|entry| !records_on(graph) || entry.records_kept());
                 // A stored output is used only if the project answers every question it
                 // asked as it was answered then. The questions are put to a view of their
                 // own, so a variant that fails part-way leaves no reads behind.
@@ -3029,7 +3029,7 @@ fn check_file(project: &Project<'_>, worker: &mut Worker, id: FileId) -> Checked
                         option_values: output.options_read.values(&graph.check_options()),
                         probes: recorder.into_records(),
                         snapshot: tsox_checker::unit_snapshot::UnitSnapshot::capture(output)
-                            .with_records(records_on()),
+                            .with_records(records_on(graph)),
                     });
                     if let Ok(bytes) = entry.encode() {
                         cache.store(key, &bytes);
@@ -3475,11 +3475,11 @@ fn records_for(
 /// Whether this run keeps effect records. A cached unit cannot carry them, so the experiment
 /// runs without the cache.
 #[cfg(all(feature = "snapshot", feature = "insight-effects"))]
-fn records_on() -> bool {
-    tsox_checker::bridge::experiments::enabled()
+fn records_on(graph: &ModuleGraph) -> bool {
+    graph.check_options().effects
 }
 
 #[cfg(all(feature = "snapshot", not(feature = "insight-effects")))]
-fn records_on() -> bool {
+fn records_on(_graph: &ModuleGraph) -> bool {
     false
 }

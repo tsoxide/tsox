@@ -39,6 +39,8 @@ pub enum ProbeCall {
     GlobalMembers(String),
     GlobalNameIsConst(String),
     ExportPrefixed(String, String),
+    ExportEffects(DeclKey),
+    GlobalNameUnmodelled(String),
 }
 
 /// A question and a fingerprint of the answer it got.
@@ -159,6 +161,8 @@ fn answer_of(call: &ProbeCall, source: &dyn ImportSource, memo: Option<&Fingerpr
         ProbeCall::GlobalLost(name) => fp_hashed(source.global_lost(name)),
         ProbeCall::GlobalMembers(root) => fp_strings(&source.global_members(root)),
         ProbeCall::GlobalNameIsConst(name) => fp_bool(source.global_name_is_const(name)),
+        ProbeCall::ExportEffects(key) => fp_hashed(format!("{:?}", source.export_effects(*key))),
+        ProbeCall::GlobalNameUnmodelled(name) => fp_bool(source.global_name_unmodelled(name)),
     }
 }
 
@@ -312,6 +316,12 @@ impl ImportSource for RecordingImports<'_> {
         answer
     }
 
+    fn export_effects(&self, key: DeclKey) -> Option<tsox_types::portable::ExportEffects> {
+        let answer = self.inner.export_effects(key);
+        self.note(|| ProbeCall::ExportEffects(key), || fp_hashed(format!("{answer:?}")));
+        answer
+    }
+
     fn export_all(&self, specifier: &str) -> Vec<(String, DeclKey)> {
         let answer = self.inner.export_all(specifier);
         self.note(
@@ -366,6 +376,15 @@ impl ImportSource for RecordingImports<'_> {
     fn collect_global_decls(&self) -> bool {
         let answer = self.inner.collect_global_decls();
         self.note(|| ProbeCall::CollectGlobalDecls, || fp_bool(answer));
+        answer
+    }
+
+    fn global_name_unmodelled(&self, name: &str) -> bool {
+        let answer = self.inner.global_name_unmodelled(name);
+        self.note(
+            || ProbeCall::GlobalNameUnmodelled(name.to_string()),
+            || fp_bool(answer),
+        );
         answer
     }
 

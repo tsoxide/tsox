@@ -216,14 +216,6 @@ impl Queries {
     }
 }
 
-/// Turns the effect layer on for the checks of this process. Set before the worker thread starts.
-#[cfg(feature = "experimental")]
-fn enable_effect_layer() {
-    // SAFETY: called once, from `Worker::spawn`, before the worker thread that runs the checks is
-    // started; nothing else in this crate writes the environment.
-    unsafe { std::env::set_var("TSOX_EFFECTS", "1") };
-}
-
 /// The handle the server keeps. Dropping it stops the thread.
 pub struct Worker {
     shared: Arc<Shared>,
@@ -234,11 +226,6 @@ impl Worker {
     /// Starts the thread. `root` is the workspace folder, if the client gave one: a
     /// `tsconfig.json` in it defines the project.
     pub fn spawn(root: Option<PathBuf>, events: UnboundedSender<Event>) -> io::Result<Self> {
-        // The effect layer runs on every check, so each file keeps the records the editor reads.
-        #[cfg(feature = "experimental")]
-        {
-            enable_effect_layer();
-        }
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 commands: VecDeque::new(),
@@ -596,6 +583,9 @@ impl Engine {
                 (project, Mode::Entries(entries))
             }
         };
+        // The effect layer runs on every check, so each file keeps the records the editor reads.
+        #[cfg(feature = "experimental")]
+        project.set_effects(true)?;
         for (path, (_, text)) in &self.open {
             project.set_buffer(path, text);
         }

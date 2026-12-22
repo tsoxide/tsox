@@ -16,16 +16,10 @@ const USAGE: &str = "usage:\n  tsox inspect <file> [--hashes]\n  tsox inspect im
 /// The files that depend on `edited` through the project's module graph, nearest first. Each one is
 /// found by the resolver that the project itself uses, not by comparing path strings.
 fn project_importers(config_file: &str, edited: &str) -> Result<Vec<String>, String> {
-    let config_path =
-        std::fs::canonicalize(config_file).map_err(|e| format!("{config_file}: {e}"))?;
-    let config =
-        tsox::ProjectConfig::load(&config_path).map_err(|e| format!("{config_file}: {e}"))?;
-    let entries = config.entry_files();
-    let resolver = tsox::ModuleResolver::with_tsconfig(config.config_file());
-    let graph = tsox::ModuleGraph::build(&entries, &resolver)
-        .map_err(|e| format!("{config_file}: {e}"))?
-        .with_root(config.root().to_path_buf())
-        .with_config(&config);
+    // The project the editor uses: its module graph is the one the incremental layer checks.
+    let project = tsox::IncrementalProject::open(std::path::Path::new(config_file))?;
+    let bundle = project.graph();
+    let graph = bundle.module_graph();
     let edited_path = std::fs::canonicalize(edited).map_err(|e| format!("{edited}: {e}"))?;
     let files = graph.files();
     let start = files

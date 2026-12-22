@@ -48,6 +48,8 @@ struct Options {
     no_cycle_recheck: bool,
     // The backward flow settings, read from the environment once in `main_inner`.
     flow: tsox::FlowOptions,
+    // `--effects`: the effects layer (per-function call effects, kept as records for the editor).
+    effects: bool,
 }
 
 // Set once from `--tsc-codes`: print each diagnostic under the tsc code it maps to.
@@ -444,6 +446,7 @@ fn check_incremental(
     let config = config.ok_or("--incremental needs a tsconfig.json")?;
     let mut project = tsox::IncrementalProject::open(config.config_file())?;
     project.set_flow(options.flow)?;
+    project.set_effects(options.effects)?;
     project.set_cycle_recheck(!options.no_cycle_recheck);
     let report = project.check()?;
     let bundle = project.graph();
@@ -608,7 +611,7 @@ fn check_with_modules(
             graph = graph.with_type_entries_loaded();
         }
     }
-    graph = graph.with_flow(options.flow);
+    graph = graph.with_flow(options.flow).with_effects(options.effects);
     let report = check_project(&graph);
     Ok(report_project(&graph, &report, options))
 }
@@ -763,6 +766,7 @@ fn parse_options(args: &[String]) -> Option<Options> {
             }),
         no_cycle_recheck: args.iter().any(|arg| arg == "--no-cycle-recheck"),
         flow: tsox::FlowOptions::DEFAULT,
+        effects: args.iter().any(|arg| arg == "--effects"),
     })
 }
 

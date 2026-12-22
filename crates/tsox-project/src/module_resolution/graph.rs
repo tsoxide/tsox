@@ -90,6 +90,8 @@ pub struct ModuleGraph {
     // The backward flow resolver's settings for every file of the graph. The caller sets them
     // (the CLI from its environment); the default is what the checker does without a setting.
     flow: tsox_base::check_options::FlowOptions,
+    // Whether the effects layer runs for the files of this graph (see `CheckOptions::effects`).
+    effects: bool,
 }
 
 // The config files read for a project, as they were when attached, and whether the
@@ -390,7 +392,14 @@ impl ModuleGraph {
             type_entries_loaded: false,
             config: None,
             flow: tsox_base::check_options::FlowOptions::DEFAULT,
+            effects: false,
         }
+    }
+
+    /// Turns the effects layer on or off for the files of this graph.
+    pub fn with_effects(mut self, on: bool) -> Self {
+        self.effects = on;
+        self
     }
 
     /// Sets the flow settings the files of this graph are checked under.
@@ -469,6 +478,7 @@ impl ModuleGraph {
     pub fn check_options(&self) -> crate::CheckOptions {
         crate::CheckOptions {
             flow: self.flow,
+            effects: self.effects,
             ..self.compiler_options().check
         }
     }

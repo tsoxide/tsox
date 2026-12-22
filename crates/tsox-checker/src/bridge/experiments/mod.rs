@@ -557,16 +557,16 @@ pub fn enable_for_current_thread(on: bool) {
     ENABLED.with(|cell| cell.set(Some(on)));
 }
 
-/// Whether the effects layer runs: `TSOX_EFFECTS` set to a value other than `0` or empty, or a
-/// thread-local override. Read once from the environment.
+/// Whether the effects layer runs on this thread by override. Tests set it with
+/// `enable_for_current_thread`; a project or a run turns the layer on through `CheckOptions::effects`,
+/// which the checker reads with `effects_on`.
 pub fn enabled() -> bool {
-    if let Some(on) = ENABLED.with(|cell| cell.get()) {
-        return on;
-    }
-    static FROM_ENV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *FROM_ENV.get_or_init(|| {
-        matches!(std::env::var("TSOX_EFFECTS").as_deref(), Ok(value) if !value.is_empty() && value != "0")
-    })
+    ENABLED.with(|cell| cell.get()).unwrap_or(false)
+}
+
+/// Whether the effects layer runs for the unit being checked.
+pub fn effects_on(ctx: &crate::bridge::context::CheckContext<'_, '_>) -> bool {
+    ctx.option(crate::check_options::OptionField::Effects) || enabled()
 }
 
 pub use effects::Verdict;

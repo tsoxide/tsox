@@ -35,9 +35,7 @@ fn run_tsox(root: &Path, cache: &Path, layer: bool) -> String {
         .arg("--lib-cache")
         .arg(cache);
     if layer {
-        command.env("TSOX_EFFECTS", "1");
-    } else {
-        command.env_remove("TSOX_EFFECTS");
+        command.arg("--effects");
     }
     let output = command.output().expect("runs tsox");
     String::from_utf8_lossy(&output.stdout).into_owned()
