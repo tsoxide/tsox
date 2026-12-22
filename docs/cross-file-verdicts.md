@@ -36,8 +36,15 @@ The file-alone verdict function was removed, so nothing else answers the same qu
   read from the query engine's last check.
 - `crates/tsox-lsp`: the lens and hover wording, and the affected-files chain test.
 
-## Not yet verified by the author
+## Verification
 
-- The full `tests/incremental_project.rs` run (several tests are long; run them one at a time).
-- The default `tsox-lsp` suites after the latest change.
-- The `random_edits_*` tests in `incremental_project`.
+Run by the author, on the branch:
+
+- `tests/function_records.rs` passes: a function that calls an imported one takes that function's
+  record, read from the query engine's last check.
+- The experimental `tsox-lsp` suites passed (159, 57 and 18). The default suites passed on the
+  build before the most recent changes.
+- The sample session in `sample/lsp-session.txt` was run against the experimental server.
+
+Still to run: the default `tsox-lsp` suites on the latest changes, and the full
+`incremental_project` file. Run the long tests one at a time.

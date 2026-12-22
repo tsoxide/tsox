@@ -27,11 +27,11 @@ could not be classified. It is never read as safe.
 - A call whose resolved signature takes a function links the function arguments as callbacks.
   The callbacks' effects pass to the function that makes the call. The call itself is still
   unknown until its own behaviour is known.
-- A call to a function in the same file is followed. A call into another file is not, so the
-  caller is unknown. Such a function is reported only if it has a finding of its own.
-- Effects across files are not followed.
-- `impact` matches importers by the edited file's path. If no importer resolves to it, the
-  output says so.
+- A call into another file takes that file's record for the callee (see "Across files"). A
+  callee with no record stays unknown, and the caller is unknown with it.
+- `impact` with an explicit importer list matches each importer's imports by path. With
+  `--project`, importers and their resolved specifiers come from the module graph. If no importer
+  resolves to the edited file, the output says so.
 
 ## Known issues
 
@@ -39,15 +39,16 @@ could not be classified. It is never read as safe.
   report it. This is a checker false positive, not fixed here. Repro:
   `docs/known-issues/tsr1607-process-exit.ts`.
 - `insight_impact`: `a_body_edit_that_changes_an_inferred_return_reaches_the_importer` fails.
-  It asserts a checker diagnostic in another file. Not yet investigated.
+  The CLI reports the cross-file change correctly, so the failure is in the library project path
+  (`check_project`), which does not report it. Which path is right is still to be decided.
 
 ## What the side-effects analysis does not cover
 
 - Writes to shared module state (for example, `cache[key] = value` on an exported object).
 - Floating promises: a call to an async function whose result is not awaited.
 - `async` functions that never await.
-- Method calls on receivers other than arrays, or on arrays with a call-back method such as
-  `map`. The call stays unclassified, so the function is unknown.
+- Method calls the checker gives no signature for. The call stays unclassified, so the function
+  is unknown.
 
 ## Measurement
 
