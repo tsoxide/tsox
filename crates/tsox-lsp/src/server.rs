@@ -27,7 +27,7 @@ use tower_lsp_server::ls_types::{
 use tower_lsp_server::ls_types::{
     DocumentSymbolParams, DocumentSymbolResponse, GotoDefinitionParams, GotoDefinitionResponse,
     Hover, HoverContents, HoverParams, HoverProviderCapability, Location, MarkupContent,
-    MarkupKind, OneOf, ReferenceParams,
+    MarkupKind, OneOf, Position, Range, ReferenceParams,
 };
 use tower_lsp_server::{Client, LanguageServer, LspService};
 
@@ -96,7 +96,7 @@ struct Inner {
     /// The loaded module graph of each project, by its tsconfig. Kept until a watched file changes.
     projects: Mutex<HashMap<PathBuf, Arc<crate::impact::Project>>>,
     /// The error count of each file as the worker last reported it.
-    error_counts: Mutex<HashMap<PathBuf, usize>>,
+    error_ranges: Mutex<HashMap<PathBuf, Vec<Range>>>,
 }
 
 impl Inner {
@@ -113,18 +113,25 @@ impl Inner {
         Some(project)
     }
 
-    /// The files a change to the top-level function `name` in `file` reaches, with the number of
-    /// errors the worker last reported for each of them.
+    /// The files a change to the top-level function `name` in `file` reaches, with the errors the
+    /// worker last reported inside the code the change affects in each of them. An error elsewhere
+    /// in a reached file has nothing to do with the change, so it is not counted.
     fn reach_with_errors(&self, file: &Path, name: &str) -> Vec<(PathBuf, Vec<String>, usize)> {
         let Some(project) = self.project_for(file) else {
             return Vec::new();
         };
-        let counts = self.error_counts.lock().unwrap_or_else(|e| e.into_inner());
+        let ranges = self.error_ranges.lock().unwrap_or_else(|e| e.into_inner());
         project
             .reach(file, name)
             .into_iter()
             .map(|(path, names)| {
-                let errors = counts.get(&path).copied().unwrap_or(0);
+                let errors = match (std::fs::read_to_string(&path), ranges.get(&path)) {
+                    (Ok(text), Some(found)) => affected_spans(&text, &path, &names)
+                        .into_iter()
+                        .map(|span| errors_inside(found, span))
+                        .sum(),
+                    _ => 0,
+                };
                 (path, names, errors)
             })
             .collect()
@@ -224,11 +231,12 @@ impl Inner {
                     diagnostics,
                 } in files
                 {
-                    let errors = diagnostics
+                    let errors: Vec<Range> = diagnostics
                         .iter()
                         .filter(|d| d.severity == Some(DiagnosticSeverity::ERROR))
-                        .count();
-                    self.error_counts
+                        .map(|d| d.range)
+                        .collect();
+                    self.error_ranges
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .insert(path.clone(), errors);
@@ -332,7 +340,7 @@ impl Backend {
                 root: Mutex::new(None),
                 resolvers: Mutex::new(HashMap::new()),
                 projects: Mutex::new(HashMap::new()),
-                error_counts: Mutex::new(HashMap::new()),
+                error_ranges: Mutex::new(HashMap::new()),
             }),
             client,
             outbox_rx: Mutex::new(Some(outbox_rx)),
@@ -1262,6 +1270,33 @@ fn record_label(verdict: tsox::EffectVerdict) -> &'static str {
     }
 }
 
+/// The ranges of the top-level items of a file whose labels are in `names`: the code a change
+/// reaches in that file.
+fn affected_spans(text: &str, path: &Path, names: &[String]) -> Vec<Range> {
+    let Ok(items) = tsox::inspect::items_of_source(text, &file_name_of(path)) else {
+        return Vec::new();
+    };
+    let map = LineMap::new(text);
+    items
+        .iter()
+        .filter(|item| names.contains(&item.label()))
+        .map(|item| map.range(text, item.span.0 as usize, item.span.1 as usize))
+        .collect()
+}
+
+/// How many of the error ranges lie entirely inside `span`.
+fn errors_inside(found: &[Range], span: Range) -> usize {
+    found
+        .iter()
+        .filter(|error| within(error.start, span) && within(error.end, span))
+        .count()
+}
+
+fn within(point: Position, span: Range) -> bool {
+    (span.start.line, span.start.character) <= (point.line, point.character)
+        && (point.line, point.character) <= (span.end.line, span.end.character)
+}
+
 /// The lens for each top-level function of a file.
 fn file_lenses(inner: &Inner, path: &Path, text: &str, uri: &str) -> Option<Vec<CodeLens>> {
     let items = tsox::inspect::items_of_source(text, &file_name_of(path)).ok()?;
@@ -1301,8 +1336,8 @@ fn lens_title(files: usize, errors: usize) -> String {
     };
     match errors {
         0 => files,
-        1 => format!("{files} · 1 error in other files"),
-        n => format!("{files} · {n} errors in other files"),
+        1 => format!("{files} · 1 error in the affected code"),
+        n => format!("{files} · {n} errors in the affected code"),
     }
 }
 
@@ -1430,8 +1465,30 @@ mod watch_tests {
         assert_eq!(lens_title(3, 0), "affects 3 files");
         assert_eq!(
             lens_title(3, 2),
-            "affects 3 files · 2 errors in other files"
+            "affects 3 files · 2 errors in the affected code"
         );
-        assert_eq!(lens_title(1, 1), "affects 1 file · 1 error in other files");
+        assert_eq!(
+            lens_title(1, 1),
+            "affects 1 file · 1 error in the affected code"
+        );
+    }
+
+    #[test]
+    fn only_errors_inside_the_affected_code_are_counted() {
+        let at = |line, character| Position { line, character };
+        let span = Range {
+            start: at(2, 0),
+            end: at(4, 1),
+        };
+        let inside = Range {
+            start: at(3, 2),
+            end: at(3, 9),
+        };
+        let elsewhere = Range {
+            start: at(9, 2),
+            end: at(9, 9),
+        };
+        assert_eq!(errors_inside(&[inside, elsewhere], span), 1);
+        assert_eq!(errors_inside(&[elsewhere], span), 0);
     }
 }
