@@ -10,7 +10,8 @@ target/release/tsox-lsp --stdio
 
 Supported: diagnostics, completion, signature help, hover, go to definition, find references,
 rename, document highlight, document and workspace symbols, folding and selection ranges, file
-watching. See [`docs/architecture/lsp.md`](../../docs/architecture/lsp.md) for how it is built,
+watching, code lenses showing how many files a change reaches, and the `tsox.affectedFiles` command.
+With the `experimental` feature, side-effect verdicts as inlay hints. See [`docs/architecture/lsp.md`](../../docs/architecture/lsp.md) for how it is built,
 what each phase added, and what is left to do.
 
 Set `TSOX_LSP_LOG=debug` to see the server's logs on standard error (standard output carries
