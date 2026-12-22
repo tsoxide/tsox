@@ -79,7 +79,7 @@
 // --status [run-folder] reads one back: running, done or failed, the last progress line, and
 // the output itself when it is a short summary. Without a folder it reads the newest run.
 //
-// --flat runs tsox with its own --flat option: every file is checked on its own, with no
+// --flat runs tsox with its own --fast option: every file is checked on its own, with no
 // module graph, which is how tsc's test suite works (each case is its own Program, and
 // hundreds of cases declare the same global names). Without it tsox builds the module
 // graph over the whole directory, and on a directory of thousands of unrelated scripts that
@@ -467,7 +467,7 @@ function runMeasured(cmd, { measure, label, env }) {
 }
 
 function runTsox(extraArgs, { measure }) {
-  const flatArgs = flatMode ? ["--flat"] : [];
+  const flatArgs = flatMode ? ["--fast"] : [];
   if (casesMode) {
     const outs = [];
     let wallMs = 0;

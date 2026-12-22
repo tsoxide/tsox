@@ -11,7 +11,7 @@ the exit code is non-zero when there are errors.
 | Option | Meaning |
 | --- | --- |
 | `--project <path>` | The `tsconfig.json` to use. |
-| `--flat` | Check each file on its own, without the module graph. |
+| `--fast` | Check cold, as one batch: the same result as the default, with no library cache and no incremental state. |
 | `--incremental`, `--watch` | Keep the project in memory and re-check on change. |
 | `--tsc-codes` | Label diagnostics with the `TSxxxx` code `tsc` uses. |
 | `--version`, `-V` | Print the version. |
