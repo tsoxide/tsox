@@ -37,7 +37,6 @@ pub use portable::{
 pub use stable_hash::Prim;
 pub use stack_guard::with_deep_stack;
 pub use tsox_checker::bridge::TypeAtOffset;
-pub use tsox_checker::bridge::{count_inferences, inference_counts};
 /// The flow comparison totals, as text, for a front end to print when it has finished.
 pub use tsox_checker::bridge::flow_shadow::take_summary as take_flow_shadow_summary;
 /// What the last file checked on this thread cost the flow walk, for tests of its complexity.
@@ -45,6 +44,7 @@ pub use tsox_checker::bridge::flow_shadow::walk_steps_for_current_thread;
 /// The semantic-intelligence layer: what an item is, what it reads, and what an edit affects.
 #[cfg(feature = "inspect-analysis")]
 pub use tsox_checker::bridge::item_tree as inspect;
+pub use tsox_checker::bridge::{count_inferences, inference_counts};
 pub use unit::{
     AmbientExports, CancelToken, ReturnRead, UnitContext, UnitError, UnitOutput, Worker,
 };
