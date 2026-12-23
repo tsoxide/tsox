@@ -14,8 +14,8 @@ Which code each caller goes through to reach the checker. Read from source at `b
 
 | Caller | Route |
 | --- | --- |
-| CLI with a `tsconfig` (default), `--watch`, `--incremental` | Query project |
-| CLI `--cold` / `--fast`, `--no-incremental`, `--cycles`, `--partial`, `--eager-libs`, `--explain-drops` | Batch project |
+| CLI with a `tsconfig` (default), `--cold` / `--fast`, `--watch`, `--incremental` | Query project (`--cold` without the library cache) |
+| CLI `--no-incremental`, `--cycles`, `--partial`, `--eager-libs`, `--explain-drops` | Batch project |
 | CLI built without `module-resolution` | Single source, file by file (`check_flat`) |
 | `insight` command | Query project |
 | LSP diagnostics | Query project (`check_cancellable`) |
@@ -30,10 +30,19 @@ Which code each caller goes through to reach the checker. Read from source at `b
 cycle changed. `check_provider` runs `check_provider_isolated`. Both functions live in
 `tsox-project`, next to the batch driver, and the unit check ends in `run_unit` there.
 
-## Duplicate work found so far
+## Types for hover
 
-- **Hover checks a unit again.** `IncrementalProject::type_at` calls `probe_unit_isolated`, which
-  checks the file's unit a second time against its dependencies' exports and memoizes nothing.
-  Every hover or signature-help request pays for one unit, and the answer comes from a separate
-  walk from the one that produced the diagnostics (INV-2). This is input to Phase 2.
-- **Two project drivers** schedule units and build export digests (ADR-016).
+`IncrementalProject::type_at` answers from a table of the whole file's types. A file that an
+editor holds, or that was asked about once, is watched, and each later check of its unit records
+the table (`incremental/hover.rs`). The last 8 watched files are kept. A file asked about for the
+first time, with no table, is checked once more.
+
+## Cost of `--cold` against the batch path
+
+Measured with release builds on 2 cores, same output: 2 files 37 ms against 28 ms, 400 small files
+232 ms against 149 ms. About 25 ms is opening the project; the rest is in `run_project`.
+
+## Duplicate work
+
+- **Two project drivers** schedule units and build export digests (ADR-016). The batch driver
+  stays as the reference until a corpus run shows the query layer equal to it.

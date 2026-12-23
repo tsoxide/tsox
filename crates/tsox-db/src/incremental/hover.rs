@@ -57,7 +57,13 @@ impl Hover {
             .collect()
     }
 
-    pub(super) fn keep(&self, key: u64, output: &Arc<SccOutput>, text: u128, table: Arc<TypeTable>) {
+    pub(super) fn keep(
+        &self,
+        key: u64,
+        output: &Arc<SccOutput>,
+        text: u128,
+        table: Arc<TypeTable>,
+    ) {
         if let Some((_, held)) = self.files().iter_mut().find(|(held, _)| *held == key) {
             *held = Some(Held {
                 output: Arc::downgrade(output),

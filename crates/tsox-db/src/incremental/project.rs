@@ -43,8 +43,9 @@ use tsox_base::host::Host;
 use tsox_project::host::FsHost;
 
 use super::metrics::Stopwatch;
-use tsox_checker::bridge::ProbeRequest;
-use super::{Completion, Database, IncrementalDb, MemoryReport, QueryMetric, SourceFile, SourceKind};
+use super::{
+    Completion, Database, IncrementalDb, MemoryReport, QueryMetric, SourceFile, SourceKind,
+};
 use crate::keys::DeclKey;
 use crate::module_resolution::check::{
     Checked, ImportReads, KeptUnit, ProviderBase, RunOptions, UnitCache, UnitExports, UnitMemo,
@@ -57,6 +58,7 @@ use crate::module_resolution::{
 };
 use crate::portable::PortableDecl;
 use crate::types::FileId;
+use tsox_checker::bridge::ProbeRequest;
 
 // ---------------------------------------------------------------------------------------
 // Values the queries return. Each is compared by a digest of what a reader can see, so a
@@ -354,7 +356,8 @@ fn keep_types(
             && let Some(key) = bundle.file_key.get(id.index() as usize)
             && let Some(text) = bundle.text(db, id)
         {
-            db.hover().keep(*key, output, text_hash(&text), Arc::new(table));
+            db.hover()
+                .keep(*key, output, text_hash(&text), Arc::new(table));
         }
     }
 }
@@ -2100,10 +2103,7 @@ impl IncrementalProject {
     }
 
     /// `check_cancellable`, saying how far the check got.
-    pub fn check_completion(
-        &mut self,
-        token: &crate::CancelToken,
-    ) -> Completion<ProjectReport> {
+    pub fn check_completion(&mut self, token: &crate::CancelToken) -> Completion<ProjectReport> {
         match self.check_cancellable(token) {
             Ok(report) => Completion::of(report),
             Err(_) if token.is_cancelled() => Completion::Cancelled,

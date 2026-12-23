@@ -27,8 +27,8 @@ Put new code in the lowest crate that can hold it.
     front end -> IncrementalProject::check (db) -> check_scc / check_provider
               -> check_unit_isolated (project) -> checker -> types
 
-`--cold` and the other batch flags enter at `check_project` instead. Both routes must give the same
-report. See `docs/architecture/entry-points.md`.
+`--cold` takes the same route with no library cache. `--no-incremental` and the other batch flags
+enter at `check_project`, the reference driver. Both routes must give the same report. See `docs/architecture/entry-points.md`.
 
 - A unit reads only what the units it waits for published. No `TypeId` crosses a unit.
 - Output never depends on finishing order, worker count or hash map iteration (`clippy.toml`).

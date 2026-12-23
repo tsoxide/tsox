@@ -543,7 +543,9 @@ fn print_timings(project: &tsox::IncrementalProject, options: &Options) {
 #[cfg(all(feature = "module-resolution", feature = "incremental"))]
 fn available_memory() -> Option<u64> {
     let text = fs::read_to_string("/proc/meminfo").ok()?;
-    let line = text.lines().find(|line| line.starts_with("MemAvailable:"))?;
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("MemAvailable:"))?;
     let kilobytes: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
     Some(kilobytes * 1024)
 }

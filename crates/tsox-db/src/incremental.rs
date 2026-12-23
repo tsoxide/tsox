@@ -96,9 +96,9 @@ mod metrics;
 mod project;
 mod status;
 pub use memory::MemoryReport;
-pub use status::Completion;
 pub use metrics::{Metrics, QueryMetric, QueryTimer};
 pub use project::{CheckStats, IncrementalProject, ModuleHeader, SecondPass};
+pub use status::Completion;
 
 // The database the project drives. `files` maps the checker's FileId to its input, so a
 // file is updated in place and never gets a second input for the same id.
