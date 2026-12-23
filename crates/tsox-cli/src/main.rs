@@ -171,11 +171,12 @@ fn main_inner() -> ExitCode {
         }
     };
 
-    // `--fast` is the cold batch check: the same graph and checker as the default, with no
-    // library cache and no query layer, so nothing from an earlier run can change its answer.
+    // `--cold` (also spelled `--fast`) is the cold batch check: the same graph and checker as the
+    // default, with no library cache and no query layer, so nothing from an earlier run can change
+    // its answer. Two modes in total: incremental (the default) and cold.
     if options.flat && options.incremental {
         eprintln!(
-            "error: --fast is a cold batch check; it cannot be combined with --incremental or --watch"
+            "error: --cold is a cold batch check; it cannot be combined with --incremental or --watch"
         );
         return ExitCode::from(2);
     }
@@ -184,7 +185,7 @@ fn main_inner() -> ExitCode {
             .iter()
             .any(|arg| arg == "--lib-cache" || arg.starts_with("--lib-cache="))
     {
-        eprintln!("error: --fast checks cold and takes no --lib-cache");
+        eprintln!("error: --cold checks cold and takes no --lib-cache");
         return ExitCode::from(2);
     }
 
@@ -744,7 +745,7 @@ fn parse_options(args: &[String]) -> Option<Options> {
         project,
         flat: args
             .iter()
-            .any(|arg| arg == "--fast" || arg == "--explain-drops"),
+            .any(|arg| arg == "--cold" || arg == "--fast" || arg == "--explain-drops"),
         cycles: args.iter().any(|arg| arg == "--cycles"),
         partial: args.iter().any(|arg| arg == "--partial"),
         eager_libs: args.iter().any(|arg| arg == "--eager-libs"),
@@ -756,7 +757,8 @@ fn parse_options(args: &[String]) -> Option<Options> {
             && !args.iter().any(|arg| {
                 matches!(
                     arg.as_str(),
-                    "--fast"
+                    "--cold"
+                        | "--fast"
                         | "--no-incremental"
                         | "--cycles"
                         | "--partial"
@@ -858,17 +860,25 @@ fn print_help() {
     println!(
         "tsox: a from-scratch TypeScript type checker (experimental CLI)\n\n\
          USAGE:\n    \
-         tsox --project <path-to-tsconfig.json> [--fast] [--cycles] [--partial] [--eager-libs] [--lib-cache <dir> | --no-lib-cache] [--tsc-codes]\n    \
-         [--incremental | --no-incremental | --watch] [--no-cycle-recheck]\n\n\
+         tsox --project <path-to-tsconfig.json>             incremental (default)\n    \
+         tsox --project <path-to-tsconfig.json> --cold      cold\n    \
+         tsox --project <path-to-tsconfig.json> --watch     incremental, re-checks on change\n\n\
+         MODES (two, in total):\n    \
+         incremental (default)  Keep the project in memory and check only what changed.\n    \
+         --cold                 Check everything from nothing, as one batch. Same result,\n                           \
+         no library cache and no incremental state. (--fast is the same.)\n\n\
+         OTHER OPTIONS:\n    \
+         [--cycles] [--partial] [--eager-libs] [--lib-cache <dir> | --no-lib-cache]\n    \
+         [--tsc-codes] [--no-incremental] [--no-cycle-recheck]\n\n\
          OPTIONS:\n    \
          --version, -V       Print the version and exit.\n    \
          --project <path>    Read the tsconfig.json at <path> and check the files its\n                         \
          include/exclude/files select, resolving imports with its\n                         \
          paths, baseUrl, extends and references. If the config cannot\n                         \
          be read, warn and check every .ts/.tsx file under its directory.\n    \
-         --fast              Check cold, as one batch: the same result as the default, with\n                         \
-         no library cache and no incremental state. A build without the\n                         \
+         --cold              Check cold, as one batch (see MODES). A build without the\n                         \
          `module-resolution` feature checks each file on its own.\n    \
+         --fast              The same as --cold (kept for existing scripts).\n    \
          --cycles            Print each import cycle (module graph builds only).\n    \
          --partial           Print each file whose exports are partial, and why, then a\n                         \
          summary by reason with the project files each one reaches\n                         \
