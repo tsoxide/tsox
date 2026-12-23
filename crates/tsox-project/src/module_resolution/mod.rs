@@ -30,7 +30,7 @@ pub use check::{
     check_project_cancellable,
 };
 pub use config::{ConfigError, Json, ProjectConfig, parse_jsonc};
-pub use demand_dom::project_needs_dom_libraries;
+pub use demand_dom::{file_needs_dom_libraries, project_needs_dom_libraries};
 pub use discovery::{ModuleRequest, ModuleRequestKind, ModuleScan, scan_module_requests};
 pub use error::ModuleError;
 pub use graph::{ModuleEdge, ModuleGraph};

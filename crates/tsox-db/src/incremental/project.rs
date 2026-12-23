@@ -52,7 +52,7 @@ use crate::module_resolution::check::{
 };
 use crate::module_resolution::{
     FileState, ModuleGraph, ModuleRequestKind, ModuleResolver, ProjectConfig, ProjectReport,
-    scan_module_requests, unit_dependencies,
+    file_needs_dom_libraries, project_needs_dom_libraries, scan_module_requests, unit_dependencies,
 };
 use crate::portable::PortableDecl;
 use crate::types::FileId;
@@ -1319,6 +1319,8 @@ pub struct IncrementalProject {
     env: u64,
     // Text the editor holds that is not on disk. It wins over the file, for discovery and checking.
     buffers: BTreeMap<PathBuf, Arc<str>>,
+    // Set when the graph was built without the DOM libraries the configuration selects.
+    dom_deferred: bool,
     // Paths whose buffer was set or closed since the last refresh: read them again.
     dirty: std::collections::BTreeSet<PathBuf>,
     // Paths of the graph that could not be read when the graph was built. Still unreadable is
@@ -1492,7 +1494,7 @@ impl IncrementalProject {
         let mut db = Database::new();
         let no_buffers = BTreeMap::new();
         let walk = WalkWatch::new(&*host, config.as_ref());
-        let (graph, entries) = Self::graph_for(
+        let (graph, entries, dom_deferred) = Self::graph_for(
             &host,
             config.as_ref(),
             &entries,
@@ -1524,6 +1526,7 @@ impl IncrementalProject {
             last: CheckStats::default(),
             last_log: Vec::new(),
             env: 0,
+            dom_deferred,
             buffers: BTreeMap::new(),
             dirty: std::collections::BTreeSet::new(),
             missing,
@@ -1545,7 +1548,7 @@ impl IncrementalProject {
         buffers: &BTreeMap<PathBuf, Arc<str>>,
         flow: FlowOptions,
         effects: bool,
-    ) -> Result<(ModuleGraph, Vec<PathBuf>), String> {
+    ) -> Result<(ModuleGraph, Vec<PathBuf>, bool), String> {
         let (resolver, root) = match config {
             Some(config) => (
                 ModuleResolver::with_tsconfig(config.config_file())
@@ -1567,8 +1570,31 @@ impl IncrementalProject {
             .map(|path| host.real_path(&path))
             .collect();
         let overlay = |path: &Path| buffers.get(path).cloned();
-        let mut graph = ModuleGraph::build_with_overlay(&entries, &resolver, &overlay)
-            .map_err(|e| e.to_string())?
+        let build = |entries: &[PathBuf]| {
+            ModuleGraph::build_with_overlay(entries, &resolver, &overlay).map_err(|e| e.to_string())
+        };
+        // As in the batch check: the DOM libraries are left out unless some file can observe
+        // them. `entries` stays the full list, which is what the watcher compares against.
+        let mut dom_deferred = false;
+        let graph = match config {
+            Some(config) if config.selects_dom_libraries() => {
+                let lean: Vec<PathBuf> = config
+                    .project_entries_deferring_dom(&resolver)
+                    .map_err(|error| error.to_string())?
+                    .into_iter()
+                    .map(|path| host.real_path(&path))
+                    .collect();
+                let lean = build(&lean)?;
+                if project_needs_dom_libraries(&lean) {
+                    build(&entries)?
+                } else {
+                    dom_deferred = true;
+                    lean
+                }
+            }
+            _ => build(&entries)?,
+        };
+        let mut graph = graph
             .with_host(Arc::clone(host))
             .with_flow(flow)
             .with_effects(effects);
@@ -1578,7 +1604,7 @@ impl IncrementalProject {
                 .with_config(config)
                 .with_type_entries_loaded();
         }
-        Ok((graph, entries))
+        Ok((graph, entries, dom_deferred))
     }
 
     #[allow(clippy::type_complexity)]
@@ -1702,6 +1728,9 @@ impl IncrementalProject {
                 if before != Some(*hash) {
                     edited += 1;
                 }
+                if self.dom_deferred && file_needs_dom_libraries(text, path) {
+                    rebuild = true;
+                }
                 if self.unreadable.get(path) != Some(&!*valid) {
                     rebuild = true;
                 }
@@ -1812,7 +1841,7 @@ impl IncrementalProject {
                 .map_err(|e| e.to_string())?;
             self.config = Some(reloaded);
         }
-        let (graph, entries) = Self::graph_for(
+        let (graph, entries, dom_deferred) = Self::graph_for(
             &self.host,
             self.config.as_ref(),
             &self.entries,
@@ -1821,6 +1850,7 @@ impl IncrementalProject {
             self.effects,
         )?;
         self.entries = entries;
+        self.dom_deferred = dom_deferred;
         self.walk = Mutex::new(WalkWatch::new(&*self.host, self.config.as_ref()));
         let (bundle, states, headers, unreadable, missing) =
             Self::bundle_for(&self.host, &mut self.db, graph, &self.buffers)?;
