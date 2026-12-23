@@ -137,9 +137,7 @@ fn optional_chain_equality<'a, 'b>(
         Some(false)
     } else {
         let before = ctx.diagnostics.len();
-        let other_type = ctx.during(crate::bridge::InferSite::Narrowing, |ctx| {
-            crate::bridge::expressions::infer_expression_type(other, scoping, ctx)
-        });
+        let other_type = ctx.reread(other, scoping);
         ctx.diagnostics.truncate(before);
         // `===` with `null` still means the chain produced a value; only `undefined`
         // (or a type that might be it) can equal a chain that stopped early.

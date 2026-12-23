@@ -209,6 +209,11 @@ pub struct CheckContext<'ast, 'src> {
     pub loop_probe: bool,
     // How often each expression is inferred (see infer_count.rs).
     pub(super) inferred: super::infer_count::InferCount,
+    // Trials open now, what their conditional arms replaced, and the answers narrowing may
+    // reuse (see speculate.rs).
+    pub(super) trials: u32,
+    pub(super) arm_journal: Vec<(u32, Option<(TypeId, TypeId)>)>,
+    pub(super) results: crate::fxhash::FxHashMap<(u32, u32), super::speculate::Inferred>,
     /// The spans of the operands of the binary operation being checked, for the diagnostics that
     /// belong to one operand (TS2362 on the left, TS2363 on the right).
     pub operand_spans: Option<(oxc_span::Span, oxc_span::Span)>,
@@ -685,6 +690,9 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
             in_export_declaration: false,
             loop_probe: false,
             inferred: Default::default(),
+            trials: 0,
+            arm_journal: Vec::new(),
+            results: Default::default(),
             operand_spans: None,
             compound_operator: None,
             abstract_members: Default::default(),

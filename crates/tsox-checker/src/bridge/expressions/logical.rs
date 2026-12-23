@@ -108,8 +108,7 @@ pub(super) fn infer_conditional_expression_type(
     let alternate_type = infer_expression_type(&conditional.alternate, scoping, ctx);
     ctx.narrow = outer_narrow;
 
-    ctx.conditional_arms
-        .insert(conditional.span.start, (consequent_type, alternate_type));
+    ctx.record_arms(conditional.span.start, (consequent_type, alternate_type));
     // `cond ? { a: 1 } : { b: "x" }`: two object literals are normalised against each other.
     if super::objects::is_object_literal(&conditional.consequent)
         && super::objects::is_object_literal(&conditional.alternate)

@@ -17,6 +17,7 @@ pub mod flow;
 pub mod flow_shadow;
 mod implicit_any;
 mod imports;
+mod infer_count;
 #[cfg(feature = "inspect-analysis")]
 pub mod item_tree;
 pub(crate) mod lazy;
@@ -27,9 +28,9 @@ mod octal_escapes;
 mod parameter_properties;
 mod parse;
 mod passes;
-mod infer_count;
 mod probe;
 pub mod reachability;
+mod speculate;
 mod statements;
 mod strict_mode_names;
 mod syntax_errors;

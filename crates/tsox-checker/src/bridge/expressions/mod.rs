@@ -111,7 +111,22 @@ pub fn infer_expression_type(
     ctx: &mut CheckContext<'_, '_>,
 ) -> TypeId {
     ctx.inferred.note(expr.span());
+    // What narrowing may ask for again: a member read or a call, inferred with nothing
+    // expected of it.
+    let reusable = (ctx.keeps_results()
+        && ctx.contextual.is_none()
+        && !ctx.const_context
+        && matches!(
+            expr,
+            Expression::StaticMemberExpression(_)
+                | Expression::ComputedMemberExpression(_)
+                | Expression::CallExpression(_)
+        ))
+    .then(|| ctx.narrow.clone());
     let type_id = infer_expression_type_inner(expr, scoping, ctx);
+    if let Some(narrow) = reusable {
+        ctx.keep_result((expr.span().start, expr.span().end), type_id, narrow);
+    }
     // When someone asked what type is at an offset, an expression that holds it says what it
     // has. Inner expressions are typed first, so the innermost is the one kept.
     super::probe::offer(ctx, expr.span(), type_id);

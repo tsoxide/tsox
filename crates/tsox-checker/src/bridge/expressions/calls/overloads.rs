@@ -1,5 +1,4 @@
 //! Overload selection: candidate fitting, arity and no-match reporting.
-use crate::bridge::InferSite;
 use super::*;
 
 pub(in crate::bridge) enum PickedCallable {
@@ -89,9 +88,7 @@ pub(in crate::bridge) fn pick_callable_member(
                 argument_types.push(if is_candidate_typed(expression) {
                     None
                 } else {
-                    Some(ctx.during(InferSite::Overload, |ctx| {
-                        infer_expression_type(expression, scoping, ctx)
-                    }))
+                    Some(ctx.speculate(|ctx| infer_expression_type(expression, scoping, ctx)))
                 });
             }
             ctx.diagnostics.truncate(reported_before);
@@ -100,7 +97,7 @@ pub(in crate::bridge) fn pick_callable_member(
                 .iter()
                 .map(|&member| {
                     let fit = match ctx.arena.get(member).clone() {
-                        Type::Function(function) => ctx.during(InferSite::Overload, |ctx| {
+                        Type::Function(function) => ctx.speculate(|ctx| {
                             fit_of_candidate(
                                 ctx,
                                 &function,

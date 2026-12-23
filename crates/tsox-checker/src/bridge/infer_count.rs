@@ -5,8 +5,8 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use oxc_span::Span;
 use crate::fxhash::FxHashMap;
+use oxc_span::Span;
 
 /// What the checker is doing when it infers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -93,11 +93,26 @@ mod tests {
     #[test]
     fn a_loop_that_writes_what_it_reads_is_counted_as_repeating() {
         count_inferences();
-        let source = "declare const c: boolean;\nlet x: string | number = 'a';\nwhile (c) { x; x = 1; }\n";
-        let loops = || inference_counts().1.iter().find(|row| row.0 == "loop pass").unwrap().1;
+        let source =
+            "declare const c: boolean;\nlet x: string | number = 'a';\nwhile (c) { x; x = 1; }\n";
+        let loops = || {
+            inference_counts()
+                .1
+                .iter()
+                .find(|row| row.0 == "loop pass")
+                .unwrap()
+                .1
+        };
         let before = loops();
         let mut arena = TypeArena::default();
-        check_file(source, "a.ts", FileId::new(0), &mut arena, FileEnv::default()).unwrap();
+        check_file(
+            source,
+            "a.ts",
+            FileId::new(0),
+            &mut arena,
+            FileEnv::default(),
+        )
+        .unwrap();
         assert!(loops() > before);
     }
 }
