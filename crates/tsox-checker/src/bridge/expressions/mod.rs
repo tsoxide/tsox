@@ -110,6 +110,9 @@ pub fn infer_expression_type(
     scoping: &Scoping,
     ctx: &mut CheckContext<'_, '_>,
 ) -> TypeId {
+    if let Some(type_id) = ctx.take_early((expr.span().start, expr.span().end)) {
+        return type_id;
+    }
     ctx.inferred.note(expr.span());
     // What narrowing may ask for again: a member read or a call, inferred with nothing
     // expected of it.

@@ -38,7 +38,7 @@ pub(in crate::bridge) fn declare_function(func: &Function<'_>, ctx: &mut CheckCo
     // Cost: an implementation signature that does not fit its overloads is not reported (TS2394).
     record_type_predicate(func, symbol_id, ctx);
     if func.body.is_none() {
-        let overloads = ctx.overload_signatures.entry(symbol_id).or_default();
+        let overloads = ctx.overload_signatures.get_or_default(symbol_id);
         overloads.push(function_type);
         let all = overloads.clone();
         let callee = if all.len() == 1 {

@@ -102,12 +102,12 @@ pub struct CheckContext<'ast, 'src> {
     pub never_functions: std::collections::HashSet<oxc_semantic::SymbolId>,
     // Whether a class's first declaration is abstract, by symbol: merged declarations of one name
     // take their abstractness from the first, as tsc does.
-    pub abstract_classes: FxHashMap<SymbolId, bool>,
+    pub abstract_classes: super::journal::TrialMap<SymbolId, bool, crate::fxhash::FxBuildHasher>,
 
     // What the checker knows about each function's return type, by where the function starts:
     // the declared type if it has an annotation, and the types its body returned when this
     // checker collected them. The return-path report pairs these with the flow's facts.
-    pub function_returns: std::collections::HashMap<u32, FunctionReturn>,
+    pub function_returns: super::journal::TrialMap<u32, FunctionReturn>,
 
     // The backward flow resolver, when it is switched on: it watches every read of a variable
     // and compares its answer with the overlay's. Off in a normal run.
@@ -169,7 +169,8 @@ pub struct CheckContext<'ast, 'src> {
     // Inferred signatures for anonymous default function declarations, keyed by their
     // source start offset. They have no SymbolId, but their bodies still need checking
     // before the portable export table is written.
-    pub exported_function_types: FxHashMap<u32, TypeId>,
+    pub exported_function_types:
+        super::journal::TrialMap<u32, TypeId, crate::fxhash::FxBuildHasher>,
 
     pub current_class_instance: Option<TypeId>,
     /// Identities (see `class_identity`) of the classes whose bodies enclose the code being
@@ -180,29 +181,29 @@ pub struct CheckContext<'ast, 'src> {
     /// Checking the body of a constructor, where a `readonly` member of `this` may be assigned.
     pub in_constructor: bool,
     /// Abstract member names per top-level class: implementing one needs no `override`.
-    pub abstract_members: std::collections::HashMap<String, std::collections::HashSet<String>>,
+    pub abstract_members: super::journal::TrialMap<String, std::collections::HashSet<String>>,
     /// Static member names per top-level class, inherited ones included: a static member that
     /// redeclares one needs `override` under `noImplicitOverride` (TS4114).
-    pub static_members: std::collections::HashMap<String, std::collections::HashSet<String>>,
+    pub static_members: super::journal::TrialMap<String, std::collections::HashSet<String>>,
     /// Names already compared with `==` or `===`: such a comparison narrows the name for the
     /// code after it, so a later literal comparison is not judged on the declared literal type.
-    pub compared_names: std::collections::HashSet<String>,
+    pub compared_names: super::journal::TrialSet<String>,
     /// Subset of `compared_names` whose most recent comparison was a tautology — both operands
     /// the same literal (or the variable's own literal value), making the comparison always
     /// true. Code after `if (x == 1) { break; }` when `x: 1` is unreachable, and tsc silences a
     /// later `x == 2` there. tsox's flow narrowing does not narrow a literal to `never`, so this
     /// set carries that signal forward for the next comparison of the same name.
-    pub tautology_compared_names: std::collections::HashSet<String>,
+    pub tautology_compared_names: super::journal::TrialSet<String>,
     // The start offsets of the `switch` statements whose cases cover every value of their
     // discriminant. The flow is run again with these before the return-path and unassigned
     // reports are made (see unreachable_code::check_unreachable_code).
-    pub exhaustive_switches: std::collections::HashSet<u32>,
+    pub exhaustive_switches: super::journal::TrialSet<u32>,
     /// Start offsets of comma expressions that are the callee of an indirect call, `(0, o.f)()`,
     /// whose unused left side tsc does not report (its `isIndirectCall`).
-    pub indirect_call_sequences: std::collections::HashSet<u32>,
-    pub expandos: super::expando::ExpandoMap,
+    pub indirect_call_sequences: super::journal::TrialSet<u32>,
+    pub expandos: super::journal::TrialMap<SymbolId, Vec<String>>,
     // The annotated type of the first `var` declaration of each symbol, for TS2403.
-    pub var_annotations: std::collections::HashMap<oxc_semantic::SymbolId, TypeId>,
+    pub var_annotations: super::journal::TrialMap<oxc_semantic::SymbolId, TypeId>,
     // True while the declaration behind an `export` is checked.
     pub in_export_declaration: bool,
     // True while a loop body is walked only to find the state its head settles on.
@@ -212,7 +213,6 @@ pub struct CheckContext<'ast, 'src> {
     // Trials open now, what their conditional arms replaced, and the answers narrowing may
     // reuse (see speculate.rs).
     pub(super) trials: u32,
-    pub(super) arm_journal: Vec<(u32, Option<(TypeId, TypeId)>)>,
     pub(super) results: crate::fxhash::FxHashMap<(u32, u32), super::speculate::Inferred>,
     /// The spans of the operands of the binary operation being checked, for the diagnostics that
     /// belong to one operand (TS2362 on the left, TS2363 on the right).
@@ -258,7 +258,7 @@ pub struct CheckContext<'ast, 'src> {
     // once per branch that does not fit; the branches' types cannot be recovered from
     // the union the whole expression has, and inferring them again would report their
     // own errors twice, so they are kept when they are first inferred.
-    pub conditional_arms: std::collections::HashMap<u32, (TypeId, TypeId)>,
+    pub conditional_arms: super::journal::TrialMap<u32, (TypeId, TypeId)>,
 
     // The `break` and `continue` targets the walker is currently inside, innermost last.
     // A jump records the narrowing in force where it happens into its target's frame, so
@@ -287,8 +287,8 @@ pub struct CheckContext<'ast, 'src> {
     pub probe: Option<super::probe::ProbeState>,
     // Set once the stack guard has stopped a descent, so one file gives one diagnostic
     // for it however many branches of the nesting hit the limit.
-    nesting_reported: bool,
-    statements_seen: u32,
+    pub(super) nesting_reported: bool,
+    pub(super) statements_seen: u32,
 
     // Where this file's imports come from, when it is checked as part of a project. None
     // for a single-file check, which then leaves its import declarations alone.
@@ -310,7 +310,7 @@ pub struct CheckContext<'ast, 'src> {
     // them. The implementation's own signature is kept apart, because the body is checked against
     // it and it is not part of what a caller can call.
     // What a function that returns `x is T` or `asserts x [is T]` says about its argument.
-    pub type_predicates: std::collections::HashMap<oxc_semantic::SymbolId, TypePredicate>,
+    pub type_predicates: super::journal::TrialMap<oxc_semantic::SymbolId, TypePredicate>,
     // `const { kind, a } = x` where `x` is a union: narrowing `kind` narrows `a` too.
     pub destructured_groups: Vec<DestructuredGroup>,
     // `const isString = typeof x === "string"`: what the condition narrows on each edge, for a later
@@ -318,19 +318,19 @@ pub struct CheckContext<'ast, 'src> {
     /// `const kind = obj.kind` / `const { kind } = obj`: the name stands for the property of a
     /// variable nothing assigns to, so testing it narrows that variable (tsc's aliased discriminant).
     pub discriminant_aliases:
-        std::collections::HashMap<oxc_semantic::SymbolId, (oxc_semantic::SymbolId, String)>,
+        super::journal::TrialMap<oxc_semantic::SymbolId, (oxc_semantic::SymbolId, String)>,
     /// Type guards that are methods, by method name; see `narrow/method_guards.rs`.
-    pub method_guards: std::collections::HashMap<String, crate::bridge::narrow::MethodGuard>,
-    pub aliased_conditions: std::collections::HashMap<
+    pub method_guards: super::journal::TrialMap<String, crate::bridge::narrow::MethodGuard>,
+    pub aliased_conditions: super::journal::TrialMap<
         oxc_semantic::SymbolId,
         (
             crate::bridge::narrow::NarrowState,
             crate::bridge::narrow::NarrowState,
         ),
     >,
-    pub destructured_index: std::collections::HashMap<oxc_semantic::SymbolId, (usize, String)>,
-    pub overload_signatures: std::collections::HashMap<oxc_semantic::SymbolId, Vec<TypeId>>,
-    pub implementation_signatures: std::collections::HashMap<oxc_semantic::SymbolId, TypeId>,
+    pub destructured_index: super::journal::TrialMap<oxc_semantic::SymbolId, (usize, String)>,
+    pub overload_signatures: super::journal::TrialMap<oxc_semantic::SymbolId, Vec<TypeId>>,
+    pub implementation_signatures: super::journal::TrialMap<oxc_semantic::SymbolId, TypeId>,
     // The imported bindings that are functions, by symbol, with the declarations they were
     // bound to. A call to one inside a return expression is noted in `return_reads`.
     pub imported_function_symbols: FxHashMap<SymbolId, Vec<DeclKey>>,
@@ -386,6 +386,7 @@ pub struct ReturnScope {
 // call (see `CheckContext::return_reads`).
 #[derive(Default)]
 pub struct ReturnReads {
+    marks: Vec<[usize; 6]>,
     // The function whose return type is being inferred from the body being walked. None in
     // any nested function, arrow or method, which has its own scope and its own answer.
     pub owner: Option<SymbolId>,
@@ -393,13 +394,17 @@ pub struct ReturnReads {
     pub in_return_expression: bool,
     // The call graph as two adjacency maps (callers to callees and back) with a set for the
     // membership test, so a walk costs the edges it visits and not the edges there are.
-    edge_set: FxHashSet<(SymbolId, SymbolId)>,
-    succ: FxHashMap<SymbolId, Vec<SymbolId>>,
-    pred: FxHashMap<SymbolId, Vec<SymbolId>>,
+    edge_set: super::journal::TrialSet<(SymbolId, SymbolId), crate::fxhash::FxBuildHasher>,
+    succ: super::journal::TrialMap<SymbolId, Vec<SymbolId>, crate::fxhash::FxBuildHasher>,
+    pred: super::journal::TrialMap<SymbolId, Vec<SymbolId>, crate::fxhash::FxBuildHasher>,
     // The same record for calls to imported functions: the declarations a call reaches.
-    imported_by: FxHashMap<SymbolId, std::collections::BTreeSet<DeclKey>>,
-    names: FxHashMap<SymbolId, (String, Span)>,
-    reported: FxHashSet<SymbolId>,
+    imported_by: super::journal::TrialMap<
+        SymbolId,
+        std::collections::BTreeSet<DeclKey>,
+        crate::fxhash::FxBuildHasher,
+    >,
+    names: super::journal::TrialMap<SymbolId, (String, Span), crate::fxhash::FxBuildHasher>,
+    reported: super::journal::TrialSet<SymbolId, crate::fxhash::FxBuildHasher>,
 }
 
 impl ReturnReads {
@@ -412,8 +417,8 @@ impl ReturnReads {
         if let Some(owner) = self.owner
             && self.edge_set.insert((owner, callee))
         {
-            self.succ.entry(owner).or_default().push(callee);
-            self.pred.entry(callee).or_default().push(owner);
+            self.succ.get_or_default(owner).push(callee);
+            self.pred.get_or_default(callee).push(owner);
         }
     }
 
@@ -425,8 +430,7 @@ impl ReturnReads {
         }
         if let Some(owner) = self.owner {
             self.imported_by
-                .entry(owner)
-                .or_default()
+                .get_or_default(owner)
                 .extend(callees.iter().copied());
         }
     }
@@ -470,8 +474,7 @@ impl ReturnReads {
     pub fn note_owner(&mut self, symbol: SymbolId, name: &str, span: Span) {
         self.owner = Some(symbol);
         self.names
-            .entry(symbol)
-            .or_insert_with(|| (name.to_string(), span));
+            .get_or_insert_with(symbol, || (name.to_string(), span));
     }
 
     // The functions on a cycle through `symbol` that have not been reported yet, with the
@@ -666,8 +669,8 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
             narrow: NarrowState::new(),
             flow: crate::reachability::Reachability::default(),
             never_functions: std::collections::HashSet::new(),
-            abstract_classes: FxHashMap::default(),
-            function_returns: std::collections::HashMap::new(),
+            abstract_classes: Default::default(),
+            function_returns: Default::default(),
             shadow: None,
             relation_cache: RelationCache::default(),
             probe: None,
@@ -676,7 +679,7 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
             inferred_returns: None,
             return_reads: ReturnReads::default(),
             lazy: super::lazy::LazyResolver::default(),
-            exported_function_types: FxHashMap::default(),
+            exported_function_types: Default::default(),
             current_class_instance: None,
             current_class_ids: Vec::new(),
             constructor_access: Vec::new(),
@@ -691,7 +694,6 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
             loop_probe: false,
             inferred: Default::default(),
             trials: 0,
-            arm_journal: Vec::new(),
             results: Default::default(),
             operand_spans: None,
             compound_operator: None,
@@ -704,7 +706,7 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
             call_return_context: None,
             contextual: None,
             const_context: false,
-            conditional_arms: std::collections::HashMap::new(),
+            conditional_arms: Default::default(),
             jump_frames: Vec::new(),
             pending_loop_label: None,
             writes: WriteMap::default(),
@@ -716,14 +718,14 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
             importer: Importer::new(),
             imported_names: FxHashMap::default(),
             class_instances: std::collections::HashSet::new(),
-            type_predicates: std::collections::HashMap::new(),
+            type_predicates: Default::default(),
             destructured_groups: Vec::new(),
             discriminant_aliases: Default::default(),
             method_guards: Default::default(),
             aliased_conditions: Default::default(),
-            destructured_index: std::collections::HashMap::new(),
-            overload_signatures: std::collections::HashMap::new(),
-            implementation_signatures: std::collections::HashMap::new(),
+            destructured_index: Default::default(),
+            overload_signatures: Default::default(),
+            implementation_signatures: Default::default(),
             imported_function_symbols: FxHashMap::default(),
             ambient_depth: 0,
             global_values: FxHashMap::default(),
@@ -1060,4 +1062,52 @@ fn relation_names(text: &str) -> String {
         .map(crate::type_display::unqualify_names)
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+impl super::journal::Trial for ReturnReads {
+    fn begin(&mut self) -> usize {
+        // One mark for the six logs: each is the outer state when its own length is kept.
+        let marks = [
+            self.edge_set.begin(),
+            self.succ.begin(),
+            self.pred.begin(),
+            self.imported_by.begin(),
+            self.names.begin(),
+            self.reported.begin(),
+        ];
+        self.marks.push(marks);
+        self.marks.len() - 1
+    }
+
+    fn roll_back(&mut self, mark: usize) {
+        let marks = self.marks[mark];
+        self.marks.truncate(mark);
+        self.edge_set.roll_back(marks[0]);
+        self.succ.roll_back(marks[1]);
+        self.pred.roll_back(marks[2]);
+        self.imported_by.roll_back(marks[3]);
+        self.names.roll_back(marks[4]);
+        self.reported.roll_back(marks[5]);
+    }
+
+    fn commit(&mut self, mark: usize) {
+        let marks = self.marks[mark];
+        self.marks.truncate(mark);
+        self.edge_set.commit(marks[0]);
+        self.succ.commit(marks[1]);
+        self.pred.commit(marks[2]);
+        self.imported_by.commit(marks[3]);
+        self.names.commit(marks[4]);
+        self.reported.commit(marks[5]);
+    }
+
+    fn wrote_since(&self, mark: usize) -> bool {
+        let marks = self.marks[mark];
+        self.edge_set.wrote_since(marks[0])
+            || self.succ.wrote_since(marks[1])
+            || self.pred.wrote_since(marks[2])
+            || self.imported_by.wrote_since(marks[3])
+            || self.names.wrote_since(marks[4])
+            || self.reported.wrote_since(marks[5])
+    }
 }

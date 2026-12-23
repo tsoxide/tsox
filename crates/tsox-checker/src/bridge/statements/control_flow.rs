@@ -82,7 +82,7 @@ pub(super) fn check_if_statement(
     let next_is_dead = (consequent_always_exits && !alternate_always_exits)
         || (!consequent_always_exits && alternate_always_exits);
     if !next_is_dead {
-        ctx.tautology_compared_names = tautologies_before;
+        ctx.tautology_compared_names.replace(tautologies_before);
     }
 }
 
@@ -183,11 +183,9 @@ fn run_loop(
             ctx.narrow = head.clone();
             // The same body is walked again for the real pass below, so what these
             // passes report would otherwise be reported twice.
-            let reported_so_far = ctx.diagnostics.len();
             ctx.loop_probe = true;
-            let result = ctx.during(crate::bridge::InferSite::LoopPass, &mut pass);
+            let result = ctx.speculate(crate::bridge::InferSite::LoopPass, &mut pass);
             ctx.loop_probe = false;
-            ctx.diagnostics.truncate(reported_so_far);
             let next = match result.back {
                 Some(back) => join_states(&outer, &back, &mut ctx.arena),
                 None => outer.clone(),

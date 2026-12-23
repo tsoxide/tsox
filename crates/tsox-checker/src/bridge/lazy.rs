@@ -151,8 +151,7 @@ pub(super) fn resolve<'ast>(
     let outer_narrow = std::mem::take(&mut ctx.narrow);
     let outer_shadow = ctx.shadow.take();
     let outer_contextual = ctx.contextual.take();
-    let inferred =
-        ctx.settled(|ctx| crate::bridge::expressions::infer_expression_type(init, scoping, ctx));
+    let inferred = ctx.infer_early(init, scoping);
     ctx.contextual = outer_contextual;
     ctx.shadow = outer_shadow;
     ctx.narrow = outer_narrow;

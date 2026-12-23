@@ -20,6 +20,7 @@ mod imports;
 mod infer_count;
 #[cfg(feature = "inspect-analysis")]
 pub mod item_tree;
+mod journal;
 pub(crate) mod lazy;
 mod lib_declarations;
 mod model;
