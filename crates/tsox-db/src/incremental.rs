@@ -59,6 +59,10 @@ pub trait IncrementalDb: SalsaDatabase {
     /// Where query bodies count their runs and time.
     fn metrics(&self) -> &Metrics;
 
+    /// The types kept for the files someone has asked about. Not a tracked input: it changes
+    /// what a query records on the side, never what it returns.
+    fn hover(&self) -> &hover::Hover;
+
     /// The token of the check in progress, if the caller gave one. Read by a query that does
     /// long work, so the work can stop; it is not a tracked input.
     fn cancel_token(&self) -> Option<crate::CancelToken>;
@@ -86,6 +90,7 @@ pub trait IncrementalDb: SalsaDatabase {
     fn cycle_recheck_off(&self) -> bool;
 }
 
+mod hover;
 mod metrics;
 mod project;
 pub use metrics::{Metrics, QueryMetric, QueryTimer};
@@ -107,6 +112,8 @@ pub struct Database {
     log: Arc<std::sync::Mutex<Vec<String>>>,
     // Runs and time per query; shared by every handle.
     metrics: Arc<Metrics>,
+    // The types of the files asked about; shared by every handle.
+    hover: Arc<hover::Hover>,
     // The caller's cancel token for the check in progress; shared by every handle.
     cancel: Arc<std::sync::Mutex<Option<crate::CancelToken>>>,
     // The project data of the epoch in force, for queries that read it untracked.
@@ -133,6 +140,10 @@ impl IncrementalDb for Database {
 
     fn metrics(&self) -> &Metrics {
         &self.metrics
+    }
+
+    fn hover(&self) -> &hover::Hover {
+        &self.hover
     }
 
     fn cancel_token(&self) -> Option<crate::CancelToken> {
@@ -328,6 +339,7 @@ mod tests {
             by_path: Arc::default(),
             log: Arc::default(),
             metrics: Arc::default(),
+            hover: Arc::default(),
             cancel: Arc::default(),
             current: Arc::default(),
             providers: Arc::default(),

@@ -54,7 +54,7 @@ use crate::unit::CancelToken;
 use context::CheckContext;
 pub use exports::ExportTable;
 pub use exports::IncompleteReason;
-pub use probe::{ProbeRequest, ProbeState, TypeAtOffset};
+pub use probe::{ProbeRequest, ProbeState, TypeAtOffset, TypeTable};
 
 pub(crate) use parse::analyze;
 pub use parse::parse;
@@ -174,7 +174,7 @@ pub fn check_file(
     ctx.arena.set_nullish_everywhere(nullish);
     let bivariant = !ctx.option(crate::check_options::OptionField::StrictFunctionTypes);
     ctx.arena.set_bivariant_functions(bivariant);
-    ctx.probe = probe.map(|request| ProbeState::new(request.offset()));
+    ctx.probe = probe.map(ProbeState::new);
 
     declare_phase(&program, semantic.scoping(), &mut ctx);
     // The pass is left out only when asked for and only when nothing in the file can need it.
@@ -207,13 +207,8 @@ pub fn check_file(
         return Ok(None);
     }
     // The question about an offset is answered here, with the arena still holding the types.
-    if let (Some(request), Some(mut state)) = (probe, ctx.probe.take()) {
-        if let Some((span, text)) =
-            probe::declared_name(&semantic, &ctx.symbols, &ctx.arena, request.offset())
-        {
-            state.offer(span, text);
-        }
-        request.answer(state.into_answer());
+    if let (Some(request), Some(state)) = (probe, ctx.probe.take()) {
+        state.finish(request, &semantic, &ctx.symbols, &ctx.arena);
     }
     // Read the exports out before publish and before the arena goes back: they are
     // copied out of it, and it is cleared as soon as the unit ends. A check with no

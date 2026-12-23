@@ -43,12 +43,13 @@ use tsox_base::host::Host;
 use tsox_project::host::FsHost;
 
 use super::metrics::Stopwatch;
+use tsox_checker::bridge::ProbeRequest;
 use super::{Database, IncrementalDb, QueryMetric, SourceFile, SourceKind};
 use crate::keys::DeclKey;
 use crate::module_resolution::check::{
     Checked, ImportReads, KeptUnit, ProviderBase, RunOptions, UnitCache, UnitExports, UnitMemo,
     UnitResult, UnitWork, check_provider_isolated, check_unit_isolated, check_unit_rechecking,
-    exports_digest, probe_unit_isolated, provider_ids, run_project, unit_environment,
+    exports_digest, provider_ids, run_project, unit_environment,
 };
 use crate::module_resolution::{
     FileState, ModuleGraph, ModuleRequestKind, ModuleResolver, ProjectConfig, ProjectReport,
@@ -329,6 +330,27 @@ pub struct FileRef<'db> {
     pub env: u64,
 }
 
+fn text_hash(text: &str) -> u128 {
+    xxhash_rust::xxh3::xxh3_128(text.as_bytes())
+}
+
+// Keeps what a check of a unit recorded for its watched files.
+fn keep_types(
+    db: &dyn IncrementalDb,
+    bundle: &Bundle,
+    output: &Arc<SccOutput>,
+    watched: Vec<(FileId, ProbeRequest)>,
+) {
+    for (id, request) in watched {
+        if let Some(table) = request.take_table()
+            && let Some(key) = bundle.file_key.get(id.index() as usize)
+            && let Some(text) = bundle.text(db, id)
+        {
+            db.hover().keep(*key, output, text_hash(&text), Arc::new(table));
+        }
+    }
+}
+
 fn path_key(path: Option<&Path>) -> u64 {
     xxhash_rust::xxh3::xxh3_64(
         path.map(|p| p.to_string_lossy().into_owned())
@@ -538,12 +560,18 @@ pub fn check_scc<'db>(
     let texts_now: Vec<u128> = if cyclic {
         members
             .iter()
-            .map(|id| lookup(*id).map_or(0, |text| xxhash_rust::xxh3::xxh3_128(text.as_bytes())))
+            .map(|id| lookup(*id).map_or(0, |text| text_hash(&text)))
             .collect()
     } else {
         Vec::new()
     };
     let dependencies_now = if cyclic { dependency_digest(&refs) } else { 0 };
+    let watched = db.hover().requests(
+        &members
+            .iter()
+            .filter_map(|id| Some((*bundle.file_key.get(id.index() as usize)?, *id)))
+            .collect(),
+    );
     let mut rechecked = None;
     if cyclic
         && let Some(held) = db
@@ -569,6 +597,7 @@ pub fn check_scc<'db>(
                 cancel.as_ref(),
                 &held.output.result,
                 &changed,
+                &watched,
             );
             if rechecked.is_some() {
                 db.note(&format!("cycle_rechecked:{}", changed.len()));
@@ -586,6 +615,7 @@ pub fn check_scc<'db>(
             cancel.as_ref(),
             &providers.units,
             providers.base(&bundle.graph),
+            &watched,
         ),
     };
     // A unit stopped by the caller has a partial answer. Unwind with Salsa's own cancellation
@@ -597,6 +627,7 @@ pub fn check_scc<'db>(
         std::panic::resume_unwind(Box::new(salsa::Cancelled::Local));
     }
     let output = Arc::new(SccOutput::new(result));
+    keep_types(db, &bundle, &output, watched);
     if cyclic {
         let settled = output.result.unsettled.is_empty().then(|| {
             Arc::new(SettledCycle {
@@ -2010,6 +2041,9 @@ impl IncrementalProject {
     /// because resolution looks at the disk.
     pub fn set_buffer(&mut self, path: &Path, text: &str) {
         let path = canonical(&*self.host, path);
+        // A file an editor holds is one it will ask about: its types are kept by the
+        // check that reads this text, so the first question costs no check of its own.
+        self.db.hover().watch(path_key(Some(&path)));
         self.buffers.insert(path.clone(), Arc::from(text));
         self.dirty.insert(path);
     }
@@ -2062,13 +2096,12 @@ impl IncrementalProject {
         Some(view.report.clone())
     }
 
-    /// The type at `offset` of the file at `path`: the type of the innermost expression that
-    /// holds it, or of the name declared there, written as the checker writes types in its
-    /// messages. The file is checked once more to find out, against what the last `check`
-    /// left its dependencies exporting; nothing is memoized, so this costs one file. `None`
-    /// when nothing typed holds the offset, the file is not in the project, or the last
-    /// `check` did not finish (a dependency not brought up to date, so there is nothing sound
-    /// to check against).
+    /// The type at `offset` (bytes) of `path`, as the checker would write it in its
+    /// messages. A file asked about before is answered from the types its last check kept.
+    /// Otherwise the file is checked once more, against what the last `check` left its
+    /// dependencies exporting, and its types are kept from then on. `None` when nothing typed
+    /// holds the offset, the file is not in the project, or the last `check` did not finish
+    /// (a dependency not brought up to date, so there is nothing sound to check against).
     pub fn type_at(&self, path: &Path, offset: u32) -> Option<tsox_checker::bridge::TypeAtOffset> {
         let bundle = self
             .db
@@ -2080,17 +2113,31 @@ impl IncrementalProject {
         let id = FileId::new(index);
         let unit = *bundle.file_scc.get(index as usize)?;
         let generation = bundle.generation.load(Ordering::SeqCst);
+        let current = |unit: usize| {
+            (bundle.verified[unit].load(Ordering::SeqCst) == generation)
+                .then(|| {
+                    bundle.outputs[unit]
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .upgrade()
+                })
+                .flatten()
+        };
         let mut dependency_exports: Vec<(FileId, Arc<UnitExports>)> = Vec::new();
         for &dependency in &bundle.sccs[unit].dependencies {
-            if bundle.verified[dependency].load(Ordering::SeqCst) != generation {
-                return None;
-            }
-            let output = bundle.outputs[dependency]
-                .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .upgrade()?;
-            dependency_exports.extend(output.shared.iter().cloned());
+            dependency_exports.extend(current(dependency)?.shared.iter().cloned());
         }
+
+        let key = *bundle.file_key.get(index as usize)?;
+        self.db.hover().watch(key);
+        let text = bundle.text(&self.db, id)?;
+        let output = current(unit);
+        if let Some(output) = &output
+            && let Some(table) = self.db.hover().table(key, output, text_hash(&text))
+        {
+            return table.at(offset);
+        }
+
         let refs: Vec<(FileId, &UnitExports)> = dependency_exports
             .iter()
             .map(|(id, exports)| (*id, exports.as_ref()))
@@ -2104,7 +2151,8 @@ impl IncrementalProject {
         let lookup = move |id: FileId| texts.get(&id).cloned();
         let providers = current_providers(&self.db);
         let _timer = self.db.metrics().time("type_at");
-        probe_unit_isolated(
+        let requests = [(id, ProbeRequest::whole_file())];
+        check_unit_isolated(
             &bundle.graph,
             unit,
             &bundle.in_cycle,
@@ -2112,9 +2160,16 @@ impl IncrementalProject {
             &lookup,
             None,
             &providers.units,
-            id,
-            offset,
-        )
+            providers.base(&bundle.graph),
+            &requests,
+        );
+        let table = Arc::new(requests[0].1.take_table()?);
+        if let Some(output) = &output {
+            self.db
+                .hover()
+                .keep(key, output, text_hash(&text), Arc::clone(&table));
+        }
+        table.at(offset)
     }
 
     /// The effect record of each named function in `path`, as the project's last finished check of
@@ -2287,6 +2342,54 @@ mod source_reuse_tests {
         assert!(!missing.contains(&path));
 
         drop(bundle);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod hover_tests {
+    use super::IncrementalProject;
+
+    fn type_at_runs(project: &IncrementalProject) -> u64 {
+        project
+            .take_query_metrics()
+            .iter()
+            .filter(|row| row.name == "type_at")
+            .map(|row| row.runs)
+            .sum()
+    }
+
+    #[test]
+    fn a_file_is_checked_for_a_type_at_most_once_and_not_at_all_when_an_editor_holds_it() {
+        let directory = std::env::temp_dir().join(format!("tsox-hover-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("a.ts");
+        let other = directory.join("b.ts");
+        std::fs::write(&path, "export const n = 1;").unwrap();
+        std::fs::write(&other, "import { n } from './a'; export const m = n;").unwrap();
+        std::fs::write(directory.join("tsconfig.json"), "{}").unwrap();
+        let mut project = IncrementalProject::open(&directory.join("tsconfig.json")).unwrap();
+        project.check().unwrap();
+        type_at_runs(&project);
+
+        // The first question about a file read from disk checks it; later ones do not.
+        assert_eq!(project.type_at(&path, 13).unwrap().text, "1");
+        assert_eq!(project.type_at(&path, 17).unwrap().text, "1");
+        assert_eq!(type_at_runs(&project), 1);
+
+        // From then on each check keeps the types, so an edit costs no second check.
+        for (text, expected) in [("'x'", "\"x\""), ("true", "true")] {
+            project.set_buffer(&path, &format!("export const n = {text};"));
+            project.check().unwrap();
+            assert_eq!(project.type_at(&path, 13).unwrap().text, expected);
+        }
+        assert_eq!(type_at_runs(&project), 0);
+
+        // A file an editor holds is recorded by its first check.
+        project.set_buffer(&other, "import { n } from './a'; export const k = n;");
+        project.check().unwrap();
+        assert!(project.type_at(&other, 38).is_some());
+        assert_eq!(type_at_runs(&project), 0);
         std::fs::remove_dir_all(directory).unwrap();
     }
 }
