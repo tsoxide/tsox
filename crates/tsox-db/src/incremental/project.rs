@@ -44,7 +44,7 @@ use tsox_project::host::FsHost;
 
 use super::metrics::Stopwatch;
 use tsox_checker::bridge::ProbeRequest;
-use super::{Database, IncrementalDb, QueryMetric, SourceFile, SourceKind};
+use super::{Completion, Database, IncrementalDb, MemoryReport, QueryMetric, SourceFile, SourceKind};
 use crate::keys::DeclKey;
 use crate::module_resolution::check::{
     Checked, ImportReads, KeptUnit, ProviderBase, RunOptions, UnitCache, UnitExports, UnitMemo,
@@ -78,6 +78,8 @@ pub struct SccOutput {
     // 128 bits: equality of two outputs is decided by this alone, and a collision would keep
     // a stale result, so it is not left at the width a hash map would be content with.
     digest: u128,
+    // An estimate of what this output takes, for the memory report.
+    bytes: u64,
 }
 
 impl PartialEq for SccOutput {
@@ -90,10 +92,13 @@ impl Eq for SccOutput {}
 impl SccOutput {
     fn new(result: UnitResult) -> Self {
         let mut text = String::new();
+        let mut export_bytes = 0;
         for (report, exports) in &result.files {
             text.push_str(&format!("{report:?}"));
             if let Some(exports) = exports {
-                text.push_str(&export_signature(exports));
+                let signature = export_signature(exports);
+                export_bytes += signature.len();
+                text.push_str(&signature);
             }
         }
         text.push_str(&format!("{:?}", result.unsettled));
@@ -107,7 +112,10 @@ impl SccOutput {
                     .map(|exports| (report.file_id, Arc::new(exports.clone())))
             })
             .collect();
+        // The exports are held twice: in the result and in `shared`.
+        let bytes = (text.len() + export_bytes) as u64;
         Self {
+            bytes,
             result,
             shared,
             digest,
@@ -2056,12 +2064,59 @@ impl IncrementalProject {
         }
     }
 
-    /// What the last `check` did.
+    /// What the results held now take, by estimate. Counted when asked, so it costs a
+    /// check nothing.
+    pub fn memory(&self) -> MemoryReport {
+        let mut report = MemoryReport {
+            type_table_bytes: self.db.hover().bytes(),
+            ..MemoryReport::default()
+        };
+        let Some(bundle) = self
+            .db
+            .current_project()
+            .and_then(|data| data.downcast::<Bundle>().ok())
+        else {
+            return report;
+        };
+        for index in 0..bundle.sources.len() {
+            if let Some(text) = bundle.text(&self.db, FileId::new(index as u32)) {
+                report.source_bytes += text.len() as u64;
+            }
+        }
+        for output in &bundle.outputs {
+            let held = output.read().unwrap_or_else(|e| e.into_inner()).upgrade();
+            if let Some(output) = held {
+                report.units += 1;
+                report.unit_bytes += output.bytes;
+                report.largest_unit_bytes = report.largest_unit_bytes.max(output.bytes);
+            }
+        }
+        report.provider_bytes = current_providers(&self.db)
+            .units
+            .iter()
+            .map(|(_, unit)| export_signature(unit).len() as u64)
+            .sum();
+        report
+    }
+
+    /// `check_cancellable`, saying how far the check got.
+    pub fn check_completion(
+        &mut self,
+        token: &crate::CancelToken,
+    ) -> Completion<ProjectReport> {
+        match self.check_cancellable(token) {
+            Ok(report) => Completion::of(report),
+            Err(_) if token.is_cancelled() => Completion::Cancelled,
+            Err(error) => Completion::Failed(error),
+        }
+    }
+
     /// Runs and time per query since the last call, `type_at` included.
     pub fn take_query_metrics(&self) -> Vec<QueryMetric> {
         self.db.metrics().take()
     }
 
+    /// What the last `check` did.
     pub fn stats(&self) -> CheckStats {
         self.last
     }
@@ -2390,6 +2445,34 @@ mod hover_tests {
         project.check().unwrap();
         assert!(project.type_at(&other, 38).is_some());
         assert_eq!(type_at_runs(&project), 0);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::IncrementalProject;
+
+    #[test]
+    fn a_check_says_how_far_it_got_and_what_its_results_take() {
+        let directory = std::env::temp_dir().join(format!("tsox-status-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("a.ts"), "export const n: string = 1;").unwrap();
+        std::fs::write(directory.join("tsconfig.json"), "{}").unwrap();
+        let mut project = IncrementalProject::open(&directory.join("tsconfig.json")).unwrap();
+
+        let stopped = crate::CancelToken::new();
+        stopped.cancel();
+        assert_eq!(project.check_completion(&stopped).name(), "cancelled");
+
+        let done = project.check_completion(&crate::CancelToken::new());
+        assert_eq!(done.name(), "complete");
+        assert_eq!(done.value().unwrap().diagnostic_count(), 1);
+
+        let memory = project.memory();
+        assert!(memory.source_bytes >= 27);
+        assert!(memory.units >= 1 && memory.largest_unit_bytes > 0);
+        assert!(memory.budget(None) >= memory.largest_unit_bytes);
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

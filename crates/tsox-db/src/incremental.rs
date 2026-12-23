@@ -91,8 +91,12 @@ pub trait IncrementalDb: SalsaDatabase {
 }
 
 mod hover;
+mod memory;
 mod metrics;
 mod project;
+mod status;
+pub use memory::MemoryReport;
+pub use status::Completion;
 pub use metrics::{Metrics, QueryMetric, QueryTimer};
 pub use project::{CheckStats, IncrementalProject, ModuleHeader, SecondPass};
 

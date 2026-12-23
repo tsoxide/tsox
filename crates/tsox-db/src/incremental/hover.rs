@@ -67,6 +67,15 @@ impl Hover {
         }
     }
 
+    /// An estimate of what the records take.
+    pub(super) fn bytes(&self) -> u64 {
+        self.files()
+            .iter()
+            .filter_map(|(_, held)| held.as_ref())
+            .map(|held| held.table.bytes())
+            .sum()
+    }
+
     /// The record of a file, if it was made with this output and this text.
     pub(super) fn table(
         &self,

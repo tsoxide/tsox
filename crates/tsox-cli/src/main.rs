@@ -524,6 +524,28 @@ fn print_timings(project: &tsox::IncrementalProject, options: &Options) {
             row.time.as_secs_f64() * 1000.0
         );
     }
+    let memory = project.memory();
+    eprintln!(
+        "memory: {} KB of source, {} unit result(s) {} KB (largest {} KB), providers {} KB",
+        memory.source_bytes / 1024,
+        memory.units,
+        memory.unit_bytes / 1024,
+        memory.largest_unit_bytes / 1024,
+        memory.provider_bytes / 1024,
+    );
+    eprintln!(
+        "memory: budget {} KB, reported only",
+        memory.budget(available_memory()) / 1024
+    );
+}
+
+// What the host can still give out; only Linux says it here.
+#[cfg(all(feature = "module-resolution", feature = "incremental"))]
+fn available_memory() -> Option<u64> {
+    let text = fs::read_to_string("/proc/meminfo").ok()?;
+    let line = text.lines().find(|line| line.starts_with("MemAvailable:"))?;
+    let kilobytes: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kilobytes * 1024)
 }
 
 #[cfg(not(feature = "module-resolution"))]

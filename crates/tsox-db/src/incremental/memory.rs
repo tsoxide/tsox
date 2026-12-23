@@ -1,0 +1,60 @@
+//! What the project's results take, and the budget they would be held to.
+//!
+//! The numbers are estimates: a result is measured by the length of what it says, not by the
+//! allocator, and the working memory of a check, which is gone when it ends, is not in them.
+//! The budget is reported and not enforced, so it never changes what is kept or found.
+
+// Retained bytes allowed per byte of source. Provisional until measured across projects.
+const BYTES_PER_SOURCE_BYTE: u64 = 8;
+// The most a budget may be, whatever the project and the host.
+const HARD_CAP: u64 = 4 << 30;
+
+/// A count of what is held now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MemoryReport {
+    pub source_bytes: u64,
+    pub units: usize,
+    pub unit_bytes: u64,
+    pub largest_unit_bytes: u64,
+    pub provider_bytes: u64,
+    pub type_table_bytes: u64,
+}
+
+impl MemoryReport {
+    pub fn result_bytes(&self) -> u64 {
+        self.unit_bytes + self.provider_bytes + self.type_table_bytes
+    }
+
+    /// The budget for a project of this size: in proportion to its source, never below its
+    /// largest result, and never above half of what the host has free (when the host says)
+    /// or the hard cap. The floor wins over the ceiling, so one unit always fits.
+    pub fn budget(&self, host_available: Option<u64>) -> u64 {
+        let ceiling = host_available.map_or(HARD_CAP, |free| (free / 2).min(HARD_CAP));
+        self.source_bytes
+            .saturating_mul(BYTES_PER_SOURCE_BYTE)
+            .min(ceiling)
+            .max(self.largest_unit_bytes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HARD_CAP, MemoryReport};
+
+    #[test]
+    fn the_budget_follows_the_source_between_the_largest_unit_and_the_host() {
+        let report = MemoryReport {
+            source_bytes: 1000,
+            largest_unit_bytes: 500,
+            ..MemoryReport::default()
+        };
+        assert_eq!(report.budget(None), 8000);
+        assert_eq!(report.budget(Some(6000)), 3000);
+        assert_eq!(report.budget(Some(100)), 500);
+        let huge = MemoryReport {
+            source_bytes: u64::MAX,
+            ..MemoryReport::default()
+        };
+        assert_eq!(huge.budget(None), HARD_CAP);
+    }
+}

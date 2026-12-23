@@ -69,6 +69,14 @@ impl TypeTable {
             })
     }
 
+    /// An estimate of what the table takes: its entries and each distinct text once.
+    pub fn bytes(&self) -> u64 {
+        let entries = self.entries.len()
+            * (std::mem::size_of::<(u32, u32, Arc<str>)>() + std::mem::size_of::<(u32, u32)>());
+        let texts: usize = self.texts.iter().map(|text| text.len()).sum();
+        (entries + texts) as u64
+    }
+
     fn add(&mut self, span: Span, text: String) {
         if !self.spans.insert((span.start, span.end)) {
             return;

@@ -52,7 +52,9 @@ pub use unit::{
 pub use tsox_checker::unit_snapshot::{SNAPSHOT_FORMAT, SnapshotError, UnitSnapshot};
 
 #[cfg(feature = "incremental")]
-pub use incremental::{CheckStats, IncrementalProject, ModuleHeader, QueryMetric, SecondPass};
+pub use incremental::{
+    CheckStats, Completion, IncrementalProject, MemoryReport, ModuleHeader, QueryMetric, SecondPass,
+};
 #[cfg(feature = "incremental")]
 pub use incremental::{
     Database as IncrementalDatabase, IncrementalDb, SourceFile, SourceKind, source_len,
