@@ -37,6 +37,7 @@ pub use portable::{
 pub use stable_hash::Prim;
 pub use stack_guard::with_deep_stack;
 pub use tsox_checker::bridge::TypeAtOffset;
+pub use tsox_checker::bridge::{count_inferences, inference_counts};
 /// The flow comparison totals, as text, for a front end to print when it has finished.
 pub use tsox_checker::bridge::flow_shadow::take_summary as take_flow_shadow_summary;
 /// What the last file checked on this thread cost the flow walk, for tests of its complexity.

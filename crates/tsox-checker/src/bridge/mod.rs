@@ -27,6 +27,7 @@ mod octal_escapes;
 mod parameter_properties;
 mod parse;
 mod passes;
+mod infer_count;
 mod probe;
 pub mod reachability;
 mod statements;
@@ -54,6 +55,7 @@ use crate::unit::CancelToken;
 use context::CheckContext;
 pub use exports::ExportTable;
 pub use exports::IncompleteReason;
+pub use infer_count::{InferSite, count_inferences, inference_counts};
 pub use probe::{ProbeRequest, ProbeState, TypeAtOffset, TypeTable};
 
 pub(crate) use parse::analyze;

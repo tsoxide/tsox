@@ -449,6 +449,9 @@ fn check_incremental(
     config: Option<&tsox::ProjectConfig>,
 ) -> Result<Tally, String> {
     let config = config.ok_or("--incremental needs a tsconfig.json")?;
+    if options.timings {
+        tsox::count_inferences();
+    }
     let mut project = tsox::IncrementalProject::open(config.config_file())?;
     project.set_flow(options.flow)?;
     project.set_effects(options.effects)?;
@@ -524,6 +527,16 @@ fn print_timings(project: &tsox::IncrementalProject, options: &Options) {
             row.time.as_secs_f64() * 1000.0
         );
     }
+    let (inferred, again) = tsox::inference_counts();
+    let causes: Vec<String> = again
+        .iter()
+        .map(|(cause, count)| format!("{cause} {count}"))
+        .collect();
+    eprintln!(
+        "inference: {inferred} expression(s), {} repeated ({})",
+        again.iter().map(|row| row.1).sum::<u64>(),
+        causes.join(", ")
+    );
     let memory = project.memory();
     eprintln!(
         "memory: {} KB of source, {} unit result(s) {} KB (largest {} KB), providers {} KB",

@@ -110,6 +110,7 @@ pub fn infer_expression_type(
     scoping: &Scoping,
     ctx: &mut CheckContext<'_, '_>,
 ) -> TypeId {
+    ctx.inferred.note(expr.span());
     let type_id = infer_expression_type_inner(expr, scoping, ctx);
     // When someone asked what type is at an offset, an expression that holds it says what it
     // has. Inner expressions are typed first, so the innermost is the one kept.

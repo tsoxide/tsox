@@ -207,6 +207,8 @@ pub struct CheckContext<'ast, 'src> {
     pub in_export_declaration: bool,
     // True while a loop body is walked only to find the state its head settles on.
     pub loop_probe: bool,
+    // How often each expression is inferred (see infer_count.rs).
+    pub(super) inferred: super::infer_count::InferCount,
     /// The spans of the operands of the binary operation being checked, for the diagnostics that
     /// belong to one operand (TS2362 on the left, TS2363 on the right).
     pub operand_spans: Option<(oxc_span::Span, oxc_span::Span)>,
@@ -348,6 +350,20 @@ pub struct CheckContext<'ast, 'src> {
     /// value-position reference to a type-only import, so such a reference arrives without a
     /// symbol; this is how it is told apart from a name that is simply undeclared (TS1361).
     pub type_only_value_names: std::collections::HashSet<String>,
+}
+
+impl CheckContext<'_, '_> {
+    /// Runs `work` as part of a trial, so that what it infers again is counted against it.
+    pub(super) fn during<R>(
+        &mut self,
+        site: super::infer_count::InferSite,
+        work: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let outer = std::mem::replace(&mut self.inferred.site, site);
+        let result = work(self);
+        self.inferred.site = outer;
+        result
+    }
 }
 
 const CANCEL_CHECK_INTERVAL: u32 = 32;
@@ -668,6 +684,7 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
             var_annotations: Default::default(),
             in_export_declaration: false,
             loop_probe: false,
+            inferred: Default::default(),
             operand_spans: None,
             compound_operator: None,
             abstract_members: Default::default(),

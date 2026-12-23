@@ -151,7 +151,9 @@ pub(super) fn resolve<'ast>(
     let outer_narrow = std::mem::take(&mut ctx.narrow);
     let outer_shadow = ctx.shadow.take();
     let outer_contextual = ctx.contextual.take();
-    let inferred = crate::bridge::expressions::infer_expression_type(init, scoping, ctx);
+    let inferred = ctx.during(crate::bridge::InferSite::ReadAhead, |ctx| {
+        crate::bridge::expressions::infer_expression_type(init, scoping, ctx)
+    });
     ctx.contextual = outer_contextual;
     ctx.shadow = outer_shadow;
     ctx.narrow = outer_narrow;
@@ -257,7 +259,9 @@ pub(super) fn walk_function_ahead<'ast>(
     let outer_contextual = ctx.contextual.take();
     let outer_owner = ctx.return_reads.owner.take();
     let outer_in_return = std::mem::replace(&mut ctx.return_reads.in_return_expression, false);
-    crate::bridge::statements::check_function_ahead(func, scoping, ctx);
+    ctx.during(crate::bridge::InferSite::ReadAhead, |ctx| {
+        crate::bridge::statements::check_function_ahead(func, scoping, ctx)
+    });
     ctx.return_reads.owner = outer_owner;
     ctx.return_reads.in_return_expression = outer_in_return;
     ctx.contextual = outer_contextual;

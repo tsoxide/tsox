@@ -185,7 +185,7 @@ fn run_loop(
             // passes report would otherwise be reported twice.
             let reported_so_far = ctx.diagnostics.len();
             ctx.loop_probe = true;
-            let result = pass(ctx);
+            let result = ctx.during(crate::bridge::InferSite::LoopPass, &mut pass);
             ctx.loop_probe = false;
             ctx.diagnostics.truncate(reported_so_far);
             let next = match result.back {

@@ -261,7 +261,9 @@ pub(super) fn by_path(
     narrow: impl Fn(&mut TypeArena, TypeId, bool) -> TypeId,
 ) -> (NarrowState, NarrowState) {
     let mark = ctx.diagnostics.len();
-    let current = crate::bridge::expressions::infer_expression_type(expr, scoping, ctx);
+    let current = ctx.during(crate::bridge::InferSite::Narrowing, |ctx| {
+        crate::bridge::expressions::infer_expression_type(expr, scoping, ctx)
+    });
     ctx.diagnostics.truncate(mark);
     // A gap in this checker's model of the property would otherwise turn into errors on
     // the source, as the instanceof comment above describes.
