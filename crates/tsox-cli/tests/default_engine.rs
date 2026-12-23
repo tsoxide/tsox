@@ -53,3 +53,26 @@ fn the_default_engine_gives_the_batch_answer() {
     assert_eq!(default, diagnostics(&project, &["--fast"]));
     assert_eq!(default, diagnostics(&project, &["--cold"]));
 }
+
+#[test]
+fn timings_are_printed_for_the_query_layer_and_leave_the_answer_alone() {
+    let dir: PathBuf = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("timings");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("a.ts"), "export const n: number = 'x';\n").unwrap();
+    fs::write(dir.join("tsconfig.json"), r#"{"files":["a.ts"]}"#).unwrap();
+    let project = dir.join("tsconfig.json");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_tsox"))
+        .arg("--project")
+        .arg(&project)
+        .args(["--no-lib-cache", "--timings"])
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(errors.contains("timing: check_scc"), "{errors}");
+    assert_eq!(
+        diagnostics(&project, &[]),
+        diagnostics(&project, &["--timings"])
+    );
+}

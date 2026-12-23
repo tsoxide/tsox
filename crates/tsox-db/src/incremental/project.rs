@@ -42,7 +42,8 @@ use tsox_base::check_options::FlowOptions;
 use tsox_base::host::Host;
 use tsox_project::host::FsHost;
 
-use super::{Database, IncrementalDb, SourceFile, SourceKind};
+use super::metrics::Stopwatch;
+use super::{Database, IncrementalDb, QueryMetric, SourceFile, SourceKind};
 use crate::keys::DeclKey;
 use crate::module_resolution::check::{
     Checked, ImportReads, KeptUnit, ProviderBase, RunOptions, UnitCache, UnitExports, UnitMemo,
@@ -357,6 +358,7 @@ pub fn scc_plan<'db>(
     project: ProjectInput,
     scc: SccKey<'db>,
 ) -> Arc<SccPlan> {
+    let _timer = db.metrics().time("scc_plan");
     db.note("scc_plan");
     let bundle = Arc::clone(project.bundle(db));
     let Some(&unit) = bundle.scc_by_key.get(&scc.id(db)) else {
@@ -431,6 +433,7 @@ pub struct DeclRef<'db> {
 
 #[salsa::tracked(returns(clone))]
 pub fn module_header(db: &dyn IncrementalDb, file: SourceFile) -> Arc<ModuleHeader> {
+    let _timer = db.metrics().time("module_header");
     db.note("module_header");
     let path = file.path(db).to_string_lossy().into_owned();
     let scan = scan_module_requests(file.text(db), &path);
@@ -454,6 +457,7 @@ pub fn check_scc<'db>(
     project: ProjectInput,
     scc: SccKey<'db>,
 ) -> Arc<SccOutput> {
+    let _timer = db.metrics().time("check_scc");
     // The one tracked read of the graph: the unit's plan. Everything else is taken from the
     // epoch's data untracked, and the plan says when that data matters.
     let _plan = scc_plan(db, project, SccKey::new(db, scc.id(db), 0));
@@ -807,6 +811,7 @@ pub fn check_provider<'db>(
     project: ProjectInput,
     file: FileRef<'db>,
 ) -> Option<Arc<ProviderOutput>> {
+    let _timer = db.metrics().time("check_provider");
     let bundle = current_bundle(db);
     let index = bundle.file_by_key.get(&file.key(db)).copied()?;
     let id = FileId::new(index);
@@ -862,6 +867,7 @@ pub fn option_value<'db>(
     project: ProjectInput,
     option: OptionRef<'db>,
 ) -> bool {
+    let _timer = db.metrics().time("option_value");
     db.note("option_value");
     let bundle = Arc::clone(project.bundle(db));
     let field = tsox_base::check_options::OptionField::ALL[option.field(db) as usize];
@@ -874,6 +880,7 @@ pub fn decl_shape<'db>(
     project: ProjectInput,
     decl: DeclRef<'db>,
 ) -> DeclShape {
+    let _timer = db.metrics().time("decl_shape");
     db.note("decl_shape");
     let bundle = Arc::clone(project.bundle(db));
     let key = decl.key(db);
@@ -908,6 +915,7 @@ pub fn export_names<'db>(
     project: ProjectInput,
     file: FileRef<'db>,
 ) -> Arc<NamesEntry> {
+    let _timer = db.metrics().time("export_names");
     db.note("export_names");
     let bundle = Arc::clone(project.bundle(db));
     let index = bundle.file_by_key.get(&file.key(db)).copied();
@@ -960,6 +968,7 @@ pub fn export_lookup<'db>(
     project: ProjectInput,
     name: NameRef<'db>,
 ) -> Arc<Vec<DeclKey>> {
+    let _timer = db.metrics().time("export_lookup");
     db.note("export_lookup");
     let entry = export_names(db, project, FileRef::new(db, name.key(db), name.env(db)));
     let wanted = name.name(db);
@@ -981,6 +990,7 @@ pub fn export_prefix<'db>(
     project: ProjectInput,
     prefix: NameRef<'db>,
 ) -> Arc<Vec<(String, DeclKey)>> {
+    let _timer = db.metrics().time("export_prefix");
     db.note("export_prefix");
     let entry = export_names(
         db,
@@ -1005,6 +1015,7 @@ pub fn export_complete<'db>(
     project: ProjectInput,
     file: FileRef<'db>,
 ) -> bool {
+    let _timer = db.metrics().time("export_complete");
     db.note("export_complete");
     export_names(db, project, file).complete
 }
@@ -1015,6 +1026,7 @@ pub fn file_report<'db>(
     project: ProjectInput,
     file: FileRef<'db>,
 ) -> Option<Arc<FileReportView>> {
+    let _timer = db.metrics().time("file_report");
     db.note("file_report");
     let bundle = Arc::clone(project.bundle(db));
     let index = bundle.file_by_key.get(&file.key(db)).copied()?;
@@ -1338,40 +1350,6 @@ pub struct IncrementalProject {
 // is repeated when one of them moved, and in any case every `BACKSTOP`.
 // Cost: a directory that changes without moving its time, or a file selected from outside the
 // project's directory, is seen after the backstop instead of at once.
-// Elapsed time, for the walk's backstop and what a walk cost. `Instant::now` panics on
-// wasm32-unknown-unknown, which has no clock, so there it reads zero: the backstop never fires
-// and a directory whose time the host cannot give is walked again on every question, which is
-// cheap for the file map such a host serves.
-#[cfg(not(target_family = "wasm"))]
-#[derive(Clone, Copy)]
-struct Stopwatch(std::time::Instant);
-
-#[cfg(not(target_family = "wasm"))]
-impl Stopwatch {
-    fn start() -> Self {
-        Self(std::time::Instant::now())
-    }
-
-    fn elapsed(&self) -> std::time::Duration {
-        self.0.elapsed()
-    }
-}
-
-#[cfg(target_family = "wasm")]
-#[derive(Clone, Copy)]
-struct Stopwatch;
-
-#[cfg(target_family = "wasm")]
-impl Stopwatch {
-    fn start() -> Self {
-        Self
-    }
-
-    fn elapsed(&self) -> std::time::Duration {
-        std::time::Duration::ZERO
-    }
-}
-
 struct WalkWatch {
     root: Option<PathBuf>,
     dirs: Vec<(PathBuf, Option<std::time::SystemTime>)>,
@@ -2015,6 +1993,11 @@ impl IncrementalProject {
     }
 
     /// What the last `check` did.
+    /// Runs and time per query since the last call, `type_at` included.
+    pub fn take_query_metrics(&self) -> Vec<QueryMetric> {
+        self.db.metrics().take()
+    }
+
     pub fn stats(&self) -> CheckStats {
         self.last
     }
@@ -2090,6 +2073,7 @@ impl IncrementalProject {
         }
         let lookup = move |id: FileId| texts.get(&id).cloned();
         let providers = current_providers(&self.db);
+        let _timer = self.db.metrics().time("type_at");
         probe_unit_isolated(
             &bundle.graph,
             unit,

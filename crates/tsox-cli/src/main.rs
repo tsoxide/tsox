@@ -48,6 +48,9 @@ struct Options {
     no_cycle_recheck: bool,
     // The backward flow settings, read from the environment once in `main_inner`.
     flow: tsox::FlowOptions,
+    // `--timings`: print each query's runs and time after a check through the query layer.
+    #[cfg_attr(not(feature = "incremental"), allow(dead_code))]
+    timings: bool,
     // `--effects`: the effects layer (per-function call effects, kept as records for the editor).
     effects: bool,
 }
@@ -452,6 +455,7 @@ fn check_incremental(
     let report = project.check()?;
     let bundle = project.graph();
     let tally = report_project(bundle.module_graph(), &report, options);
+    print_timings(&project, options);
     if !options.watch {
         return Ok(tally);
     }
@@ -502,6 +506,22 @@ fn check_incremental(
         );
         let tally = report_project(bundle.module_graph(), &report, options);
         print_summary(&tally);
+        print_timings(&project, options);
+    }
+}
+
+#[cfg(all(feature = "module-resolution", feature = "incremental"))]
+fn print_timings(project: &tsox::IncrementalProject, options: &Options) {
+    if !options.timings {
+        return;
+    }
+    for row in project.take_query_metrics() {
+        eprintln!(
+            "timing: {:<16} {:>6} run(s) {:>10.1} ms",
+            row.name,
+            row.runs,
+            row.time.as_secs_f64() * 1000.0
+        );
     }
 }
 
@@ -769,6 +789,7 @@ fn parse_options(args: &[String]) -> Option<Options> {
         no_cycle_recheck: args.iter().any(|arg| arg == "--no-cycle-recheck"),
         flow: tsox::FlowOptions::DEFAULT,
         effects: args.iter().any(|arg| arg == "--effects"),
+        timings: args.iter().any(|arg| arg == "--timings"),
     })
 }
 
@@ -869,7 +890,7 @@ fn print_help() {
          no library cache and no incremental state. (--fast is the same.)\n\n\
          OTHER OPTIONS:\n    \
          [--cycles] [--partial] [--eager-libs] [--lib-cache <dir> | --no-lib-cache]\n    \
-         [--tsc-codes] [--no-incremental] [--no-cycle-recheck]\n\n\
+         [--tsc-codes] [--no-incremental] [--no-cycle-recheck] [--timings]\n\n\
          OPTIONS:\n    \
          --version, -V       Print the version and exit.\n    \
          --project <path>    Read the tsconfig.json at <path> and check the files its\n                         \
