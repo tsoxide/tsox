@@ -17,7 +17,7 @@ There are two modes:
 | Mode | Flag | What it does |
 | --- | --- | --- |
 | Incremental (default) | none, or `--watch` to re-check on change | Keeps the project in memory and checks only what changed. |
-| Cold | `--cold` | Checks everything from nothing, as one batch. Same result as incremental, with no library cache and no incremental state. (`--fast` is the same.) |
+| Cold | `--cold` | Checks everything from nothing. Same result as incremental, with no library cache and nothing kept from an earlier run. (`--fast` is the same.) |
 
 | Option | Meaning |
 | --- | --- |

@@ -174,12 +174,13 @@ fn main_inner() -> ExitCode {
         }
     };
 
-    // `--cold` (also spelled `--fast`) is the cold batch check: the same graph and checker as the
-    // default, with no library cache and no query layer, so nothing from an earlier run can change
-    // its answer. Two modes in total: incremental (the default) and cold.
+    // `--cold` (also spelled `--fast`) is the default check run from nothing: the same query layer
+    // with no library cache, so nothing from an earlier run can change its answer. Two modes in
+    // total: incremental (the default) and cold. `--no-incremental` is the older batch driver,
+    // kept as the reference the query layer is compared against.
     if options.flat && options.incremental {
         eprintln!(
-            "error: --cold is a cold batch check; it cannot be combined with --incremental or --watch"
+            "error: --cold checks from nothing; it cannot be combined with --incremental or --watch"
         );
         return ExitCode::from(2);
     }
@@ -777,9 +778,7 @@ fn parse_options(args: &[String]) -> Option<Options> {
             && !args.iter().any(|arg| {
                 matches!(
                     arg.as_str(),
-                    "--cold"
-                        | "--fast"
-                        | "--no-incremental"
+                    "--no-incremental"
                         | "--cycles"
                         | "--partial"
                         | "--eager-libs"
@@ -886,8 +885,8 @@ fn print_help() {
          tsox --project <path-to-tsconfig.json> --watch     incremental, re-checks on change\n\n\
          MODES (two, in total):\n    \
          incremental (default)  Keep the project in memory and check only what changed.\n    \
-         --cold                 Check everything from nothing, as one batch. Same result,\n                           \
-         no library cache and no incremental state. (--fast is the same.)\n\n\
+         --cold                 Check everything from nothing. Same result, with no library\n                           \
+         cache and nothing kept from an earlier run. (--fast is the same.)\n\n\
          OTHER OPTIONS:\n    \
          [--cycles] [--partial] [--eager-libs] [--lib-cache <dir> | --no-lib-cache]\n    \
          [--tsc-codes] [--no-incremental] [--no-cycle-recheck] [--timings]\n\n\
@@ -897,7 +896,7 @@ fn print_help() {
          include/exclude/files select, resolving imports with its\n                         \
          paths, baseUrl, extends and references. If the config cannot\n                         \
          be read, warn and check every .ts/.tsx file under its directory.\n    \
-         --cold              Check cold, as one batch (see MODES). A build without the\n                         \
+         --cold              Check from nothing (see MODES). A build without the\n                         \
          `module-resolution` feature checks each file on its own.\n    \
          --fast              The same as --cold (kept for existing scripts).\n    \
          --cycles            Print each import cycle (module graph builds only).\n    \

@@ -52,6 +52,8 @@ fn the_default_engine_gives_the_batch_answer() {
     assert_eq!(default, diagnostics(&project, &["--no-incremental"]));
     assert_eq!(default, diagnostics(&project, &["--fast"]));
     assert_eq!(default, diagnostics(&project, &["--cold"]));
+    // The batch driver stays as the reference until the corpus agrees.
+    assert_eq!(default, diagnostics(&project, &["--no-incremental"]));
 }
 
 #[test]
