@@ -36,10 +36,6 @@ struct Options {
     // Check through the query layer (`IncrementalProject`): slower on a first run, much faster
     // on every later one. `--watch` implies it.
     incremental: bool,
-    // Whether a run with none of the batch driver's own flags goes through the query layer
-    // (a build with `incremental`, not `--fast`, not `--no-incremental`). A project without a
-    // tsconfig has no project to keep, so it is still checked as a batch.
-    by_default_incremental: bool,
     // Read only by the query-layer driver, which exists in a build with `incremental`.
     #[cfg_attr(not(feature = "incremental"), allow(dead_code))]
     watch: bool,
@@ -176,8 +172,7 @@ fn main_inner() -> ExitCode {
 
     // `--cold` (also spelled `--fast`) is the default check run from nothing: the same query layer
     // with no library cache, so nothing from an earlier run can change its answer. Two modes in
-    // total: incremental (the default) and cold. `--no-incremental` is the older batch driver,
-    // kept as the reference the query layer is compared against.
+    // total: incremental (the default) and cold. Both run on the query layer.
     if options.flat && options.incremental {
         eprintln!(
             "error: --cold checks from nothing; it cannot be combined with --incremental or --watch"
@@ -425,14 +420,11 @@ fn load_config(tsconfig_path: &std::path::Path) -> Result<tsox::ProjectConfig, S
 
 #[cfg(feature = "module-resolution")]
 fn run(
-    files: &[PathBuf],
+    _: &[PathBuf],
     options: &Options,
     config: Option<&tsox::ProjectConfig>,
 ) -> Result<Tally, String> {
-    if options.incremental || (options.by_default_incremental && config.is_some()) {
-        return check_incremental(options, config);
-    }
-    check_with_modules(files, options, config)
+    check_incremental(options, config)
 }
 
 #[cfg(all(feature = "module-resolution", not(feature = "incremental")))]
@@ -448,11 +440,15 @@ fn check_incremental(
     options: &Options,
     config: Option<&tsox::ProjectConfig>,
 ) -> Result<Tally, String> {
-    let config = config.ok_or("--incremental needs a tsconfig.json")?;
+    let config = config.ok_or("checking a project needs a tsconfig.json")?;
     if options.timings {
         tsox::count_inferences();
     }
-    let mut project = tsox::IncrementalProject::open(config.config_file())?;
+    let mut project = if options.eager_libs || std::env::var_os("TSOX_EAGER_LIBS").is_some() {
+        tsox::IncrementalProject::open_eager(config.config_file())?
+    } else {
+        tsox::IncrementalProject::open(config.config_file())?
+    };
     project.set_host_memory(tsox::host_available_memory());
     project.set_flow(options.flow)?;
     project.set_effects(options.effects)?;
@@ -595,79 +591,7 @@ fn check_flat(files: &[PathBuf], flow: tsox::FlowOptions) -> Tally {
     tally
 }
 
-// Builds the module graph from the project's files, then checks the graph layer by
-// layer with the files of a layer in parallel. The graph orders the work and finds
-// imports that resolve to nothing; a file sees what it imports through the exports the
-// files below it published.
-#[cfg(feature = "module-resolution")]
-fn check_with_modules(
-    files: &[PathBuf],
-    options: &Options,
-    config: Option<&tsox::ProjectConfig>,
-) -> Result<Tally, String> {
-    use tsox::{ModuleGraph, ModuleResolver, check_project};
-
-    // The project's tsconfig.json decides its selected source files, standard-library set,
-    // `types`/`typeRoots` declarations, and module resolution. The graph wants absolute paths
-    // so a file reached by an import and the same file named as an entry are one node.
-    let (resolver, root) = match config {
-        Some(config) => (
-            ModuleResolver::with_tsconfig(config.config_file())
-                .with_node_next(config.uses_node_next())
-                .with_classic(config.uses_classic())
-                .with_no_lib(config.effective_compiler_options().no_lib),
-            Some(config.root().to_path_buf()),
-        ),
-        None => (ModuleResolver::new(), None),
-    };
-    // The DOM-family library files are most of the default library. They are left out of the
-    // first graph, and the project is read once to see whether it can observe any of their
-    // globals; only then is the graph built again with them. `--eager-libs` skips the
-    // shortcut and loads everything first, as before.
-    let defer_dom = config.is_some_and(|config| config.selects_dom_libraries())
-        && !options.eager_libs
-        && std::env::var_os("TSOX_EAGER_LIBS").is_none();
-    let entries_for = |with_dom: bool| -> Result<Vec<PathBuf>, String> {
-        let mut entries = if let Some(config) = config {
-            if with_dom {
-                config.project_entries_with_standard_libraries(&resolver)
-            } else {
-                config.project_entries_deferring_dom(&resolver)
-            }
-            .map_err(|error| error.to_string())?
-        } else {
-            files.to_vec()
-        };
-        for path in &mut entries {
-            *path = fs::canonicalize(&*path)
-                .map_err(|error| format!("could not resolve {}: {error}", path.display()))?;
-        }
-        Ok(entries)
-    };
-    let loaded_type_entries = config.is_some();
-    let mut graph = if defer_dom {
-        let lean = ModuleGraph::build(&entries_for(false)?, &resolver)
-            .map_err(|error| error.to_string())?;
-        if tsox::project_needs_dom_libraries(&lean) {
-            ModuleGraph::build(&entries_for(true)?, &resolver).map_err(|error| error.to_string())?
-        } else {
-            lean
-        }
-    } else {
-        ModuleGraph::build(&entries_for(true)?, &resolver).map_err(|error| error.to_string())?
-    };
-    if let (Some(config), Some(root)) = (config, root) {
-        graph = graph.with_root(root).with_config(config);
-        if loaded_type_entries {
-            graph = graph.with_type_entries_loaded();
-        }
-    }
-    graph = graph.with_flow(options.flow).with_effects(options.effects);
-    let report = check_project(&graph);
-    Ok(report_project(&graph, &report, options))
-}
-
-// Prints what a project check found, in the order both ways of checking share, and counts it.
+// Prints what a project check found, and counts it.
 #[cfg(feature = "module-resolution")]
 fn report_project(
     graph: &tsox::ModuleGraph,
@@ -803,17 +727,6 @@ fn parse_options(args: &[String]) -> Option<Options> {
             .iter()
             .any(|arg| arg == "--incremental" || arg == "--watch"),
         watch: args.iter().any(|arg| arg == "--watch"),
-        by_default_incremental: cfg!(feature = "incremental")
-            && !args.iter().any(|arg| {
-                matches!(
-                    arg.as_str(),
-                    "--no-incremental"
-                        | "--cycles"
-                        | "--partial"
-                        | "--eager-libs"
-                        | "--explain-drops"
-                )
-            }),
         no_cycle_recheck: args.iter().any(|arg| arg == "--no-cycle-recheck"),
         flow: tsox::FlowOptions::DEFAULT,
         effects: args.iter().any(|arg| arg == "--effects"),
@@ -918,7 +831,7 @@ fn print_help() {
          cache and nothing kept from an earlier run. (--fast is the same.)\n\n\
          OTHER OPTIONS:\n    \
          [--cycles] [--partial] [--eager-libs] [--lib-cache <dir> | --no-lib-cache]\n    \
-         [--tsc-codes] [--no-incremental] [--no-cycle-recheck] [--timings]\n\n\
+         [--tsc-codes] [--no-cycle-recheck] [--timings]\n\n\
          OPTIONS:\n    \
          --version, -V       Print the version and exit.\n    \
          --project <path>    Read the tsconfig.json at <path> and check the files its\n                         \
@@ -947,10 +860,7 @@ fn print_help() {
          and names quoted in messages are replaced (--report-names keeps them).\n    \
          --report-submit     Post that issue with the GitHub CLI after showing the exact\n                         \
          text and asking y/N (--yes answers it). Falls back to the link.\n    \
-         --incremental       Check through the query layer. This is the default in a build\n                         \
-         with the `incremental` feature; the flag stays for scripts.\n    \
-         --no-incremental    Check as a batch instead, with the batch driver's own library\n                         \
-         loading. --cycles, --partial and --eager-libs imply it.\n    \
+         --incremental       The default; the flag stays for scripts.\n    \
          --watch             Check, then check again whenever a file changes, running only\n                         \
          what the change reaches (implies --incremental).\n    \
          --no-cycle-recheck  With --watch, check a whole import cycle on every edit to it,\n                         \

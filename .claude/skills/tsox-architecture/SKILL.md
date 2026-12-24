@@ -27,8 +27,8 @@ Put new code in the lowest crate that can hold it.
     front end -> IncrementalProject::check (db) -> check_scc / check_provider
               -> check_unit_isolated (project) -> checker -> types
 
-`--cold` takes the same route with no library cache. `--no-incremental` and the other batch flags
-enter at `check_project`, the reference driver. Both routes must give the same report. See `docs/architecture/entry-points.md`.
+Every project front end takes this route; `--cold` is the same route with no library cache. A front
+end never calls the scheduler itself, so checker work needs no change in a front end. See `docs/architecture/entry-points.md`.
 
 - A unit reads only what the units it waits for published. No `TypeId` crosses a unit.
 - Output never depends on finishing order, worker count or hash map iteration (`clippy.toml`).

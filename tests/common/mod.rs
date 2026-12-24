@@ -5,8 +5,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use tsox::{
-    CheckResult, CheckerError, FileOutcome, ModuleGraph, ModuleResolver, ProjectConfig, Severity,
-    check_project,
+    CheckResult, CheckerError, FileOutcome, IncrementalProject, ModuleGraph, ModuleResolver,
+    ProjectConfig, Severity,
 };
 
 // Checks `source` as `a.ts` in a project with the standard library (ES2020), the way a program is
@@ -23,19 +23,10 @@ pub fn project_diagnostics(test: &str, source: &str) -> Vec<(Severity, Option<u3
     )
     .unwrap();
     fs::write(root.join("a.ts"), source).unwrap();
-    let config = ProjectConfig::load(root.join("tsconfig.json")).unwrap();
-    let resolver = ModuleResolver::with_tsconfig(config.config_file());
-    let entries: Vec<_> = config
-        .project_entries_with_standard_libraries(&resolver)
-        .unwrap()
-        .into_iter()
-        .map(|path| fs::canonicalize(path).unwrap())
-        .collect();
-    let graph = ModuleGraph::build(&entries, &resolver)
-        .unwrap()
-        .with_root(&root)
-        .with_config(&config);
-    let report = check_project(&graph);
+    let mut project = IncrementalProject::open(&root.join("tsconfig.json")).unwrap();
+    let report = project.check().unwrap();
+    let bundle = project.graph();
+    let graph = bundle.module_graph();
     let mut found = Vec::new();
     for file in &report.files {
         let name = graph
@@ -127,19 +118,10 @@ fn check_source_under(
         fs::create_dir_all(parent).unwrap();
     }
     fs::write(&path, source).unwrap();
-    let config = ProjectConfig::load(root.join("tsconfig.json")).unwrap();
-    let resolver = ModuleResolver::with_tsconfig(config.config_file());
-    let entries: Vec<_> = config
-        .project_entries_with_standard_libraries(&resolver)
-        .unwrap()
-        .into_iter()
-        .map(|entry| fs::canonicalize(entry).unwrap())
-        .collect();
-    let graph = ModuleGraph::build(&entries, &resolver)
-        .unwrap()
-        .with_root(&root)
-        .with_config(&config);
-    let report = check_project(&graph);
+    let mut project = IncrementalProject::open(&root.join("tsconfig.json")).unwrap();
+    let report = project.check().unwrap();
+    let bundle = project.graph();
+    let graph = bundle.module_graph();
     for file in report.files {
         let is_ours = graph
             .files()

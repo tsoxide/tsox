@@ -7,22 +7,21 @@ Which code each caller goes through to reach the checker. Read from source at `b
 | Route | Entry | Scheduling and reuse |
 | --- | --- | --- |
 | Single source | `TypeChecker::check_source[_with_options]`, `CheckSession::check_source` (`src/lib.rs`), which call `bridge::check_program*` | One file, no module graph. A session reuses its arena. |
-| Batch project | `check_project` (`tsox-project`, `module_resolution/check.rs`) | SCC units on a ready queue. No Salsa. |
+| Scheduler | `run_project` (`tsox-project`, `module_resolution/check.rs`) | SCC units on a ready queue. The query project drives it; `check_project` is it with no memo, for tests and tools. |
 | Query project | `IncrementalProject::check` / `check_cancellable` (`tsox-db`) | Salsa decides what reruns. |
 
 ## Callers
 
 | Caller | Route |
 | --- | --- |
-| CLI with a `tsconfig` (default), `--cold` / `--fast`, `--watch`, `--incremental` | Query project (`--cold` without the library cache) |
-| CLI `--no-incremental`, `--cycles`, `--partial`, `--eager-libs`, `--explain-drops` | Batch project |
+| CLI with a `tsconfig` (default), `--cold` / `--fast`, `--watch`, `--incremental`, `--cycles`, `--partial`, `--eager-libs`, `--explain-drops` | Query project (`--cold` without the library cache) |
 | CLI built without `module-resolution` | Single source, file by file (`check_flat`) |
 | `insight` command | Query project |
 | LSP diagnostics | Query project (`check_cancellable`) |
 | LSP hover and signature help | Query project, `type_at` (see below) |
 | wasm `checkSource` | Single source |
-| wasm project `diagnostics` | Batch project |
-| `tsox-xtask` tools | Single source or batch project; `insight-impact-soundness` also opens a query project |
+| wasm project `diagnostics` | Query project |
+| `tsox-xtask` tools | Single source or the scheduler alone; `insight-impact-soundness` also opens a query project |
 
 ## Inside the query project
 

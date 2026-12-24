@@ -206,7 +206,7 @@ fn incremental_prints_what_the_default_prints() {
     // line has to count the same files.
     let default = Command::new(env!("CARGO_BIN_EXE_tsox"))
         .current_dir(&root)
-        .args(["--project", "tsconfig.json", "--no-incremental"])
+        .args(["--project", "tsconfig.json", "--cold"])
         .output()
         .expect("the binary runs");
     let incremental = Command::new(env!("CARGO_BIN_EXE_tsox"))

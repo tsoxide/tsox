@@ -1372,6 +1372,8 @@ pub struct IncrementalProject {
     buffers: BTreeMap<PathBuf, Arc<str>>,
     // Set when the graph was built without the DOM libraries the configuration selects.
     dom_deferred: bool,
+    // Load every library the configuration selects, even one nothing can observe.
+    eager_libs: bool,
     // Paths whose buffer was set or closed since the last refresh: read them again.
     dirty: std::collections::BTreeSet<PathBuf>,
     // Paths of the graph that could not be read when the graph was built. Still unreadable is
@@ -1523,12 +1525,22 @@ impl IncrementalProject {
         }
         let config =
             ProjectConfig::load_with_host(&*host, tsconfig).map_err(|error| error.to_string())?;
-        Self::build(host, Some(config), Vec::new())
+        Self::build(host, Some(config), Vec::new(), false)
+    }
+
+    /// `open`, loading the DOM libraries even when no file can observe them.
+    pub fn open_eager(tsconfig: &Path) -> Result<Self, String> {
+        let absolute = std::fs::canonicalize(tsconfig)
+            .map_err(|error| format!("could not resolve {}: {error}", tsconfig.display()))?;
+        let host: Arc<dyn Host> = Arc::new(FsHost);
+        let config =
+            ProjectConfig::load_with_host(&*host, &absolute).map_err(|error| error.to_string())?;
+        Self::build(host, Some(config), Vec::new(), true)
     }
 
     /// Opens a project from entry files alone: no tsconfig, no root.
     pub fn open_entries(entries: Vec<PathBuf>) -> Result<Self, String> {
-        Self::build(Arc::new(FsHost), None, entries)
+        Self::build(Arc::new(FsHost), None, entries, false)
     }
 
     /// `open_entries`, with every file read through `host`.
@@ -1536,13 +1548,14 @@ impl IncrementalProject {
         host: Arc<dyn Host>,
         entries: Vec<PathBuf>,
     ) -> Result<Self, String> {
-        Self::build(host, None, entries)
+        Self::build(host, None, entries, false)
     }
 
     fn build(
         host: Arc<dyn Host>,
         config: Option<ProjectConfig>,
         entries: Vec<PathBuf>,
+        eager_libs: bool,
     ) -> Result<Self, String> {
         let mut db = Database::new();
         let no_buffers = BTreeMap::new();
@@ -1554,6 +1567,7 @@ impl IncrementalProject {
             &no_buffers,
             FlowOptions::DEFAULT,
             false,
+            eager_libs,
         )?;
         let (bundle, states, headers, unreadable, missing) =
             Self::bundle_for(&host, &mut db, graph, &no_buffers)?;
@@ -1580,6 +1594,7 @@ impl IncrementalProject {
             last_log: Vec::new(),
             env: 0,
             dom_deferred,
+            eager_libs,
             buffers: BTreeMap::new(),
             dirty: std::collections::BTreeSet::new(),
             missing,
@@ -1603,6 +1618,7 @@ impl IncrementalProject {
         buffers: &BTreeMap<PathBuf, Arc<str>>,
         flow: FlowOptions,
         effects: bool,
+        eager_libs: bool,
     ) -> Result<(ModuleGraph, Vec<PathBuf>, bool), String> {
         let (resolver, root) = match config {
             Some(config) => (
@@ -1632,7 +1648,7 @@ impl IncrementalProject {
         // them. `entries` stays the full list, which is what the watcher compares against.
         let mut dom_deferred = false;
         let graph = match config {
-            Some(config) if config.selects_dom_libraries() => {
+            Some(config) if !eager_libs && config.selects_dom_libraries() => {
                 let lean: Vec<PathBuf> = config
                     .project_entries_deferring_dom(&resolver)
                     .map_err(|error| error.to_string())?
@@ -1903,6 +1919,7 @@ impl IncrementalProject {
             &self.buffers,
             self.flow,
             self.effects,
+            self.eager_libs,
         )?;
         self.entries = entries;
         self.dom_deferred = dom_deferred;

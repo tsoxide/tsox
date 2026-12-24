@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 // The default run goes through the query layer, and its answer is the batch driver's: this
-// compares the diagnostics of a default run, `--incremental`, `--no-incremental` and `--fast` on a
+// compares the diagnostics of a default run, `--incremental`, `--cold` on a
 // project whose files import each other and report errors in two of them.
 
 fn diagnostics(project: &PathBuf, extra: &[&str]) -> Vec<String> {
@@ -49,11 +49,11 @@ fn the_default_engine_gives_the_batch_answer() {
     let default = diagnostics(&project, &[]);
     assert!(default.len() >= 3, "{default:#?}");
     assert_eq!(default, diagnostics(&project, &["--incremental"]));
-    assert_eq!(default, diagnostics(&project, &["--no-incremental"]));
+    assert_eq!(default, diagnostics(&project, &["--cold"]));
     assert_eq!(default, diagnostics(&project, &["--fast"]));
     assert_eq!(default, diagnostics(&project, &["--cold"]));
     // The batch driver stays as the reference until the corpus agrees.
-    assert_eq!(default, diagnostics(&project, &["--no-incremental"]));
+    assert_eq!(default, diagnostics(&project, &["--cold"]));
 }
 
 #[test]

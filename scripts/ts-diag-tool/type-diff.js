@@ -179,7 +179,7 @@ function runTsc(dir, options) {
 function runTsox(dir, options) {
   const config = { compilerOptions: options, files: ["t.ts"] };
   fs.writeFileSync(path.join(dir, "tsconfig.json"), JSON.stringify(config));
-  const result = spawnSync(tsoxBinary(), ["--project", "tsconfig.json", "--no-incremental", "--tsc-codes"], {
+  const result = spawnSync(tsoxBinary(), ["--project", "tsconfig.json", "--cold", "--tsc-codes"], {
     cwd: dir,
     encoding: "utf8",
     maxBuffer: 1 << 28,
