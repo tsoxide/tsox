@@ -66,7 +66,8 @@ itself and can differ from `tsc`: it misses some errors (gaps) and, less often, 
 `tsc` does not (a false positive).
 
 How close it is to `tsc` is measured, not claimed. Every change is run over TypeScript's own test
-suite (release **v6.0.3**: 14,274 files, made of 10,083 single-file cases and 4,191 project cases) and compared with a recorded map
+suite (release **v6.0.3**: 12,396 test files, which split into 14,274 source files: 10,083 single-file tests and
+4,191 files from 2,313 multi-file or JSX tests) and compared with a recorded map
 of what `tsc` says:
 
 <!-- corpus-status:start -->
