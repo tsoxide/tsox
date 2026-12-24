@@ -19,7 +19,7 @@ Which code each caller goes through to reach the checker. Read from source at `b
 | `insight` command | Query project |
 | LSP diagnostics | Query project (`check_cancellable`) |
 | LSP hover and signature help | Query project, `type_at` (see below) |
-| wasm `checkSource` | Single source |
+| wasm `checkSource` | Query project of one file |
 | wasm project `diagnostics` | Query project |
 | `tsox-xtask` tools | Single source or the scheduler alone; `insight-impact-soundness` also opens a query project |
 

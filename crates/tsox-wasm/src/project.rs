@@ -232,7 +232,9 @@ impl Engine {
         if !self.host.is_file(&path) {
             return Err(format!("no such file in the project: {}", path.display()));
         }
-        self.sync()?;
+        // Arms the checker's recursion guard: a wasm build has no thread to arm it, and an
+        // unguarded walk of a deep expression traps instead of reporting.
+        tsox::with_deep_stack(|| self.sync())?;
         let project = self
             .project
             .as_ref()
@@ -256,6 +258,81 @@ impl Engine {
             FileOutcome::CheckFailed(error) => Err(format!("the check failed: {error}")),
         }
     }
+}
+
+// The options `checkSource` has always used when the caller gives none.
+const DEFAULT_SINGLE_OPTIONS: &str = r#"{"strict":true,"noUncheckedIndexedAccess":true,"noPropertyAccessFromIndexSignature":true,"allowUnreachableCode":false}"#;
+
+/// `checkSource`: a project of one file, on the same engine as any other project, so the standard
+/// library is there. The engine is kept while the file name stays the same, so the library is
+/// checked once.
+pub struct SingleFile {
+    compiler_options: String,
+    open: Option<(String, Engine)>,
+}
+
+impl SingleFile {
+    /// `options` are the boolean compiler options the caller set, or `None` for the defaults.
+    pub fn new(options: Option<&BTreeMap<String, bool>>) -> Self {
+        let mut fields: Vec<String> = match options {
+            Some(map) => {
+                let mut map = map.clone();
+                // An unset `strict` is off here, whatever a tsconfig would default it to.
+                map.entry("strict".to_string()).or_insert(false);
+                map.iter()
+                    .map(|(name, on)| format!("\"{name}\":{on}"))
+                    .collect()
+            }
+            None => vec![DEFAULT_SINGLE_OPTIONS.trim_matches(['{', '}']).to_string()],
+        };
+        fields.push("\"jsx\":\"preserve\"".to_string());
+        SingleFile {
+            compiler_options: format!("{{{}}}", fields.join(",")),
+            open: None,
+        }
+    }
+
+    pub fn check(&mut self, source: &str, file_name: &str) -> Result<Vec<WasmDiagnostic>, String> {
+        match &mut self.open {
+            Some((name, engine)) if name == file_name => {
+                engine.set_file(file_name, source.to_string())
+            }
+            _ => {
+                let config = format!(
+                    "{{\"compilerOptions\":{},\"files\":[{}]}}",
+                    self.compiler_options,
+                    json_string(file_name)
+                );
+                let files = BTreeMap::from([
+                    (file_name.to_string(), source.to_string()),
+                    ("tsconfig.json".to_string(), config),
+                ]);
+                let engine = Engine::new(files, "/project", Some("tsconfig.json"), "{}", false)?;
+                self.open = Some((file_name.to_string(), engine));
+            }
+        }
+        let (_, engine) = self.open.as_mut().expect("the engine was just opened");
+        let full = absolute(&engine.root, file_name).display().to_string();
+        let mut list = engine.diagnostics(file_name)?;
+        // The caller knows the file by the name it gave, not by where the engine put it.
+        for diagnostic in &mut list {
+            diagnostic.rename(&full, file_name);
+        }
+        Ok(list)
+    }
+}
+
+fn json_string(text: &str) -> String {
+    let mut out = String::from('"');
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => out.extend(['\\', c]),
+            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 // A path as the engine keys it: absolute, joined to the root when it is relative.
@@ -304,6 +381,16 @@ mod tests {
 
     fn messages(list: &[WasmDiagnostic]) -> Vec<String> {
         list.iter().map(|d| d.message().to_string()).collect()
+    }
+
+    #[test]
+    fn a_single_source_sees_the_standard_library() {
+        let mut single = SingleFile::new(None);
+        let ok = "const n: string = 'a'.toUpperCase(); [1].map((x) => x);";
+        assert!(messages(&single.check(ok, "a.ts").unwrap()).is_empty());
+        let bad = single.check("let y: string = 1;", "a.ts").unwrap();
+        assert_eq!(bad.len(), 1);
+        assert!(bad[0].json_row().contains("not assignable"));
     }
 
     #[test]

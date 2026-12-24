@@ -23,6 +23,11 @@ test("the default checker keeps its historical options", () => {
   assert.ok(messages(list).some((m) => m.includes("undefined")), "index access is unchecked-by-default");
 });
 
+test("a single source sees the standard library", () => {
+  const list = new TsoxChecker().checkSource("const s: string = 'a'.toUpperCase(); [1].map((x) => x);\n", "a.ts");
+  assert.deepEqual(messages(list), []);
+});
+
 test("options reach the checker", () => {
   const source = "const a: number[] = [1];\nconst x: number = a[0];\n";
   const strict = new TsoxChecker({ strict: true }).checkSource(source, "a.ts");
