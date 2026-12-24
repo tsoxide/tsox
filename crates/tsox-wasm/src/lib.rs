@@ -163,7 +163,8 @@ impl Default for TsoxChecker {
 // A project of files held in memory, checked incrementally. `files` maps absolute paths to text;
 // `options` may hold `root` (default `/project`), `tsconfig` (the path of a config file in
 // `files`) and `compilerOptions` (an object, tsconfig's names and values). With no `tsconfig`,
-// one is made from `compilerOptions`.
+// one is made from `compilerOptions`. `availableMemory` (bytes) bounds the reported memory
+// budget (`stats().budget_bytes`).
 //
 // The first `diagnostics` call opens the project and checks what it needs. `setFile` and
 // `removeFile` record a change and do no work; the next `diagnostics` call applies the batch,
@@ -177,7 +178,13 @@ pub struct TsoxProject {
     engine: project::Engine,
 }
 
-const PROJECT_OPTION_NAMES: &[&str] = &["root", "tsconfig", "compilerOptions", "cold"];
+const PROJECT_OPTION_NAMES: &[&str] = &[
+    "root",
+    "tsconfig",
+    "compilerOptions",
+    "cold",
+    "availableMemory",
+];
 
 #[wasm_bindgen]
 impl TsoxProject {
@@ -191,6 +198,7 @@ impl TsoxProject {
         let mut tsconfig: Option<String> = None;
         let mut compiler_options = "{}".to_string();
         let mut cold = false;
+        let mut available_memory = None;
         if !options.is_undefined() && !options.is_null() {
             let object: &js_sys::Object = options
                 .dyn_ref()
@@ -225,6 +233,13 @@ impl TsoxProject {
                     .as_bool()
                     .ok_or_else(|| JsValue::from_str("`cold` must be true or false"))?;
             }
+            let value = get("availableMemory")?;
+            if !value.is_undefined() && !value.is_null() {
+                let bytes = value.as_f64().filter(|n| n.is_finite() && *n >= 0.0);
+                available_memory = Some(bytes.ok_or_else(|| {
+                    JsValue::from_str("`availableMemory` must be a number of bytes")
+                })? as u64);
+            }
             let value = get("compilerOptions")?;
             if !value.is_undefined() && !value.is_null() {
                 compiler_options = js_sys::JSON::stringify(&value)
@@ -232,9 +247,12 @@ impl TsoxProject {
                     .into();
             }
         }
-        let engine =
+        let mut engine =
             project::Engine::new(files, &root, tsconfig.as_deref(), &compiler_options, cold)
                 .map_err(|e| JsValue::from_str(&e))?;
+        if let Some(bytes) = available_memory {
+            engine.set_available_memory(bytes);
+        }
         Ok(Self { engine })
     }
 

@@ -64,6 +64,9 @@ pub struct Stats {
     pub pending: usize,
     /// Files in the current graph, libraries included; zero before the first check.
     pub files_in_graph: usize,
+    /// Estimated bytes the results hold, and the budget for them.
+    pub result_bytes: u64,
+    pub budget_bytes: u64,
 }
 
 pub struct Engine {
@@ -77,6 +80,7 @@ pub struct Engine {
     // Nothing is kept from one check to the next: a change drops the project, so the next call
     // opens it and checks from nothing.
     cold: bool,
+    available_memory: Option<u64>,
     // A file was added or removed since the project last rebuilt its graph. The database
     // does not see a new file on an in-memory host, so the graph is rebuilt for it.
     topology: bool,
@@ -134,6 +138,7 @@ impl Engine {
             pending: BTreeMap::new(),
             project: None,
             cold,
+            available_memory: None,
             topology: false,
             checked: false,
             applied: 0,
@@ -152,8 +157,16 @@ impl Engine {
         self.pending.insert(absolute(&self.root, path), None);
     }
 
+    /// What the embedder can still give out, in bytes. It lowers the budget's ceiling.
+    pub fn set_available_memory(&mut self, bytes: u64) {
+        self.available_memory = Some(bytes);
+    }
+
     pub fn stats(&self) -> Stats {
+        let memory = self.project.as_ref().map(IncrementalProject::memory);
         Stats {
+            result_bytes: memory.map_or(0, |m| m.result_bytes()),
+            budget_bytes: memory.map_or(0, |m| m.budget(self.available_memory)),
             reads: self.counting.reads.load(Ordering::Relaxed),
             builds: self.builds,
             checks: self.checks,

@@ -36,6 +36,14 @@ test("options reach the checker", () => {
   assert.ok(messages(unchecked).some((m) => m.includes("undefined")));
 });
 
+test("the memory budget follows the memory the embedder says it has", () => {
+  const project = new TsoxProject({ "/project/a.ts": "const n: number = 1;\n" }, { availableMemory: 1000000 });
+  project.diagnostics("/project/a.ts");
+  const stats = project.stats();
+  assert.ok(stats.result_bytes > 0);
+  assert.equal(stats.budget_bytes, 500000);
+});
+
 test("a mistyped option is refused", () => {
   assert.throws(() => new TsoxChecker({ strcit: true }), /unknown compiler option `strcit`/);
   assert.throws(() => new TsoxChecker({ strict: "yes" }), /invalid compiler options/);

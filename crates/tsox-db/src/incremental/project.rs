@@ -2135,6 +2135,9 @@ impl IncrementalProject {
     /// What the host has free, when the front end knows. It lowers the budget's ceiling.
     pub fn set_host_memory(&mut self, available: Option<u64>) {
         self.host_memory = available;
+        if let Some(free) = available {
+            tsox_project::module_resolution::set_worker_limit(super::memory::workers_for(free));
+        }
     }
 
     /// `check_cancellable`, saying how far the check got.

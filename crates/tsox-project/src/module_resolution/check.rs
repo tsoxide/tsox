@@ -2284,10 +2284,26 @@ static TEST_DELAY_SALT: std::sync::atomic::AtomicUsize = std::sync::atomic::Atom
 // The pool is built once and kept, since each worker owns an arena that is reused
 // from file to file. If the threads cannot be created, None sends the caller to
 // rayon's global pool, which works but has the small default stack.
+// The most workers the pool may have; zero leaves it to rayon.
+static WORKER_LIMIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Caps the checking workers, for a host short of memory: each one holds its own arenas, so peak
+/// memory grows with their number. Read when the pool is first built, so set it before the first
+/// check. The report does not depend on the number of workers.
+pub fn set_worker_limit(limit: usize) {
+    WORKER_LIMIT.store(limit, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub(super) fn worker_pool() -> Option<&'static rayon::ThreadPool> {
     static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
     POOL.get_or_init(|| {
-        rayon::ThreadPoolBuilder::new()
+        let mut builder = rayon::ThreadPoolBuilder::new();
+        let limit = WORKER_LIMIT.load(std::sync::atomic::Ordering::Relaxed);
+        let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        if limit > 0 && limit < cores {
+            builder = builder.num_threads(limit);
+        }
+        builder
             .stack_size(WORKER_STACK_BYTES)
             .start_handler(|_| crate::stack_guard::set_thread_stack(WORKER_STACK_BYTES))
             .build()

@@ -2,11 +2,23 @@
 //!
 //! The numbers are estimates: a result is measured by the length of what it says, not by the
 //! allocator, and the working memory of a check, which is gone when it ends, is not in them.
-//! The budget is reported, not enforced: every check asks for every unit, so evicting one only
-//! makes the next check compute it again and hold it again.
+//! The budget for results is reported, not enforced: every check asks for every unit, so evicting
+//! one only makes the next check compute it again and hold it again, and results are a percent or
+//! two of the process. What does bound the peak is the number of workers (`workers_for`).
 
-// Retained bytes allowed per byte of source. Provisional until measured across projects.
-const BYTES_PER_SOURCE_BYTE: u64 = 8;
+// Retained bytes allowed per byte of source. The most measured is 11.7, a one-line project with
+// the DOM libraries, whose declarations outweigh their source; zod and rxjs take 8 to 9.
+const BYTES_PER_SOURCE_BYTE: u64 = 16;
+// What one checking worker may add to the peak. The most measured for one more worker is about
+// 230 MB (rxjs from its root config).
+const BYTES_PER_WORKER: u64 = 256 << 20;
+
+/// How many workers half of the free memory has room for, never fewer than one.
+pub(crate) fn workers_for(available: u64) -> usize {
+    usize::try_from(available / 2 / BYTES_PER_WORKER)
+        .unwrap_or(usize::MAX)
+        .max(1)
+}
 // The most a budget may be, whatever the project and the host.
 const HARD_CAP: u64 = 4 << 30;
 
@@ -51,7 +63,14 @@ pub fn host_available_memory() -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{HARD_CAP, MemoryReport};
+    use super::{HARD_CAP, MemoryReport, workers_for};
+
+    #[test]
+    fn a_host_short_of_memory_gets_fewer_workers() {
+        assert_eq!(workers_for(0), 1);
+        assert_eq!(workers_for(1 << 30), 2);
+        assert_eq!(workers_for(16 << 30), 32);
+    }
 
     #[test]
     fn the_budget_follows_the_source_between_the_largest_unit_and_the_host() {
@@ -60,7 +79,7 @@ mod tests {
             largest_unit_bytes: 500,
             ..MemoryReport::default()
         };
-        assert_eq!(report.budget(None), 8000);
+        assert_eq!(report.budget(None), 16000);
         assert_eq!(report.budget(Some(6000)), 3000);
         assert_eq!(report.budget(Some(100)), 500);
         let huge = MemoryReport {
