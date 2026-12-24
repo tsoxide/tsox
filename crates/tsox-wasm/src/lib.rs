@@ -303,8 +303,9 @@ impl TsoxProject {
                     .into();
             }
         }
-        let engine = project::Engine::new(files, &root, tsconfig.as_deref(), &compiler_options, fast)
-            .map_err(|e| JsValue::from_str(&e))?;
+        let engine =
+            project::Engine::new(files, &root, tsconfig.as_deref(), &compiler_options, fast)
+                .map_err(|e| JsValue::from_str(&e))?;
         Ok(Self { engine })
     }
 

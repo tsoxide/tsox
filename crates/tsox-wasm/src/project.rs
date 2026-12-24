@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use tsox::{EmbeddedLibraries, FileOutcome, Host, HostStat, IncrementalProject, LineIndex, MemoryHost};
+use tsox::{
+    EmbeddedLibraries, FileOutcome, Host, HostStat, IncrementalProject, LineIndex, MemoryHost,
+};
 
 mod fast;
 pub use fast::Fast;
@@ -226,7 +228,10 @@ impl Incremental {
             return Err(format!("no such file in the project: {}", path.display()));
         }
         self.sync()?;
-        let project = self.project.as_ref().expect("the project is open after a sync");
+        let project = self
+            .project
+            .as_ref()
+            .expect("the project is open after a sync");
         let file = project
             .file_report(&path)
             .ok_or_else(|| format!("{} is not in the project", path.display()))?;
@@ -275,7 +280,12 @@ impl Engine {
         Ok(if fast {
             Engine::Fast(Fast::new(files, root, tsconfig, compiler_options_json)?)
         } else {
-            Engine::Incremental(Incremental::new(files, root, tsconfig, compiler_options_json)?)
+            Engine::Incremental(Incremental::new(
+                files,
+                root,
+                tsconfig,
+                compiler_options_json,
+            )?)
         })
     }
 
@@ -514,9 +524,18 @@ mod tests {
     #[test]
     fn fast_and_incremental_agree() {
         let files: BTreeMap<String, String> = [
-            ("/project/a.ts", "export const a: number = 'x';\nexport const d = document.title;\n"),
-            ("/project/b.ts", "import { a } from './a';\nexport const b: string = a;\n"),
-            ("/project/c.ts", "export const c: number = [1, 2].map((n) => n * 2)[0];\n"),
+            (
+                "/project/a.ts",
+                "export const a: number = 'x';\nexport const d = document.title;\n",
+            ),
+            (
+                "/project/b.ts",
+                "import { a } from './a';\nexport const b: string = a;\n",
+            ),
+            (
+                "/project/c.ts",
+                "export const c: number = [1, 2].map((n) => n * 2)[0];\n",
+            ),
         ]
         .into_iter()
         .map(|(path, text)| (path.to_string(), text.to_string()))
@@ -530,5 +549,19 @@ mod tests {
             assert_eq!(left, right, "{path}");
         }
         assert!(!incremental.diagnostics("/project/a.ts").unwrap().is_empty());
+    }
+
+    // A project that starts without the DOM libraries must load them when an edit first uses
+    // one of their globals.
+    #[test]
+    fn an_edit_that_first_uses_the_dom_loads_it() {
+        let mut engine = engine(0);
+        engine.diagnostics("/project/src/a.ts").unwrap();
+        engine.set_file(
+            "/project/src/b.ts",
+            "export const b: number = 1;\nexport const t: string = document.title;\n".to_string(),
+        );
+        let found = engine.diagnostics("/project/src/b.ts").unwrap();
+        assert!(found.is_empty(), "{:?}", messages(&found));
     }
 }
