@@ -136,7 +136,7 @@ convert to anything. This checker keeps them in its types in both modes. A flag 
 report site (the "possibly undefined" messages) was tried and reverted: it hid one message and the
 probe then showed `Property 'length' does not exist on type 'string | undefined'`, so the gap is in
 the type layer, not in the reports. The corpus does not exercise it (the attempt changed 0 of
-14,274 files).
+12,139 compared tests).
 
 **Status.** Modelled. The option is a relation parameter: the arena carries it once per file, and
 `null` and `undefined` are subtypes of every type but `never` when it is off. `tests/check_options.rs`

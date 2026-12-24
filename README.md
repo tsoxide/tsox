@@ -66,14 +66,14 @@ itself and can differ from `tsc`: it misses some errors (gaps) and, less often, 
 `tsc` does not (a false positive).
 
 How close it is to `tsc` is measured, not claimed. Every change is run over TypeScript's own test
-suite (release **v6.0.3**: 12,396 test files, which split into 14,274 source files: 10,083 single-file tests and
-4,191 files from 2,313 multi-file or JSX tests) and compared with a recorded map
+suite (release **v6.0.3**: 12,404 test files in `tests/cases/compiler` and `conformance`; 8 known crashers
+are left out, and 257 that hold no TypeScript file have nothing to compare) and compared with a recorded map
 of what `tsc` says:
 
 <!-- corpus-status:start -->
 | | |
 | --- | --- |
-| Files where tsox and tsc agree exactly | **8,852 of 14,274** (62.0%) |
+| Tests where tsox and tsc agree exactly | **7,019 of 12,139** (57.8%) |
 | Lines with a diagnostic from either side | 41,075, of which 22,821 agree |
 | Gaps (tsc reports, tsox misses) | 12,356 lines; most often TS2322 (1100), TS7006 (628), TS2339 (622), TS7026 (605), TS1005 (577) |
 | False positives (tsox reports, tsc does not) | 1,746 lines; most often TS2322 (638), TS2339 (365), TS2345 (272), TS18048 (36), TS2349 (29) |
