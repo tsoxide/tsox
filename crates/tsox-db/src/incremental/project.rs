@@ -1394,6 +1394,7 @@ pub struct IncrementalProject {
     cache_capacity: usize,
     cache_pinned: bool,
     host_memory: Option<u64>,
+    peak_result_bytes: u64,
     last_complete: Option<(ProjectReport, bool)>,
     // The directories the file set was walked from, for `entries_changed`.
     walk: Mutex<WalkWatch>,
@@ -1486,15 +1487,11 @@ fn scan_directories(host: &dyn Host, root: &Path) -> Vec<(PathBuf, Option<std::t
     found
 }
 
-// The least a unit cache holds. It is the capacity `check_scc` is declared with, and a small
-// project never needs more.
-const UNIT_CACHE_FLOOR: usize = 4096;
-
-// How many unit results to keep for a project of `units` units. Every unit must stay memoized,
-// or each check re-runs the evicted ones and a watcher pays for the whole project twice a second.
-// A quarter more covers a unit that runs under two provider keys.
-fn unit_cache_capacity_for(units: usize) -> usize {
-    units.saturating_add(units / 4).max(UNIT_CACHE_FLOOR)
+// How many results to keep for `count` units or files. Every one must stay memoized, or each
+// check re-runs the evicted ones, and a unit runs under at most two provider keys. Zero would
+// mean no limit.
+fn unit_cache_capacity_for(count: usize) -> usize {
+    count.saturating_mul(2).max(1)
 }
 
 // The per-file queries hold a result for every file, so their limit follows the file count and
@@ -1606,6 +1603,7 @@ impl IncrementalProject {
             cache_capacity,
             cache_pinned: false,
             host_memory: None,
+            peak_result_bytes: 0,
             last_complete: None,
             walk: Mutex::new(walk),
         })
@@ -2072,6 +2070,7 @@ impl IncrementalProject {
         self.checked_epoch = self.epoch;
         self.last_digest = Some(digest);
         self.last_log = log;
+        self.peak_result_bytes = self.memory().budget(None);
         Ok(report)
     }
 
@@ -2102,6 +2101,7 @@ impl IncrementalProject {
     pub fn memory(&self) -> MemoryReport {
         let mut report = MemoryReport {
             type_table_bytes: self.db.hover().bytes(),
+            peak_result_bytes: self.peak_result_bytes,
             ..MemoryReport::default()
         };
         let Some(bundle) = self
@@ -2136,7 +2136,10 @@ impl IncrementalProject {
     pub fn set_host_memory(&mut self, available: Option<u64>) {
         self.host_memory = available;
         if let Some(free) = available {
-            tsox_project::module_resolution::set_worker_limit(super::memory::workers_for(free));
+            if let Some(resident) = super::memory::resident_memory() {
+                let workers = super::memory::workers_for(free, resident);
+                tsox_project::module_resolution::set_worker_limit(workers);
+            }
         }
     }
 

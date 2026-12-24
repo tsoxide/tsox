@@ -1198,11 +1198,10 @@ fn an_augmentation_reaches_a_transitive_importer() {
     }
 }
 
-// A project with more units than the cache's floor. Before the cache followed the project, the
-// units past 4096 were evicted and every check ran them again, so an edit that reaches one
-// unit still cost hundreds.
+// A project with many units. A cache smaller than the project evicted units that every check then
+// ran again, so an edit that reaches one unit still cost hundreds.
 #[test]
-fn a_project_past_the_cache_floor_keeps_every_unit_memoized() {
+fn a_large_project_keeps_every_unit_memoized() {
     const FILES: usize = 4300;
     let texts: Vec<(String, String)> = (0..FILES)
         .map(|n| {
@@ -1216,7 +1215,7 @@ fn a_project_past_the_cache_floor_keeps_every_unit_memoized() {
         .iter()
         .map(|(name, text)| (name.as_str(), text.as_str()))
         .collect();
-    let dir = Dir::new("past-floor", &files);
+    let dir = Dir::new("many-units", &files);
     let mut project = dir.open();
     assert!(project.unit_cache_capacity() >= FILES);
     project.check().unwrap();
@@ -1234,10 +1233,22 @@ fn a_project_past_the_cache_floor_keeps_every_unit_memoized() {
 }
 
 #[test]
-fn a_small_project_keeps_the_default_cache_size() {
+fn the_cache_size_follows_the_project() {
     let dir = chain();
-    let project = dir.open();
-    assert_eq!(project.unit_cache_capacity(), 4096);
+    let mut project = dir.open();
+    let small = project.unit_cache_capacity();
+    project.check().unwrap();
+    assert!(small >= project.stats().units_total * 2, "{small}");
+
+    let larger = Dir::new(
+        "larger",
+        &[
+            ("a.ts", "export const a = 1;\n"),
+            ("b.ts", "export const b = 2;\n"),
+        ],
+    );
+    let one = Dir::new("one", &[("a.ts", "export const a = 1;\n")]);
+    assert!(larger.open().unit_cache_capacity() > one.open().unit_cache_capacity());
 }
 
 // A limit the caller chose is theirs: a rebuilt graph does not size the cache over it.

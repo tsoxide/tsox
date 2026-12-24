@@ -37,7 +37,7 @@ test("options reach the checker", () => {
 });
 
 test("the memory budget follows the memory the embedder says it has", () => {
-  const project = new TsoxProject({ "/project/a.ts": "const n: number = 1;\n" }, { availableMemory: 1000000 });
+  const project = new TsoxProject({ "/project/a.ts": "const n: number = 1;\n" }, { availableMemory: 500000 });
   project.diagnostics("/project/a.ts");
   const stats = project.stats();
   assert.ok(stats.result_bytes > 0);
