@@ -107,7 +107,7 @@ impl Engine {
         }
         let memory = Arc::new(MemoryHost::default());
         for (path, text) in files {
-            memory.set(&absolute(&root, &path), text);
+            memory.set(absolute(&root, &path), text);
         }
         let tsconfig = match tsconfig {
             Some(path) => absolute(&root, path),
