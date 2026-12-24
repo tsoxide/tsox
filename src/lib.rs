@@ -54,7 +54,8 @@ pub use tsox_checker::unit_snapshot::{SNAPSHOT_FORMAT, SnapshotError, UnitSnapsh
 
 #[cfg(feature = "incremental")]
 pub use incremental::{
-    CheckStats, Completion, IncrementalProject, MemoryReport, ModuleHeader, QueryMetric, SecondPass,
+    CheckStats, Completion, IncrementalProject, MemoryReport, ModuleHeader, QueryMetric,
+    SecondPass, host_available_memory,
 };
 #[cfg(feature = "incremental")]
 pub use incremental::{

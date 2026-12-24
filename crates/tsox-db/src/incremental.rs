@@ -95,7 +95,7 @@ mod memory;
 mod metrics;
 mod project;
 mod status;
-pub use memory::MemoryReport;
+pub use memory::{MemoryReport, host_available_memory};
 pub use metrics::{Metrics, QueryMetric, QueryTimer};
 pub use project::{CheckStats, IncrementalProject, ModuleHeader, SecondPass};
 pub use status::Completion;

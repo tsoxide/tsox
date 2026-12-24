@@ -583,6 +583,8 @@ impl Engine {
                 (project, Mode::Entries(entries))
             }
         };
+        // A long session on a full machine keeps less.
+        project.set_host_memory(tsox::host_available_memory());
         // The effect layer runs on every check, so each file keeps the records the editor reads.
         #[cfg(feature = "experimental")]
         project.set_effects(true)?;

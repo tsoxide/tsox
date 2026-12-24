@@ -48,6 +48,17 @@ impl MemoryReport {
     }
 }
 
+/// What the host can still give out, for `IncrementalProject::set_host_memory`. Only Linux
+/// says it here; elsewhere the budget keeps to its hard cap.
+pub fn host_available_memory() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = text
+        .lines()
+        .find(|line| line.starts_with("MemAvailable:"))?;
+    let kilobytes: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kilobytes * 1024)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{HARD_CAP, MemoryReport};

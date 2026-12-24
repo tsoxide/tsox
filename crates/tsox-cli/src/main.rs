@@ -453,7 +453,7 @@ fn check_incremental(
         tsox::count_inferences();
     }
     let mut project = tsox::IncrementalProject::open(config.config_file())?;
-    project.set_host_memory(available_memory());
+    project.set_host_memory(tsox::host_available_memory());
     project.set_flow(options.flow)?;
     project.set_effects(options.effects)?;
     project.set_cycle_recheck(!options.no_cycle_recheck);
@@ -551,19 +551,8 @@ fn print_timings(project: &tsox::IncrementalProject, options: &Options) {
     );
     eprintln!(
         "memory: budget {} KB for unit results",
-        memory.budget(available_memory()) / 1024
+        memory.budget(tsox::host_available_memory()) / 1024
     );
-}
-
-// What the host can still give out; only Linux says it here.
-#[cfg(all(feature = "module-resolution", feature = "incremental"))]
-fn available_memory() -> Option<u64> {
-    let text = fs::read_to_string("/proc/meminfo").ok()?;
-    let line = text
-        .lines()
-        .find(|line| line.starts_with("MemAvailable:"))?;
-    let kilobytes: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
-    Some(kilobytes * 1024)
 }
 
 #[cfg(not(feature = "module-resolution"))]
