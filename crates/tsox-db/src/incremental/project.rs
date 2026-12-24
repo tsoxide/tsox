@@ -2022,7 +2022,6 @@ impl IncrementalProject {
             return Err(CANCELLED_CHECK.to_owned());
         }
         log.extend(self.db.take_log());
-        self.hold_to_budget();
         // Work is counted per unit, from the identity each run noted: a unit that ran twice in
         // one check (under two provider keys, or once through a dependent's fallback and once
         // through the driver) is one unit checked, and a unit the driver never asked for is
@@ -2119,27 +2118,6 @@ impl IncrementalProject {
     /// What the host has free, when the front end knows. It lowers the budget's ceiling.
     pub fn set_host_memory(&mut self, available: Option<u64>) {
         self.host_memory = available;
-    }
-
-    // Problem: unit results were bounded by a count, whatever they weighed.
-    // Picked: after a check, when the unit results weigh more than the budget, the count
-    // Salsa keeps is lowered to what fits at their average size; Salsa then evicts the least
-    // recently used when the next edit arrives, and an evicted unit is checked again when
-    // asked. Exports are pinned and provider results are not governed.
-    // Cost: by count, so uneven units can leave the total over or well under the budget.
-    fn hold_to_budget(&mut self) {
-        if self.cache_pinned {
-            return;
-        }
-        let memory = self.memory();
-        let units = self.project.bundle(&self.db).sccs.len();
-        let capacity = memory
-            .capacity_within(memory.budget(self.host_memory))
-            .unwrap_or_else(|| unit_cache_capacity_for(units));
-        if capacity != self.cache_capacity {
-            self.cache_capacity = capacity;
-            check_scc::set_lru_capacity(&mut self.db, capacity);
-        }
     }
 
     /// `check_cancellable`, saying how far the check got.
@@ -2602,15 +2580,6 @@ mod eviction_tests {
         assert_eq!(format!("{:?}", report.files), before);
         assert_eq!(diagnostics(&mut kept), before);
         assert!(!kept.last_complete().unwrap().1);
-        // A host with almost nothing free: the budget falls to the largest unit, the cache
-        // holds fewer units than there are, and the answers stay.
-        let mut tight = IncrementalProject::open(&config).unwrap();
-        tight.set_host_memory(Some(1));
-        let mut free = IncrementalProject::open(&config).unwrap();
-        for _ in 0..2 {
-            assert_eq!(diagnostics(&mut tight), diagnostics(&mut free));
-        }
-        assert!(tight.cache_capacity < free.cache_capacity);
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

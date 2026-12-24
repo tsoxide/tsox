@@ -11,7 +11,7 @@ pub enum Completion<T> {
     Partial(T),
     Cancelled,
     Failed(String),
-    /// Nothing gives this yet: over the budget, results are evicted and recomputed.
+    /// Nothing gives this yet: the budget is reported, not enforced.
     BudgetExceeded,
 }
 

@@ -2,8 +2,8 @@
 //!
 //! The numbers are estimates: a result is measured by the length of what it says, not by the
 //! allocator, and the working memory of a check, which is gone when it ends, is not in them.
-//! Unit results are held to the budget by evicting; that changes what is recomputed and never
-//! what is found.
+//! The budget is reported, not enforced: every check asks for every unit, so evicting one only
+//! makes the next check compute it again and hold it again.
 
 // Retained bytes allowed per byte of source. Provisional until measured across projects.
 const BYTES_PER_SOURCE_BYTE: u64 = 8;
@@ -24,16 +24,6 @@ pub struct MemoryReport {
 impl MemoryReport {
     pub fn result_bytes(&self) -> u64 {
         self.unit_bytes + self.provider_bytes + self.type_table_bytes
-    }
-
-    /// How many unit results of the average size fit in `budget`, or `None` when those
-    /// held already fit.
-    pub fn capacity_within(&self, budget: u64) -> Option<usize> {
-        if self.unit_bytes <= budget || self.units == 0 {
-            return None;
-        }
-        let average = (self.unit_bytes / self.units as u64).max(1);
-        Some((budget / average).max(1) as usize)
     }
 
     /// The budget for a project of this size: in proportion to its source, never below its
@@ -62,18 +52,6 @@ pub fn host_available_memory() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::{HARD_CAP, MemoryReport};
-
-    #[test]
-    fn a_project_over_its_budget_keeps_as_many_units_as_fit() {
-        let report = MemoryReport {
-            units: 10,
-            unit_bytes: 1000,
-            ..MemoryReport::default()
-        };
-        assert_eq!(report.capacity_within(1000), None);
-        assert_eq!(report.capacity_within(350), Some(3));
-        assert_eq!(report.capacity_within(0), Some(1));
-    }
 
     #[test]
     fn the_budget_follows_the_source_between_the_largest_unit_and_the_host() {
