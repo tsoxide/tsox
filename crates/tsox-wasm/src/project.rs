@@ -17,15 +17,12 @@ use tsox::{
     EmbeddedLibraries, FileOutcome, Host, HostStat, IncrementalProject, LineIndex, MemoryHost,
 };
 
-mod fast;
-pub use fast::Fast;
-
 use crate::WasmDiagnostic;
 
 // The project's files as the checker sees them, counting how many times one is read.
-pub(crate) struct Counting {
-    pub(crate) inner: Arc<MemoryHost>,
-    pub(crate) reads: AtomicUsize,
+struct Counting {
+    inner: Arc<MemoryHost>,
+    reads: AtomicUsize,
 }
 
 impl Host for Counting {
@@ -69,7 +66,7 @@ pub struct Stats {
     pub files_in_graph: usize,
 }
 
-pub struct Incremental {
+pub struct Engine {
     files: Arc<MemoryHost>,
     counting: Arc<Counting>,
     host: Arc<dyn Host>,
@@ -77,6 +74,9 @@ pub struct Incremental {
     tsconfig: PathBuf,
     pending: BTreeMap<PathBuf, Option<String>>,
     project: Option<IncrementalProject>,
+    // Nothing is kept from one check to the next: a change drops the project, so the next call
+    // opens it and checks from nothing.
+    cold: bool,
     // A file was added or removed since the project last rebuilt its graph. The database
     // does not see a new file on an in-memory host, so the graph is rebuilt for it.
     topology: bool,
@@ -87,7 +87,7 @@ pub struct Incremental {
     checks: usize,
 }
 
-impl Incremental {
+impl Engine {
     /// `files` maps absolute paths to text. `tsconfig` is the path of a config file inside
     /// `files`; with none, a `tsconfig.json` is made from `compiler_options_json` (the text of a
     /// `compilerOptions` object, `{}` for none) at `<root>/tsconfig.json`.
@@ -96,6 +96,7 @@ impl Incremental {
         root: &str,
         tsconfig: Option<&str>,
         compiler_options_json: &str,
+        cold: bool,
     ) -> Result<Self, String> {
         let root = PathBuf::from(root);
         if !tsox::is_absolute_path(&root) {
@@ -132,6 +133,7 @@ impl Incremental {
             tsconfig,
             pending: BTreeMap::new(),
             project: None,
+            cold,
             topology: false,
             checked: false,
             applied: 0,
@@ -188,6 +190,9 @@ impl Incremental {
             self.applied += 1;
         }
         self.checked = false;
+        if self.cold {
+            self.project = None;
+        }
     }
 
     // Opens the project on first use, then refreshes and checks it when a change is pending.
@@ -254,67 +259,12 @@ impl Incremental {
 }
 
 // A path as the engine keys it: absolute, joined to the root when it is relative.
-pub(crate) fn absolute(root: &Path, path: &str) -> PathBuf {
+fn absolute(root: &Path, path: &str) -> PathBuf {
     let path = Path::new(path);
     if tsox::is_absolute_path(path) {
         path.to_path_buf()
     } else {
         root.join(path)
-    }
-}
-
-/// The engine `TsoxProject` uses: the incremental checker, or with `fast` the cold batch check.
-pub enum Engine {
-    Incremental(Incremental),
-    Fast(Fast),
-}
-
-impl Engine {
-    pub fn new(
-        files: BTreeMap<String, String>,
-        root: &str,
-        tsconfig: Option<&str>,
-        compiler_options_json: &str,
-        fast: bool,
-    ) -> Result<Self, String> {
-        Ok(if fast {
-            Engine::Fast(Fast::new(files, root, tsconfig, compiler_options_json)?)
-        } else {
-            Engine::Incremental(Incremental::new(
-                files,
-                root,
-                tsconfig,
-                compiler_options_json,
-            )?)
-        })
-    }
-
-    pub fn set_file(&mut self, path: &str, text: String) {
-        match self {
-            Engine::Incremental(engine) => engine.set_file(path, text),
-            Engine::Fast(engine) => engine.set_file(path, text),
-        }
-    }
-
-    pub fn remove_file(&mut self, path: &str) {
-        match self {
-            Engine::Incremental(engine) => engine.remove_file(path),
-            Engine::Fast(engine) => engine.remove_file(path),
-        }
-    }
-
-    pub fn stats(&self) -> Stats {
-        match self {
-            Engine::Incremental(engine) => engine.stats(),
-            Engine::Fast(engine) => engine.stats(),
-        }
-    }
-
-    pub fn diagnostics(&mut self, path: &str) -> Result<Vec<WasmDiagnostic>, String> {
-        match self {
-            Engine::Incremental(engine) => engine.diagnostics(path),
-            Engine::Fast(engine) => engine.diagnostics(path),
-        }
     }
 }
 
@@ -341,12 +291,13 @@ mod tests {
         map
     }
 
-    fn engine(extra_unrelated: usize) -> Incremental {
-        Incremental::new(
+    fn engine(extra_unrelated: usize) -> Engine {
+        Engine::new(
             files(extra_unrelated),
             "/project",
             None,
             r#"{"strict": true}"#,
+            false,
         )
         .unwrap()
     }
@@ -429,7 +380,7 @@ mod tests {
     fn a_new_file_can_satisfy_an_import_that_was_missing() {
         let mut map = files(0);
         map.remove("/project/src/b.ts");
-        let mut engine = Incremental::new(map, "/project", None, r#"{"strict": true}"#).unwrap();
+        let mut engine = Engine::new(map, "/project", None, r#"{"strict": true}"#, false).unwrap();
         let missing = engine.diagnostics("/project/src/a.ts").unwrap();
         assert!(
             messages(&missing)
@@ -454,7 +405,7 @@ mod tests {
 
     #[test]
     fn a_relative_root_is_refused() {
-        let error = Incremental::new(BTreeMap::new(), "project", None, "{}")
+        let error = Engine::new(BTreeMap::new(), "project", None, "{}", false)
             .err()
             .unwrap();
         assert!(error.contains("absolute"), "{error}");
@@ -507,7 +458,7 @@ mod tests {
             .cloned()
             .collect();
 
-        let mut engine = Incremental::new(files, "/project", None, &options).unwrap();
+        let mut engine = Engine::new(files, "/project", None, &options, false).unwrap();
         let mut text = String::new();
         for target in &targets {
             let list = engine.diagnostics(target).unwrap();
@@ -518,37 +469,29 @@ mod tests {
         println!("{} files, stats {:?}", targets.len(), engine.stats());
     }
 
-    // The cold and the incremental engines must agree: `fast` is a reference, not a second
-    // opinion. The sample uses a DOM global (so the DOM libraries are loaded) and a plain file
-    // (so they are not needed for it), across an import.
+    // A cold check is the reference: the same answers, before and after an edit, with nothing
+    // kept from the check before.
     #[test]
-    fn fast_and_incremental_agree() {
-        let files: BTreeMap<String, String> = [
-            (
-                "/project/a.ts",
-                "export const a: number = 'x';\nexport const d = document.title;\n",
-            ),
-            (
-                "/project/b.ts",
-                "import { a } from './a';\nexport const b: string = a;\n",
-            ),
-            (
-                "/project/c.ts",
-                "export const c: number = [1, 2].map((n) => n * 2)[0];\n",
-            ),
-        ]
-        .into_iter()
-        .map(|(path, text)| (path.to_string(), text.to_string()))
-        .collect();
-        let options = "{\"strict\": true}";
-        let mut incremental = Engine::new(files.clone(), "/project", None, options, false).unwrap();
-        let mut fast = Engine::new(files, "/project", None, options, true).unwrap();
-        for path in ["/project/a.ts", "/project/b.ts", "/project/c.ts"] {
-            let left = format!("{:?}", incremental.diagnostics(path).unwrap());
-            let right = format!("{:?}", fast.diagnostics(path).unwrap());
-            assert_eq!(left, right, "{path}");
+    fn cold_and_incremental_agree() {
+        let mut incremental = engine(0);
+        let mut cold =
+            Engine::new(files(0), "/project", None, r#"{"strict": true}"#, true).unwrap();
+        for text in [None, Some("export const b: number = document.title;\n")] {
+            if let Some(text) = text {
+                incremental.set_file("/project/src/b.ts", text.to_string());
+                cold.set_file("/project/src/b.ts", text.to_string());
+            }
+            for path in ["/project/src/a.ts", "/project/src/b.ts"] {
+                let left = format!("{:?}", incremental.diagnostics(path).unwrap());
+                let right = format!("{:?}", cold.diagnostics(path).unwrap());
+                assert_eq!(left, right, "{path}");
+            }
         }
-        assert!(!incremental.diagnostics("/project/a.ts").unwrap().is_empty());
+        assert_eq!(
+            cold.stats().builds,
+            2,
+            "each cold check opens the project again"
+        );
     }
 
     // A project that starts without the DOM libraries must load them when an edit first uses

@@ -55,7 +55,8 @@ project.stats(); // { reads, builds, checks, applied, pending, files_in_graph }
 
 Paths are absolute. The standard library files are inside the module, so no file system is
 needed. The first `diagnostics` call builds one module graph over every file in the project; the
-other files are then lookups in that result.
+other files are then lookups in that result. With `cold: true`, every change is followed by a check from
+nothing, which is the reference the default is compared against.
 
 ## Limits
 

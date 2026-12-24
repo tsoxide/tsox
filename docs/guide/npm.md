@@ -23,5 +23,5 @@ positions in UTF-16 units.
 `TsoxChecker` checks one source string on its own, with no module resolution. For several
 files that import each other, use `TsoxProject`: it takes the files in memory (and optionally a
 `tsconfig.json` among them), resolves their imports as the command line does, and checks them
-incrementally. `fast: true` selects the cold batch check instead, as `--fast` does on the command
-line.
+incrementally. `cold: true` checks from nothing after every change instead, as `--cold` does on the
+command line.

@@ -239,7 +239,7 @@ impl Default for TsoxChecker {
 // The first `diagnostics` call opens the project and checks what it needs. `setFile` and
 // `removeFile` record a change and do no work; the next `diagnostics` call applies the batch,
 // rechecks only the units the change reaches, and rebuilds the graph only when a file is added
-// or removed.
+// or removed. With `cold: true` a change drops everything, and the next call checks from nothing.
 //
 // After any call throws a `RuntimeError` or a `RangeError` (the host's stack ran out), discard
 // the module instance: a trap leaves its stack unusable.
@@ -248,7 +248,7 @@ pub struct TsoxProject {
     engine: project::Engine,
 }
 
-const PROJECT_OPTION_NAMES: &[&str] = &["root", "tsconfig", "compilerOptions", "fast"];
+const PROJECT_OPTION_NAMES: &[&str] = &["root", "tsconfig", "compilerOptions", "cold"];
 
 #[wasm_bindgen]
 impl TsoxProject {
@@ -261,7 +261,7 @@ impl TsoxProject {
         let mut root = "/project".to_string();
         let mut tsconfig: Option<String> = None;
         let mut compiler_options = "{}".to_string();
-        let mut fast = false;
+        let mut cold = false;
         if !options.is_undefined() && !options.is_null() {
             let object: &js_sys::Object = options
                 .dyn_ref()
@@ -290,11 +290,11 @@ impl TsoxProject {
                 root = value;
             }
             tsconfig = text("tsconfig")?;
-            let value = get("fast")?;
+            let value = get("cold")?;
             if !value.is_undefined() && !value.is_null() {
-                fast = value
+                cold = value
                     .as_bool()
-                    .ok_or_else(|| JsValue::from_str("`fast` must be true or false"))?;
+                    .ok_or_else(|| JsValue::from_str("`cold` must be true or false"))?;
             }
             let value = get("compilerOptions")?;
             if !value.is_undefined() && !value.is_null() {
@@ -304,7 +304,7 @@ impl TsoxProject {
             }
         }
         let engine =
-            project::Engine::new(files, &root, tsconfig.as_deref(), &compiler_options, fast)
+            project::Engine::new(files, &root, tsconfig.as_deref(), &compiler_options, cold)
                 .map_err(|e| JsValue::from_str(&e))?;
         Ok(Self { engine })
     }
