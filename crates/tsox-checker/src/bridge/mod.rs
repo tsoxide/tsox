@@ -395,18 +395,29 @@ fn bodies_phase<'ast>(
 // Whether a type argument's violation is reported: see the loop above.
 fn type_argument_is_judged(ctx: &CheckContext<'_, '_>, actual: crate::arena::TypeId) -> bool {
     use crate::types::Type;
-    match ctx.arena.get(actual) {
-        Type::Conditional(_)
-        | Type::Mapped(_)
-        | Type::IndexedAccess(..)
-        | Type::Error
-        | Type::Keyof(_)
-        | Type::Variadic(_) => false,
-        Type::GenericParameter(id, _, _) => {
-            *id != crate::types::polymorphic_this_id() && !ctx.namespace.is_infer_type_param(*id)
+    // An alias that names itself through arrays (`type T<X> = T<X>[]`) makes a cycle of
+    // arrays. Each step is followed once; a repeat is not judged, so nothing is reported.
+    let mut visited: Vec<crate::arena::TypeId> = Vec::new();
+    let mut current = actual;
+    loop {
+        if visited.contains(&current) {
+            return false;
         }
-        Type::Array(element) => type_argument_is_judged(ctx, *element),
-        _ => !crate::semantic::GenericSolver::contains_type_param(&ctx.arena, actual),
+        visited.push(current);
+        match ctx.arena.get(current) {
+            Type::Conditional(_)
+            | Type::Mapped(_)
+            | Type::IndexedAccess(..)
+            | Type::Error
+            | Type::Keyof(_)
+            | Type::Variadic(_) => return false,
+            Type::GenericParameter(id, _, _) => {
+                return *id != crate::types::polymorphic_this_id()
+                    && !ctx.namespace.is_infer_type_param(*id);
+            }
+            Type::Array(element) => current = *element,
+            _ => return !crate::semantic::GenericSolver::contains_type_param(&ctx.arena, current),
+        }
     }
 }
 
