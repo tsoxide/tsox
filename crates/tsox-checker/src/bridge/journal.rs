@@ -246,6 +246,8 @@ impl<K: Eq + Hash, V, S: BuildHasher + Default> FromIterator<(K, V)> for TrialMa
 impl<'m, K, V, S> IntoIterator for &'m TrialMap<K, V, S> {
     type Item = (&'m K, &'m V);
     type IntoIter = std::collections::hash_map::Iter<'m, K, V>;
+    // The order is that of the map itself, which these callers iterated before it was wrapped.
+    #[allow(clippy::disallowed_methods)]
     fn into_iter(self) -> Self::IntoIter {
         self.map.iter()
     }

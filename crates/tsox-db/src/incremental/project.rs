@@ -2602,6 +2602,15 @@ mod eviction_tests {
         assert_eq!(format!("{:?}", report.files), before);
         assert_eq!(diagnostics(&mut kept), before);
         assert!(!kept.last_complete().unwrap().1);
+        // A host with almost nothing free: the budget falls to the largest unit, the cache
+        // holds fewer units than there are, and the answers stay.
+        let mut tight = IncrementalProject::open(&config).unwrap();
+        tight.set_host_memory(Some(1));
+        let mut free = IncrementalProject::open(&config).unwrap();
+        for _ in 0..2 {
+            assert_eq!(diagnostics(&mut tight), diagnostics(&mut free));
+        }
+        assert!(tight.cache_capacity < free.cache_capacity);
         std::fs::remove_dir_all(directory).unwrap();
     }
 }
