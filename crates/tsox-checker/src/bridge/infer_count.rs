@@ -27,6 +27,15 @@ static ON: AtomicBool = AtomicBool::new(false);
 static TOTAL: AtomicU64 = AtomicU64::new(0);
 static AGAIN: [AtomicU64; SITES] = [const { AtomicU64::new(0) }; SITES];
 
+// ADR-014: a memo stays only if it is used. Kept and used again, per memo.
+static STORED: AtomicU64 = AtomicU64::new(0);
+static USED: AtomicU64 = AtomicU64::new(0);
+
+/// Member reads and calls kept for narrowing: how many were stored, and how many used.
+pub fn memo_counts() -> (u64, u64) {
+    (STORED.load(Ordering::SeqCst), USED.load(Ordering::SeqCst))
+}
+
 /// Turns counting on for the checks that start after this.
 pub fn count_inferences() {
     ON.store(true, Ordering::SeqCst);
@@ -60,6 +69,18 @@ impl Default for InferCount {
 }
 
 impl InferCount {
+    pub(crate) fn stored(&self) {
+        if self.on {
+            STORED.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub(crate) fn used(&self) {
+        if self.on {
+            USED.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     pub(crate) fn note(&mut self, span: Span) {
         if !self.on {
             return;

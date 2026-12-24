@@ -44,7 +44,7 @@ pub use tsox_checker::bridge::flow_shadow::walk_steps_for_current_thread;
 /// The semantic-intelligence layer: what an item is, what it reads, and what an edit affects.
 #[cfg(feature = "inspect-analysis")]
 pub use tsox_checker::bridge::item_tree as inspect;
-pub use tsox_checker::bridge::{count_inferences, inference_counts};
+pub use tsox_checker::bridge::{count_inferences, inference_counts, memo_counts};
 pub use unit::{
     AmbientExports, CancelToken, ReturnRead, UnitContext, UnitError, UnitOutput, Worker,
 };

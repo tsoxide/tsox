@@ -192,6 +192,8 @@ struct SccInfo {
     direct: Vec<usize>,
 }
 
+type PinnedExports = Vec<(FileId, Arc<UnitExports>)>;
+
 /// The module graph of one epoch with the lookup tables the queries need. Replaced as a
 /// whole when the epoch moves.
 pub struct Bundle {
@@ -212,6 +214,9 @@ pub struct Bundle {
     environment: String,
     // The latest output of each unit, for the units that read from it.
     outputs: Vec<RwLock<Weak<SccOutput>>>,
+    // What each unit last exported, held strongly: importers and hover need it after the
+    // output it came from has been evicted.
+    pinned: Vec<RwLock<Arc<PinnedExports>>>,
     // The unit a declaration is exported from, filled as units are checked.
     owners: RwLock<HashMap<DeclKey, usize>>,
     // The generation of `check` in which each unit was last brought up to date.
@@ -288,6 +293,7 @@ impl Bundle {
             file_by_key,
             environment,
             outputs: (0..count).map(|_| RwLock::new(Weak::new())).collect(),
+            pinned: (0..count).map(|_| RwLock::default()).collect(),
             verified: (0..count).map(|_| AtomicU64::new(0)).collect(),
             generation: AtomicU64::new(0),
             owners: RwLock::new(HashMap::new()),
@@ -1227,6 +1233,9 @@ fn publish(bundle: &Bundle, unit: usize, output: &Arc<SccOutput>) {
     *bundle.outputs[unit]
         .write()
         .unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(output);
+    *bundle.pinned[unit]
+        .write()
+        .unwrap_or_else(|e| e.into_inner()) = Arc::new(output.shared.clone());
     let mut owners = bundle.owners.write().unwrap_or_else(|e| e.into_inner());
     for (_, exports) in &output.result.files {
         if let Some(exports) = exports {
@@ -1382,6 +1391,8 @@ pub struct IncrementalProject {
     // across a rebuild; otherwise each graph sets its own.
     cache_capacity: usize,
     cache_pinned: bool,
+    host_memory: Option<u64>,
+    last_complete: Option<(ProjectReport, bool)>,
     // The directories the file set was walked from, for `entries_changed`.
     walk: Mutex<WalkWatch>,
 }
@@ -1579,6 +1590,8 @@ impl IncrementalProject {
             second_units: SecondUnits::default(),
             cache_capacity,
             cache_pinned: false,
+            host_memory: None,
+            last_complete: None,
             walk: Mutex::new(walk),
         })
     }
@@ -2009,6 +2022,7 @@ impl IncrementalProject {
             return Err(CANCELLED_CHECK.to_owned());
         }
         log.extend(self.db.take_log());
+        self.hold_to_budget();
         // Work is counted per unit, from the identity each run noted: a unit that ran twice in
         // one check (under two provider keys, or once through a dependent's fallback and once
         // through the driver) is one unit checked, and a unit the driver never asked for is
@@ -2102,13 +2116,58 @@ impl IncrementalProject {
         report
     }
 
+    /// What the host has free, when the front end knows. It lowers the budget's ceiling.
+    pub fn set_host_memory(&mut self, available: Option<u64>) {
+        self.host_memory = available;
+    }
+
+    // Problem: unit results were bounded by a count, whatever they weighed.
+    // Picked: after a check, when the unit results weigh more than the budget, the count
+    // Salsa keeps is lowered to what fits at their average size; Salsa then evicts the least
+    // recently used when the next edit arrives, and an evicted unit is checked again when
+    // asked. Exports are pinned and provider results are not governed.
+    // Cost: by count, so uneven units can leave the total over or well under the budget.
+    fn hold_to_budget(&mut self) {
+        if self.cache_pinned {
+            return;
+        }
+        let memory = self.memory();
+        let units = self.project.bundle(&self.db).sccs.len();
+        let capacity = memory
+            .capacity_within(memory.budget(self.host_memory))
+            .unwrap_or_else(|| unit_cache_capacity_for(units));
+        if capacity != self.cache_capacity {
+            self.cache_capacity = capacity;
+            check_scc::set_lru_capacity(&mut self.db, capacity);
+        }
+    }
+
     /// `check_cancellable`, saying how far the check got.
     pub fn check_completion(&mut self, token: &crate::CancelToken) -> Completion<ProjectReport> {
-        match self.check_cancellable(token) {
+        let completion = match self.check_cancellable(token) {
             Ok(report) => Completion::of(report),
             Err(_) if token.is_cancelled() => Completion::Cancelled,
             Err(error) => Completion::Failed(error),
+        };
+        match &completion {
+            Completion::Complete(report) => {
+                self.last_complete = Some((report.clone(), false));
+            }
+            _ => {
+                if let Some((_, stale)) = &mut self.last_complete {
+                    *stale = true;
+                }
+            }
         }
+        completion
+    }
+
+    /// The last complete report `check_completion` gave, and whether a later check has
+    /// failed to replace it. A stale report is of an earlier revision: for display only.
+    pub fn last_complete(&self) -> Option<(&ProjectReport, bool)> {
+        self.last_complete
+            .as_ref()
+            .map(|(report, stale)| (report, *stale))
     }
 
     /// Runs and time per query since the last call, `type_at` included.
@@ -2180,7 +2239,13 @@ impl IncrementalProject {
         };
         let mut dependency_exports: Vec<(FileId, Arc<UnitExports>)> = Vec::new();
         for &dependency in &bundle.sccs[unit].dependencies {
-            dependency_exports.extend(current(dependency)?.shared.iter().cloned());
+            if bundle.verified[dependency].load(Ordering::SeqCst) != generation {
+                return None;
+            }
+            let held = bundle.pinned[dependency]
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            dependency_exports.extend(held.iter().cloned());
         }
 
         let key = *bundle.file_key.get(index as usize)?;
@@ -2473,6 +2538,70 @@ mod status_tests {
         assert!(memory.source_bytes >= 27);
         assert!(memory.units >= 1 && memory.largest_unit_bytes > 0);
         assert!(memory.budget(None) >= memory.largest_unit_bytes);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod eviction_tests {
+    use super::IncrementalProject;
+
+    fn diagnostics(project: &mut IncrementalProject) -> String {
+        let done = project.check_completion(&crate::CancelToken::new());
+        format!("{:?}", done.value().unwrap().files)
+    }
+
+    #[test]
+    fn eviction_changes_no_answer_and_a_cancelled_check_leaves_the_last_one_marked_stale() {
+        let directory = std::env::temp_dir().join(format!("tsox-evict-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("tsconfig.json"), "{}").unwrap();
+        std::fs::write(directory.join("a.ts"), "export const n: number = 1;").unwrap();
+        for name in ["b", "c", "d"] {
+            std::fs::write(
+                directory.join(format!("{name}.ts")),
+                "import { n } from './a'; export const s: string = n;",
+            )
+            .unwrap();
+        }
+        let config = directory.join("tsconfig.json");
+        let mut kept = IncrementalProject::open(&config).unwrap();
+        let mut evicting = IncrementalProject::open(&config).unwrap();
+        evicting.set_unit_cache_capacity(1);
+        assert_eq!(diagnostics(&mut kept), diagnostics(&mut evicting));
+        let runs = |project: &IncrementalProject| {
+            project
+                .take_query_metrics()
+                .iter()
+                .filter(|row| row.name == "check_scc")
+                .map(|row| row.runs)
+                .sum::<u64>()
+        };
+        runs(&kept);
+        runs(&evicting);
+        let b = directory.join("b.ts");
+        for text in [
+            "import { n } from './a'; export const s: number = n;",
+            "import { n } from './a'; export const s: boolean = n;",
+        ] {
+            kept.set_buffer(&b, text);
+            evicting.set_buffer(&b, text);
+            assert_eq!(diagnostics(&mut kept), diagnostics(&mut evicting));
+            let at = text.find("n;").unwrap() as u32;
+            assert_eq!(kept.type_at(&b, at), evicting.type_at(&b, at));
+        }
+
+        assert!(runs(&evicting) > runs(&kept), "nothing was evicted");
+
+        let before = diagnostics(&mut kept);
+        let stopped = crate::CancelToken::new();
+        stopped.cancel();
+        assert_eq!(kept.check_completion(&stopped).name(), "cancelled");
+        let (report, stale) = kept.last_complete().unwrap();
+        assert!(stale);
+        assert_eq!(format!("{:?}", report.files), before);
+        assert_eq!(diagnostics(&mut kept), before);
+        assert!(!kept.last_complete().unwrap().1);
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

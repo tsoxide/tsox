@@ -53,18 +53,6 @@ impl SymbolTypeMap {
         self.trials -= 1;
     }
 
-    /// Ends a trial and keeps what it declared.
-    pub fn commit_trial(&mut self, mark: usize) {
-        self.trials -= 1;
-        if self.trials == 0 {
-            self.journal.truncate(mark);
-        }
-    }
-
-    pub fn declared_since(&self, mark: usize) -> bool {
-        self.journal.len() > mark
-    }
-
     /// Declarations made until `resume_trials` are kept whatever trial is open.
     pub fn suspend_trials(&mut self) -> u32 {
         std::mem::take(&mut self.trials)

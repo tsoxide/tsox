@@ -1089,25 +1089,4 @@ impl super::journal::Trial for ReturnReads {
         self.names.roll_back(marks[4]);
         self.reported.roll_back(marks[5]);
     }
-
-    fn commit(&mut self, mark: usize) {
-        let marks = self.marks[mark];
-        self.marks.truncate(mark);
-        self.edge_set.commit(marks[0]);
-        self.succ.commit(marks[1]);
-        self.pred.commit(marks[2]);
-        self.imported_by.commit(marks[3]);
-        self.names.commit(marks[4]);
-        self.reported.commit(marks[5]);
-    }
-
-    fn wrote_since(&self, mark: usize) -> bool {
-        let marks = self.marks[mark];
-        self.edge_set.wrote_since(marks[0])
-            || self.succ.wrote_since(marks[1])
-            || self.pred.wrote_since(marks[2])
-            || self.imported_by.wrote_since(marks[3])
-            || self.names.wrote_since(marks[4])
-            || self.reported.wrote_since(marks[5])
-    }
 }

@@ -57,7 +57,7 @@ use crate::unit::CancelToken;
 use context::CheckContext;
 pub use exports::ExportTable;
 pub use exports::IncompleteReason;
-pub use infer_count::{InferSite, count_inferences, inference_counts};
+pub use infer_count::{InferSite, count_inferences, inference_counts, memo_counts};
 pub use probe::{ProbeRequest, ProbeState, TypeAtOffset, TypeTable};
 
 pub(crate) use parse::analyze;

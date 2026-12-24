@@ -204,7 +204,7 @@ pub struct FileReport {
     pub incomplete_reasons: Vec<IncompleteReason>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ProjectReport {
     pub files: Vec<FileReport>,
     /// Members of import cycles whose exports were still changing when the recheck bound

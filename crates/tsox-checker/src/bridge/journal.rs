@@ -6,12 +6,10 @@ use std::ops::Deref;
 
 use crate::symbol_map::SymbolTypeMap;
 
-/// State a trial may write. `begin` gives a mark; one of `roll_back` or `commit` takes it.
+/// State a trial may write. `begin` gives a mark and `roll_back` takes it.
 pub(super) trait Trial {
     fn begin(&mut self) -> usize;
     fn roll_back(&mut self, mark: usize);
-    fn commit(&mut self, _mark: usize) {}
-    fn wrote_since(&self, mark: usize) -> bool;
 }
 
 /// A map that logs what each insert replaced while a trial is open. Reads go through
@@ -101,17 +99,6 @@ impl<K: Eq + Hash + Clone, V: Clone, S: BuildHasher + Default> Trial for TrialMa
         }
         self.trials -= 1;
     }
-
-    fn commit(&mut self, mark: usize) {
-        self.trials -= 1;
-        if self.trials == 0 {
-            self.log.truncate(mark);
-        }
-    }
-
-    fn wrote_since(&self, mark: usize) -> bool {
-        self.log.len() > mark
-    }
 }
 
 /// `TrialMap` for a set.
@@ -198,17 +185,6 @@ impl<T: Eq + Hash + Clone, S: BuildHasher + Default> Trial for TrialSet<T, S> {
         }
         self.trials -= 1;
     }
-
-    fn commit(&mut self, mark: usize) {
-        self.trials -= 1;
-        if self.trials == 0 {
-            self.log.truncate(mark);
-        }
-    }
-
-    fn wrote_since(&self, mark: usize) -> bool {
-        self.log.len() > mark
-    }
 }
 
 // Appended to and never rewritten, so the length is the mark.
@@ -218,9 +194,6 @@ impl<T> Trial for Vec<T> {
     }
     fn roll_back(&mut self, mark: usize) {
         self.truncate(mark);
-    }
-    fn wrote_since(&self, mark: usize) -> bool {
-        self.len() > mark
     }
 }
 
@@ -233,9 +206,6 @@ impl<T> Trial for Option<Vec<T>> {
             held.truncate(mark);
         }
     }
-    fn wrote_since(&self, mark: usize) -> bool {
-        self.as_ref().map_or(0, Vec::len) > mark
-    }
 }
 
 impl Trial for bool {
@@ -245,9 +215,6 @@ impl Trial for bool {
     fn roll_back(&mut self, mark: usize) {
         *self = mark != 0;
     }
-    fn wrote_since(&self, mark: usize) -> bool {
-        usize::from(*self) != mark
-    }
 }
 
 impl Trial for SymbolTypeMap {
@@ -256,12 +223,6 @@ impl Trial for SymbolTypeMap {
     }
     fn roll_back(&mut self, mark: usize) {
         SymbolTypeMap::roll_back(self, mark);
-    }
-    fn commit(&mut self, mark: usize) {
-        self.commit_trial(mark);
-    }
-    fn wrote_since(&self, mark: usize) -> bool {
-        self.declared_since(mark)
     }
 }
 
@@ -309,7 +270,6 @@ mod tests {
         map.remove(&1);
         set.remove(&1);
         set.replace([7].into_iter().collect());
-        assert!(map.wrote_since(inner_map) && set.wrote_since(inner_set));
         map.roll_back(inner_map);
         set.roll_back(inner_set);
         assert_eq!((map.get(&1), map.get(&2)), (Some(&11), None));
@@ -318,17 +278,5 @@ mod tests {
         set.roll_back(outer_set);
         assert_eq!(map.get(&1), Some(&10));
         assert!(set.contains(&1) && set.len() == 1);
-    }
-
-    #[test]
-    fn a_committed_trial_is_still_undone_by_the_one_around_it() {
-        let mut map: TrialMap<u32, u32> = TrialMap::new();
-        let outer = map.begin();
-        let inner = map.begin();
-        map.insert(1, 1);
-        map.commit(inner);
-        assert_eq!(map.get(&1), Some(&1));
-        map.roll_back(outer);
-        assert_eq!(map.get(&1), None);
     }
 }

@@ -453,6 +453,7 @@ fn check_incremental(
         tsox::count_inferences();
     }
     let mut project = tsox::IncrementalProject::open(config.config_file())?;
+    project.set_host_memory(available_memory());
     project.set_flow(options.flow)?;
     project.set_effects(options.effects)?;
     project.set_cycle_recheck(!options.no_cycle_recheck);
@@ -537,6 +538,8 @@ fn print_timings(project: &tsox::IncrementalProject, options: &Options) {
         again.iter().map(|row| row.1).sum::<u64>(),
         causes.join(", ")
     );
+    let (stored, used) = tsox::memo_counts();
+    eprintln!("memo: member or call: {stored} stored, {used} used");
     let memory = project.memory();
     eprintln!(
         "memory: {} KB of source, {} unit result(s) {} KB (largest {} KB), providers {} KB",
@@ -547,7 +550,7 @@ fn print_timings(project: &tsox::IncrementalProject, options: &Options) {
         memory.provider_bytes / 1024,
     );
     eprintln!(
-        "memory: budget {} KB, reported only",
+        "memory: budget {} KB for unit results",
         memory.budget(available_memory()) / 1024
     );
 }

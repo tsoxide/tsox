@@ -3,8 +3,7 @@
 //! A trial (an overload candidate, a loop head pass) goes through `speculate`, which undoes
 //! what it wrote. One function, `journaled`, says which parts of the context that is; it
 //! names every field, so a new one does not compile until someone decides. Narrowing asks
-//! `reread`, and the walk asks `take_early`, for a result already inferred, instead of
-//! inferring it again.
+//! `reread` for a result already inferred, instead of inferring it again.
 
 use oxc_ast::ast::Expression;
 use oxc_semantic::Scoping;
@@ -15,14 +14,11 @@ use super::infer_count::InferSite;
 use super::journal::Trial;
 use super::narrow::NarrowState;
 use crate::arena::TypeId;
-use crate::diagnostics::Diagnostic;
 
-/// An inferred result: the type, the narrowing it was inferred under and, for a
-/// declaration read ahead of the walk, what inferring it reported.
+/// An inferred result: the type and the narrowing it was inferred under.
 pub(super) struct Inferred {
     type_id: TypeId,
     narrow: NarrowState,
-    report: Option<Vec<Diagnostic>>,
 }
 
 /// The marks of every journaled part, in the order `journaled` gives them.
@@ -184,17 +180,6 @@ impl CheckContext<'_, '_> {
         }
     }
 
-    // Keeps what was written, and says whether anything but diagnostics was.
-    fn commit(&mut self, mark: Mark) -> bool {
-        let mut wrote = false;
-        for (index, (part, at)) in self.journaled().into_iter().zip(mark.0).enumerate() {
-            // `diagnostics` is second in the list above.
-            wrote |= index != 1 && part.wrote_since(at);
-            part.commit(at);
-        }
-        wrote
-    }
-
     /// Runs a trial. Everything it wrote to the parts `journaled` names, and its hover
     /// offers, are undone when it returns; only the value it returns survives.
     pub(super) fn speculate<R>(&mut self, site: InferSite, work: impl FnOnce(&mut Self) -> R) -> R {
@@ -222,65 +207,9 @@ impl CheckContext<'_, '_> {
         self.trials == 0 && !self.loop_probe
     }
 
-    // Nothing around the expression that could change what inferring it reports.
-    fn plain_surroundings(&self) -> bool {
-        self.contextual.is_none()
-            && !self.const_context
-            && self.current_class_instance.is_none()
-            && self.current_class_ids.is_empty()
-            && self.ambient_depth == 0
-            && !self.in_constructor
-            && !self.implicit_this
-    }
-
     pub(super) fn keep_result(&mut self, at: (u32, u32), type_id: TypeId, narrow: NarrowState) {
-        self.results.insert(
-            at,
-            Inferred {
-                type_id,
-                narrow,
-                report: None,
-            },
-        );
-    }
-
-    /// Infers an initializer ahead of the walk. When that wrote nothing but diagnostics,
-    /// the walk can take the result: the type and the diagnostics, reported then.
-    pub(super) fn infer_early(&mut self, expr: &Expression, scoping: &Scoping) -> TypeId {
-        let keep = self.keeps_results() && self.plain_surroundings();
-        let reported = self.diagnostics.len();
-        let narrow = self.narrow.clone();
-        let mark = self.begin_trial();
-        let type_id =
-            self.settled(|ctx| super::expressions::infer_expression_type(expr, scoping, ctx));
-        let report = self.diagnostics[reported..].to_vec();
-        let wrote = self.commit(mark);
-        if keep && !wrote {
-            let span = expr.span();
-            self.results.insert(
-                (span.start, span.end),
-                Inferred {
-                    type_id,
-                    narrow,
-                    report: Some(report),
-                },
-            );
-        }
-        type_id
-    }
-
-    /// The result of `infer_early`, taken once, with its diagnostics reported now.
-    pub(super) fn take_early(&mut self, at: (u32, u32)) -> Option<TypeId> {
-        if !(self.keeps_results() && self.plain_surroundings()) {
-            return None;
-        }
-        let held = self.results.get(&at)?;
-        if held.report.is_none() || !held.narrow.same_as(&self.narrow) {
-            return None;
-        }
-        let held = self.results.remove(&at)?;
-        self.diagnostics.extend(held.report.into_iter().flatten());
-        Some(held.type_id)
+        self.inferred.stored();
+        self.results.insert(at, Inferred { type_id, narrow });
     }
 
     /// The type of an expression the walk has already inferred under this narrowing, or a
@@ -288,9 +217,9 @@ impl CheckContext<'_, '_> {
     pub(super) fn reread(&mut self, expr: &Expression, scoping: &Scoping) -> TypeId {
         let span = expr.span();
         if let Some(held) = self.results.get(&(span.start, span.end))
-            && held.report.is_none()
             && held.narrow.same_as(&self.narrow)
         {
+            self.inferred.used();
             return held.type_id;
         }
         self.during(InferSite::Narrowing, |ctx| {
