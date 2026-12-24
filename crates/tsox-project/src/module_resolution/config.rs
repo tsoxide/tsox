@@ -519,6 +519,8 @@ impl ProjectConfig {
             strict,
             // The graph's flow settings replace this (`ModuleGraph::check_options`).
             flow: tsox_base::check_options::FlowOptions::DEFAULT,
+            // The graph's effects setting replaces this (`ModuleGraph::check_options`).
+            effects: false,
             no_implicit_any: strict_flag("noImplicitAny"),
             no_implicit_this: strict_flag("noImplicitThis"),
             strict_null_checks: strict_flag("strictNullChecks"),

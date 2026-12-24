@@ -7,12 +7,12 @@
 //! resolve as the checker resolves them. A file that only re-exports is followed: its exports
 //! changed when the names it forwards did.
 //!
-//!   cargo run --release -p tsox-xtask --features insight-project --bin insight-impact-soundness -- \
+//!   cargo run --release -p tsox-xtask --features inspect-project --bin insight-impact-soundness -- \
 //!       --project DIR [--edits N] [--seed S] [--edit signature|return]
 //!
 //! The project is copied to a scratch directory (node_modules is linked, not copied).
 //!
-//! With `--features insight-driver` the same edits are also run through the incremental driver
+//! With `--features inspect-driver` the same edits are also run through the incremental driver
 //! (`IncrementalProject`, one buffer edit and one `check`), and the report adds how many units
 //! the driver re-ran against how many files the plan names, per edit and in total.
 
@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::{env, fs, process};
 
 use mutate::{Kind, Rng, line_range, mutate, top};
-use tsox::insight;
+use tsox::inspect as insight;
 use tsox::{
     FileId, FileOutcome, LineIndex, ModuleGraph, ModuleResolver, ProjectConfig, check_project,
 };
@@ -150,7 +150,7 @@ fn main() {
     let (mut done, mut changed_edits, mut missed, mut indirect, mut outside) = (0, 0, 0, 0, 0);
     let mut planned_files = 0usize;
     let mut importer_files = 0usize;
-    #[cfg(feature = "insight-driver")]
+    #[cfg(feature = "inspect-driver")]
     let mut driver = {
         let mut project = tsox::IncrementalProject::open(&scratch.join("tsconfig.json"))
             .expect("the incremental driver opens the project");
@@ -201,7 +201,7 @@ fn main() {
         };
         let plan = insight::plan(&old, &new);
         let exports = insight::changed_exports(&old, &new, &plan);
-        #[cfg(feature = "insight-driver")]
+        #[cfg(feature = "inspect-driver")]
         driver.edit(&path, &edited, &source);
         fs::write(&path, &edited).unwrap();
         let after = check(&scratch);
@@ -253,7 +253,7 @@ fn main() {
                 }
             }
         }
-        #[cfg(feature = "insight-driver")]
+        #[cfg(feature = "inspect-driver")]
         driver.compare(
             1 + impacted_by_file
                 .values()
@@ -304,7 +304,7 @@ fn main() {
         }
     }
     let _ = fs::remove_dir_all(&scratch);
-    #[cfg(feature = "insight-driver")]
+    #[cfg(feature = "inspect-driver")]
     driver.print();
     println!(
         "edits {done}  changed another file {changed_edits}  importers planned/total {planned_files}/{importer_files}"
@@ -338,7 +338,7 @@ fn widen(source: &str, item: &insight::Item) -> Option<String> {
     Some(out)
 }
 
-#[cfg(feature = "insight-driver")]
+#[cfg(feature = "inspect-driver")]
 struct DriverTotals {
     project: tsox::IncrementalProject,
     last: Option<tsox::CheckStats>,
@@ -350,7 +350,7 @@ struct DriverTotals {
     same: usize,
 }
 
-#[cfg(feature = "insight-driver")]
+#[cfg(feature = "inspect-driver")]
 impl DriverTotals {
     /// One edit through the driver as an editor does it: a buffer, then a check. The original
     /// text goes back afterwards, and its check is not counted.

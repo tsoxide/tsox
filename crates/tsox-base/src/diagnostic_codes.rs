@@ -135,6 +135,14 @@ pub enum DiagnosticCode {
     PrivatePropertyAccess,
     ProtectedPropertyAccess,
     ReadonlyPropertyAssignment,
+    AbstractClassInstantiation,
+    FunctionImplementationNameMismatch,
+    ConstructorImplementationMissing,
+    ClassNameCannotBe,
+    InterfaceNameCannotBe,
+    ExportAssignmentWithOtherExports,
+    AbstractPropertyInNonAbstractClass,
+    AccessorsMustBothBeAbstract,
     PrivateConstructorAccess,
     ProtectedConstructorAccess,
     DynamicImportSpecifierNotString,
@@ -293,6 +301,8 @@ pub enum DiagnosticCode {
     NestingTooDeep,
     FlowShadowDisagreement,
     FlowShadowRead,
+    /// Call effects of a function, reported by the effects layer (the `effects` option).
+    EffectSummary,
 }
 
 impl DiagnosticCode {
@@ -408,6 +418,14 @@ impl DiagnosticCode {
             PrivatePropertyAccess => "TSR1911",
             ProtectedPropertyAccess => "TSR1912",
             ReadonlyPropertyAssignment => "TSR1913",
+            AbstractClassInstantiation => "TSR1995",
+            FunctionImplementationNameMismatch => "TSR1996",
+            ConstructorImplementationMissing => "TSR1997",
+            ClassNameCannotBe => "TSR1998",
+            InterfaceNameCannotBe => "TSR1999",
+            ExportAssignmentWithOtherExports => "TSR2000",
+            AbstractPropertyInNonAbstractClass => "TSR2001",
+            AccessorsMustBothBeAbstract => "TSR2002",
             PrivateConstructorAccess => "TSR1992",
             ProtectedConstructorAccess => "TSR1993",
             DynamicImportSpecifierNotString => "TSR1994",
@@ -543,6 +561,7 @@ impl DiagnosticCode {
             NestingTooDeep => "TSR9102",
             FlowShadowDisagreement => "TSR9201",
             FlowShadowRead => "TSR9202",
+            EffectSummary => "TSR9301",
         }
     }
 }
@@ -652,6 +671,14 @@ impl DiagnosticCode {
             PrivatePropertyAccess => 2341,
             ProtectedPropertyAccess => 2445,
             ReadonlyPropertyAssignment => 2540,
+            AbstractClassInstantiation => 2511,
+            FunctionImplementationNameMismatch => 2389,
+            ConstructorImplementationMissing => 2390,
+            ClassNameCannotBe => 2414,
+            InterfaceNameCannotBe => 2427,
+            ExportAssignmentWithOtherExports => 2309,
+            AbstractPropertyInNonAbstractClass => 1253,
+            AccessorsMustBothBeAbstract => 2676,
             PrivateConstructorAccess => 2673,
             ProtectedConstructorAccess => 2674,
             DynamicImportSpecifierNotString => 7036,
@@ -799,7 +826,8 @@ impl DiagnosticCode {
             | InternalCheckerError
             | NestingTooDeep
             | FlowShadowDisagreement
-            | FlowShadowRead => return None,
+            | FlowShadowRead
+            | EffectSummary => return None,
         })
     }
 

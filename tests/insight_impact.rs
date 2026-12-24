@@ -1,12 +1,12 @@
 //! The cross-file plan against the project checker: after a signature edit in one file, every
 //! diagnostic that appears or disappears in another file lies in an item `impacted` names.
-#![cfg(all(feature = "module-resolution", feature = "insight"))]
+#![cfg(all(feature = "module-resolution", feature = "inspect-analysis"))]
 
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-use tsox::insight;
+use tsox::inspect as insight;
 use tsox::{FileOutcome, LineIndex, ModuleGraph, ModuleResolver, ProjectConfig, check_project};
 
 const A_OLD: &str = "export function f(x: number): number { return x; }\nexport function g(x: number): number { return x; }\n";
@@ -88,7 +88,7 @@ fn a_diagnostic_that_changes_in_another_file_is_in_an_impacted_item() {
 // A body-only edit: `f` keeps its signature text, but its return type is inferred from the
 // body, so the importer's `const y: number = f(1)` changes from clean to an error.
 const A_BODY_OLD: &str = "export function f(x: number) { return x; }\n";
-const A_BODY_NEW: &str = "export function f(x: number) { return x.toFixed(0); }\n";
+const A_BODY_NEW: &str = "export function f(x: number) { return \"s\" + x; }\n";
 const B_INFERRED: &str = "import { f } from \"./a\";\nconst y: number = f(1);\n";
 
 #[test]

@@ -1044,6 +1044,8 @@ pub fn collect_inference_candidates(
     cache: &mut RelationCache,
 ) {
     let mut seen = HashSet::default();
+    let start = out.len();
+    let outer = TRUNCATED.with(|t| t.replace(false));
     collect_inference_candidates_inner(
         arena,
         param_type,
@@ -1055,7 +1057,15 @@ pub fn collect_inference_candidates(
         cache,
         &mut seen,
     );
+    // A walk that hit a bound saw only part of the type, and which part depends on the order of
+    // its members. Candidates from it would be an answer that looks complete and is not, so none
+    // are kept: the parameter is left uninferred, which loses a type and invents no error.
+    if TRUNCATED.with(|t| t.replace(outer)) {
+        out.truncate(start);
+    }
 }
+
+thread_local!(static TRUNCATED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 
 const MAX_INFERENCE_PAIRS: usize = 4000;
 const MAX_INFERENCE_DEPTH: usize = 200;
@@ -1071,17 +1081,20 @@ pub(super) fn collect_inference_candidates_inner(
     cache: &mut RelationCache,
     seen: &mut HashSet<(TypeId, TypeId, InferenceVariance), FxBuildHasher>,
 ) {
-    if !seen.insert((param_type, arg_type, variance)) {
-        return;
-    }
     // Nothing can be inferred from a parameter type that names no type parameter, and walking
-    // it is the whole cost when it is a DOM interface that reaches most of the library.
+    // it is the whole cost when it is a DOM interface that reaches most of the library. Such a
+    // pair is not recorded either, so ordinary properties never spend the budget below.
     if !contains_type_param(arena, param_type) {
         return;
     }
+    if !seen.insert((param_type, arg_type, variance)) {
+        return;
+    }
     // A type that keeps producing new pairs as it is walked (a recursive generic instantiated
-    // at every step) would never end; past this many pairs nothing more is learned from it.
+    // at every step) would never end; past this many pairs the walk stops, and the call that
+    // started it drops what it found (`collect_inference_candidates`).
     if seen.len() > MAX_INFERENCE_PAIRS {
+        TRUNCATED.with(|t| t.set(true));
         return;
     }
     // A generic function argument starts a walk of its own with a fresh set, so nesting of
@@ -1094,6 +1107,7 @@ pub(super) fn collect_inference_candidates_inner(
         }
     }
     if DEPTH.with(|d| d.get()) >= MAX_INFERENCE_DEPTH {
+        TRUNCATED.with(|t| t.set(true));
         return;
     }
     DEPTH.with(|d| d.set(d.get() + 1));

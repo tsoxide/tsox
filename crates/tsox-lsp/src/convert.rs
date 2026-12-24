@@ -33,6 +33,8 @@ pub fn file_to_lsp(diagnostics: &[Diagnostic], text: &str) -> Vec<LspDiagnostic>
     let map = LineMap::new(text);
     diagnostics
         .iter()
+        // An effect finding is shown as an inlay hint; it is not a second, duplicate diagnostic.
+        .filter(|diagnostic| diagnostic.code.to_string() != "TSR9301")
         .map(|diagnostic| to_lsp(diagnostic, &map, text))
         .collect()
 }

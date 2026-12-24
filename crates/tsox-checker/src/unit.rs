@@ -141,6 +141,8 @@ pub struct UnitOutput {
     // Export name to the key of the declaration under it. A name that is both a type and
     // a value appears once for each; the declaration's `kind` tells them apart.
     pub export_names: Vec<(String, DeclKey)>,
+    // The effect record of each exported function, by its name (phase 3 of the cross-file layer).
+    pub export_effects: Vec<(String, tsox_types::portable::ExportEffects)>,
     // True when `export_names` is the module's whole export list. A dependent reports a
     // missing name only against a complete list; against a partial one the name may be
     // an export that was left out.
@@ -277,7 +279,7 @@ impl Worker {
         let ran = catch_unwind(AssertUnwindSafe(|| self.run_unit(ctx, check)));
 
         match ran {
-            Ok(Ok(Some((mut diagnostics, _metrics, table)))) => {
+            Ok(Ok(Some((mut diagnostics, metrics, table)))) => {
                 // The error type stands for a type that could not be resolved. A report that
                 // names it was judged against a type nobody knows, so it is dropped: an error
                 // may be lost, none is invented.
@@ -293,6 +295,7 @@ impl Worker {
                     exports: table.decls,
                     export_names: table.names,
                     exports_complete: table.collected && !partial,
+                    export_effects: export_records(&metrics),
                     ambient: table
                         .ambient
                         .into_iter()
@@ -423,6 +426,7 @@ fn crashed(ctx: &UnitContext<'_>) -> UnitOutput {
         exports: Vec::new(),
         export_names: Vec::new(),
         exports_complete: false,
+        export_effects: Vec::new(),
         ambient: Vec::new(),
         umd_namespaces: Vec::new(),
         unresolved_names: Vec::new(),
@@ -663,4 +667,10 @@ fn mentions_unresolved_type(d: &Diagnostic) -> bool {
         from = end;
     }
     false
+}
+
+fn export_records(
+    metrics: &crate::bridge::CheckMetrics,
+) -> Vec<(String, tsox_types::portable::ExportEffects)> {
+    metrics.export_effects.clone()
 }

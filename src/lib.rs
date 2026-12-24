@@ -31,21 +31,19 @@ pub use keys::{
 };
 pub use line_index::LineIndex;
 pub use portable::{
-    DeclProvider, GlobalNamespace, ImportSource, ModuleExports, PNode, PParam, PProp, PTypeParam,
-    PortableDecl, PortableType,
+    DeclProvider, EffectCode, EffectVerdict, ExportEffects, GlobalNamespace, ImportSource,
+    ModuleExports, PNode, PParam, PProp, PTypeParam, PortableDecl, PortableType,
 };
 pub use stable_hash::Prim;
 pub use stack_guard::with_deep_stack;
 pub use tsox_checker::bridge::TypeAtOffset;
-#[cfg(feature = "insight")]
-pub use tsox_checker::bridge::effects as insight_effects;
 /// The flow comparison totals, as text, for a front end to print when it has finished.
 pub use tsox_checker::bridge::flow_shadow::take_summary as take_flow_shadow_summary;
 /// What the last file checked on this thread cost the flow walk, for tests of its complexity.
 pub use tsox_checker::bridge::flow_shadow::walk_steps_for_current_thread;
 /// The semantic-intelligence layer: what an item is, what it reads, and what an edit affects.
-#[cfg(feature = "insight")]
-pub use tsox_checker::bridge::item_tree as insight;
+#[cfg(feature = "inspect-analysis")]
+pub use tsox_checker::bridge::item_tree as inspect;
 pub use unit::{
     AmbientExports, CancelToken, ReturnRead, UnitContext, UnitError, UnitOutput, Worker,
 };

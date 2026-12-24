@@ -6,7 +6,7 @@ use oxc_ast_visit::{Visit, walk};
 use oxc_span::{GetSpan, Span};
 
 use crate::arena::{TypeArena, TypeId};
-use crate::fxhash::{FxHashMap, FxHasher};
+use crate::fxhash::{FxHashMap, FxHashSet, FxHasher};
 use crate::portable::ImportedParam;
 use crate::type_annotation::{resolve_function_params, resolve_ts_type, resolve_type_annotation};
 use crate::types::{FileId, ObjectType, PropertyEntry, Type, TypeParameterId};
@@ -203,6 +203,12 @@ pub struct TypeNamespace<'a> {
     // agree on the exact same GenericParameter node for T. Without this, a T[]
     // annotation inside the body would never match the parameter T came from.
     type_param_cache: FxHashMap<TypeParameterId, TypeId>,
+    // The parameters an `infer` declared. Their constraint is whatever their position implies,
+    // which this checker does not compute, so a type argument that is one is not judged.
+    infer_type_params: FxHashSet<TypeParameterId>,
+    // The parameters declared with an `extends` bound, whether or not the bound could be read:
+    // `type_param_constraint` is None for both an unbounded parameter and an unreadable bound.
+    bounded_type_params: FxHashSet<TypeParameterId>,
 
     // The type parameters whose constraint is being resolved right now.
     //
@@ -547,6 +553,8 @@ impl<'a> TypeNamespace<'a> {
             declaring_exported: false,
             reported_first_declaration: Vec::new(),
             type_param_cache: FxHashMap::default(),
+            infer_type_params: FxHashSet::default(),
+            bounded_type_params: FxHashSet::default(),
             resolving_constraints: Vec::new(),
             resolving_defaults: Vec::new(),
             imported_generics: FxHashMap::default(),
@@ -573,6 +581,16 @@ impl<'a> TypeNamespace<'a> {
     /// pushed before.
     pub fn type_param_node(&self, id: TypeParameterId) -> Option<TypeId> {
         self.type_param_cache.get(&id).copied()
+    }
+
+    /// Whether `id` was declared with an `extends` bound, readable or not.
+    pub fn has_declared_bound(&self, id: TypeParameterId) -> bool {
+        self.bounded_type_params.contains(&id)
+    }
+
+    /// Whether `id` was declared by an `infer`.
+    pub fn is_infer_type_param(&self, id: TypeParameterId) -> bool {
+        self.infer_type_params.contains(&id)
     }
 
     pub fn this_reads_as_any(&self) -> bool {
@@ -1307,6 +1325,24 @@ impl<'a> TypeNamespace<'a> {
             .collect()
     }
 
+    // Whether the conditionals around a reference narrow `argument` in a way `narrowed_to` cannot
+    // combine: two or more narrow it directly, or one checks a tuple holding it (`[T] extends [X]`).
+    pub fn narrowed_loosely(&self, arena: &TypeArena, argument: TypeId) -> bool {
+        let direct =
+            |checked: TypeId| checked == argument || arena.get(checked) == arena.get(argument);
+        let mut direct_count = 0;
+        for (checked, _) in &self.narrowed_by_conditional {
+            if direct(*checked) {
+                direct_count += 1;
+            } else if let Type::Tuple(elements) = arena.get(*checked)
+                && elements.iter().any(|element| direct(element.type_id))
+            {
+                return true;
+            }
+        }
+        direct_count > 1
+    }
+
     pub fn note_satisfied_by_conditional(&mut self, span: Span) {
         self.satisfied_by_conditional.push(span.start);
     }
@@ -1692,6 +1728,9 @@ impl<'a> TypeNamespace<'a> {
                     let prior = self.entries.remove(&name);
                     let stand_in = arena.alloc(Type::GenericParameter(id, name.clone(), None));
                     self.insert_resolved(&name, stand_in);
+                    if param.constraint.is_some() {
+                        self.bounded_type_params.insert(id);
+                    }
                     let constraint = param
                         .constraint
                         .as_ref()
@@ -1741,6 +1780,9 @@ impl<'a> TypeNamespace<'a> {
             let param = &decl.params[index];
             let name = param.name.name.to_string();
             let id = TypeParameterId::with_file(self.file_id, param.span().start, index as u32);
+            if param.constraint.is_some() {
+                self.bounded_type_params.insert(id);
+            }
             self.resolving_constraints.push(id);
             let constraint = param
                 .constraint
@@ -1780,6 +1822,7 @@ impl<'a> TypeNamespace<'a> {
         let mut saved = Vec::with_capacity(declared.len());
         for (index, (name, start)) in declared.iter().enumerate() {
             let id = TypeParameterId::with_file(self.file_id, *start, index as u32);
+            self.infer_type_params.insert(id);
             let node = arena.alloc(Type::GenericParameter(id, name.clone(), None));
             saved.push((name.clone(), self.entries.remove(name)));
             self.entries.insert(
@@ -1938,6 +1981,18 @@ impl<'a> TypeNamespace<'a> {
         }
 
         let kind = entry.kind;
+
+        // An interface whose `extends` chain leads back to itself (`A extends B`, `B extends A`)
+        // is a cycle tsc reports (TS2310) and this checker does not model. It is read as an
+        // unknown rather than as an empty object, so no member access on it invents an error.
+        if matches!(kind, DeclKind::Interface(_)) && self.interface_extends_cycle(name) {
+            let id = arena.alloc_ref();
+            arena.fail_ref(id);
+            if let Some(entry) = self.entries.get_mut(name) {
+                entry.resolved = Some(id);
+            }
+            return Resolution::Resolved(id);
+        }
 
         if let DeclKind::Interface(decl) = kind {
             // Only a non-generic interface: an application of a generic one is substituted
@@ -2132,6 +2187,42 @@ impl<'a> TypeNamespace<'a> {
         }
         self.resume_deferred_interfaces(arena);
         resolution
+    }
+
+    // True when following the `extends` names of interfaces from `name` leads back to `name`.
+    fn interface_extends_cycle(&self, name: &str) -> bool {
+        let mut seen: Vec<String> = Vec::new();
+        let mut pending = vec![name.to_string()];
+        while let Some(current) = pending.pop() {
+            let Some(DeclKind::Interface(decl)) =
+                self.entries.get(&current).map(|entry| entry.kind)
+            else {
+                continue;
+            };
+            let merged = self
+                .merged_interface_parts
+                .get(&current)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            for heritage in std::iter::once(decl)
+                .chain(merged.iter().copied())
+                .flat_map(|part| part.extends.iter())
+            {
+                let Some(base) = crate::type_annotation::dotted_type_name(&heritage.type_name)
+                else {
+                    continue;
+                };
+                let base = self.canonical(&base).into_owned();
+                if base == name {
+                    return true;
+                }
+                if !seen.contains(&base) {
+                    seen.push(base.clone());
+                    pending.push(base);
+                }
+            }
+        }
+        false
     }
 
     // True when an `extends` of this interface (any merged part) names a declaration that is

@@ -979,6 +979,39 @@ pub trait DeclProvider {
 /// What a unit may import from: the declarations of the files it depends on, and which
 /// of them a module exports under a name. The driver implements it from the dependency
 /// units' outputs (LLD 6.2); a test implements it over a few `UnitOutput`s.
+/// The verdict a checked function is known to have, as another file sees it.
+#[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum EffectVerdict {
+    Effectful,
+    Unknown,
+    NoKnownEffects,
+}
+
+/// One known effect, by a stable name. The names are part of the cache format: a new effect gets
+/// a new code, and an existing code keeps its meaning.
+#[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum EffectCode {
+    FileRead,
+    FileWrite,
+    ConsoleOutput,
+    Network,
+    MayThrow,
+    AlwaysThrows,
+    NeverReturns,
+    AsyncExecution,
+}
+
+/// What a checked function is known to do, as another file sees it.
+#[cfg_attr(feature = "snapshot", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportEffects {
+    pub verdict: EffectVerdict,
+    pub effects: Vec<EffectCode>,
+    pub unknown_calls: usize,
+}
+
 pub trait ImportSource: DeclProvider {
     /// The declarations the module that `specifier` names, as written in the importing
     /// file, exports under `name`. More than one when the name is both a type and a
@@ -991,6 +1024,12 @@ pub trait ImportSource: DeclProvider {
     /// reports nothing.
     fn module_exports(&self, _specifier: &str) -> ModuleExports {
         ModuleExports::Unknown
+    }
+
+    /// What the declaration `key` is known to do. The default knows nothing, which leaves a
+    /// call to it unclassified.
+    fn export_effects(&self, _key: DeclKey) -> Option<ExportEffects> {
+        None
     }
 
     /// Every name the module behind `specifier` exports, with the declaration under each,
@@ -2433,13 +2472,15 @@ mod tests {
 
     #[test]
     fn the_golden_export_does_not_change() {
-        // If this fails the portable encoding or the hash changed: bump ENC_VERSION.
+        // If this fails the portable encoding or the hash changed: bump the snapshot format in `unit_snapshot.rs`.
         let mut a = TypeArena::new();
         let (f, _) = f_and_node(&mut a);
         assert_eq!(f.sig.as_u128(), GOLDEN_F_SIG, "{:032x}", f.sig.as_u128());
     }
 
-    const GOLDEN_F_SIG: u128 = 0x7f064bd9759f6fef3a369f79740bc0ee;
+    // Last changed by af89ff22, which put an interface's `extends` list into the signature hash
+    // (and bumped the snapshot format to 10). The hash of every declaration changed with it.
+    const GOLDEN_F_SIG: u128 = 0xbb0ebc93acd61e7e53b7df3bae74bb83;
 
     // -- infer binders (phase 11C) -------------------------------------------------------
 

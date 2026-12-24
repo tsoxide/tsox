@@ -52,9 +52,18 @@ pub struct UnitSnapshot {
     augmentations: Vec<AmbientExports>,
     globals: Vec<AmbientExports>,
     return_reads: Vec<ReturnRead>,
+    export_effects: Vec<(String, tsox_types::portable::ExportEffects)>,
+    // Whether the unit was checked with the effect layer on, so its records are real.
+    records_kept: bool,
 }
 
 impl UnitSnapshot {
+    /// The same snapshot, marked as kept with (or without) effect records.
+    pub fn with_records(mut self, kept: bool) -> Self {
+        self.records_kept = kept;
+        self
+    }
+
     /// What `output` holds.
     pub fn capture(output: &UnitOutput) -> Self {
         Self {
@@ -66,6 +75,8 @@ impl UnitSnapshot {
             exports: output.exports.clone(),
             export_names: output.export_names.clone(),
             exports_complete: output.exports_complete,
+            export_effects: output.export_effects.clone(),
+            records_kept: false,
             ambient: output.ambient.clone(),
             umd_namespaces: output.umd_namespaces.clone(),
             unresolved_names: output.unresolved_names.clone(),
@@ -85,6 +96,7 @@ impl UnitSnapshot {
             incomplete_reasons: self.incomplete_reasons,
             exports: self.exports,
             export_names: self.export_names,
+            export_effects: self.export_effects,
             exports_complete: self.exports_complete,
             ambient: self.ambient,
             umd_namespaces: self.umd_namespaces,
@@ -163,6 +175,13 @@ pub struct CacheEntry {
 const MAX_VARIANTS: usize = 12;
 
 impl CacheEntry {
+    /// Whether every variant was checked with the effect layer on, so its records are real.
+    pub fn records_kept(&self) -> bool {
+        self.variants
+            .iter()
+            .all(|variant| variant.snapshot.records_kept)
+    }
+
     pub fn new() -> Self {
         Self {
             format: SNAPSHOT_FORMAT,

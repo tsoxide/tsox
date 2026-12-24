@@ -15,6 +15,7 @@ pub mod analysis;
 pub mod completion;
 pub mod convert;
 pub mod hover;
+mod impact;
 pub mod navigate;
 pub mod paths;
 pub mod server;

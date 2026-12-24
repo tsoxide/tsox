@@ -8,16 +8,16 @@ mod declare;
 mod decorators;
 mod duplicate_members;
 mod duplicates;
-#[cfg(feature = "insight")]
-pub mod effects;
 mod expando;
+#[cfg(feature = "insight-effects")]
+pub mod experiments;
 mod exports;
 mod expressions;
 pub mod flow;
 pub mod flow_shadow;
 mod implicit_any;
 mod imports;
-#[cfg(feature = "insight")]
+#[cfg(feature = "inspect-analysis")]
 pub mod item_tree;
 pub(crate) mod lazy;
 mod lib_declarations;
@@ -71,6 +71,14 @@ pub struct CheckMetrics {
     pub arena: TypeArenaStats,
     pub queries: QueryStats,
     pub namespace: NamespaceStats,
+    #[cfg(feature = "insight-effects")]
+    /// Experiment: discarded calls read from the checked types (`insight-effects` feature).
+    pub typed_calls: Vec<experiments::typed::TypedCall>,
+    #[cfg(feature = "insight-effects")]
+    /// Experiment: for each value import, the local name's position and the exporting declarations.
+    pub import_origins: Vec<(u32, Vec<crate::keys::DeclKey>)>,
+    /// The effect record of each named function, by its name. Empty unless the effect layer ran.
+    pub export_effects: Vec<(String, tsox_types::portable::ExportEffects)>,
 }
 
 // The whole checking pipeline for one file, in the phases LLD 4.3 gives a unit: declare
@@ -172,6 +180,22 @@ pub fn check_file(
     // The pass is left out only when asked for and only when nothing in the file can need it.
     if !(skip_bodies && !declarations_need_the_pass(&semantic)) {
         bodies_phase(&program, &semantic, &mut ctx);
+    }
+    // Effects layer (`CheckOptions::effects`): reads the checked types of discarded calls and reports each
+    // function's v1 call effects. It only adds warnings; with the switch off it does nothing.
+    #[cfg(feature = "insight-effects")]
+    if experiments::effects_on(&ctx) {
+        let calls = experiments::typed::observe(
+            &program,
+            semantic.scoping(),
+            &ctx.symbols,
+            &ctx.arena,
+            &ctx.type_predicates,
+            &ctx.call_results,
+            source,
+        );
+        experiments::layer::report(&mut ctx, &program, semantic.scoping(), source, &calls);
+        ctx.typed_calls = calls;
     }
     // The guard in the namespace has no diagnostics of its own to write to, so it left a
     // flag. The position is the start of the file, since a cut chain has no one place.
@@ -369,6 +393,24 @@ fn bodies_phase<'ast>(
 
 // Turns what the passes left in the namespace into diagnostics and returns the file's
 // diagnostics in order, with the metrics of the check that made them.
+// Whether a type argument's violation is reported: see the loop above.
+fn type_argument_is_judged(ctx: &CheckContext<'_, '_>, actual: crate::arena::TypeId) -> bool {
+    use crate::types::Type;
+    match ctx.arena.get(actual) {
+        Type::Conditional(_)
+        | Type::Mapped(_)
+        | Type::IndexedAccess(..)
+        | Type::Error
+        | Type::Keyof(_)
+        | Type::Variadic(_) => false,
+        Type::GenericParameter(id, _, _) => {
+            *id != crate::types::polymorphic_this_id() && !ctx.namespace.is_infer_type_param(*id)
+        }
+        Type::Array(element) => type_argument_is_judged(ctx, *element),
+        _ => !crate::semantic::GenericSolver::contains_type_param(&ctx.arena, actual),
+    }
+}
+
 fn publish(ctx: &mut CheckContext<'_, '_>) -> (Vec<Diagnostic>, CheckMetrics) {
     for issue in ctx.namespace.take_interface_property_issues() {
         if issue.modifier_mismatch {
@@ -485,20 +527,12 @@ fn publish(ctx: &mut CheckContext<'_, '_>) -> (Vec<Diagnostic>, CheckMetrics) {
     }
 
     for (_, actual, constraint, span) in ctx.namespace.take_constraint_violations() {
-        // A type argument that is still generic (a type parameter, a conditional, mapped or
-        // indexed type) or that failed to resolve is not judged: tsc defers those to the
-        // instantiation, and this checker cannot reason about them yet.
-        if crate::semantic::GenericSolver::contains_type_param(&ctx.arena, actual)
-            || matches!(
-                ctx.arena.get(actual),
-                crate::types::Type::Conditional(_)
-                    | crate::types::Type::Mapped(_)
-                    | crate::types::Type::IndexedAccess(..)
-                    | crate::types::Type::Error
-                    | crate::types::Type::Keyof(_)
-                    | crate::types::Type::Variadic(_)
-            )
-        {
+        // A type argument that is still generic in a way this checker cannot read (a
+        // conditional, mapped or indexed type, an `infer` parameter, `this`) or that failed to
+        // resolve is not judged: tsc defers those to the instantiation. A declared type
+        // parameter, or an array of one, is: it stands for the unknown type its own bound allows,
+        // so `Box<V>` for an unconstrained `V` does not satisfy `T extends string`.
+        if !type_argument_is_judged(ctx, actual) {
             continue;
         }
         ctx.error(
@@ -513,6 +547,11 @@ fn publish(ctx: &mut CheckContext<'_, '_>) -> (Vec<Diagnostic>, CheckMetrics) {
         arena: ctx.arena.stats(),
         queries: ctx.relation_cache.stats(),
         namespace: ctx.namespace.stats(),
+        #[cfg(feature = "insight-effects")]
+        typed_calls: std::mem::take(&mut ctx.typed_calls),
+        #[cfg(feature = "insight-effects")]
+        import_origins: std::mem::take(&mut ctx.import_origins),
+        export_effects: std::mem::take(&mut ctx.export_effects),
     };
     tracing::info!(
         diagnostic_count = ctx.diagnostics.len(),

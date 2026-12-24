@@ -16,13 +16,21 @@ codes on diagnostics (`TS2322`) are only labels the checker attaches to what it 
 | 4c | Hover (declaration headers, JSDoc, checker types) | done |
 | 5 | Completion (scope, namespace and enum members, module specifiers), signature help | done, except members of ordinary values |
 | 6 | Rename, document highlight, workspace symbols, folding ranges, selection ranges | done |
-| 6b | Code actions, semantic tokens, inlay hints | not started |
+| 6b | Code actions, semantic tokens | not started |
+| 6c | Inlay hints (side-effect verdicts, `experimental` feature), code lenses (affected files), `tsox.affectedFiles` command, hover of affected files | done, see below |
 | 7 | Hardening, performance, packaging | packaging: VS Code extension (`editors/vscode`) and Zed extension (`editors/zed`) written, release binaries built by `.github/workflows/release.yml`; hardening and performance not started |
 
 Working feature list today: `textDocument/publishDiagnostics`, `documentSymbol` (nested and
 flat), `definition`, `references`, `hover`, `completion`, `signatureHelp`, `rename` and
 `prepareRename`, `documentHighlight`, `foldingRange`, `selectionRange`, `workspace/symbol`, and
-`workspace/didChangeWatchedFiles` handling.
+`workspace/didChangeWatchedFiles` handling. With the `experimental` feature, also `textDocument/inlayHint`
+(one side-effect verdict per named function). Always: `textDocument/codeLens` (how many files a
+change to each top-level function reaches) and `workspace/executeCommand` for `tsox.affectedFiles`,
+which lists those files and the names to re-check.
+
+Inlay hints come from the query engine's records (`IncrementalProject::function_records`), so a
+call into another file takes that file's verdict. The lens and the list come from the module graph
+and the item tree. The lens counts only errors the worker reports inside the items a change reaches.
 
 ## How it is put together
 
@@ -131,7 +139,7 @@ selection ranges; workspace symbols over the project's files and open documents.
 * Rename of a file/module path, and import-path updates when a file moves
   (`workspace/willRenameFiles`).
 * **Code actions** (quick fixes keyed by diagnostic code, organize imports, remove unused),
-  **semantic tokens**, **inlay hints** (batched probe, not one re-check per offset), type
+  **semantic tokens**, type
   definition / implementation / declaration requests.
 
 ### Diagnostics

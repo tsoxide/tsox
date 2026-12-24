@@ -183,6 +183,15 @@ fn infer_expression_type_inner(
         }
 
         Expression::NewExpression(new_expr) => {
+            if let Expression::Identifier(ident) = &new_expr.callee
+                && let Some(sym) = scoping.get_reference(ident.reference_id()).symbol_id()
+                && ctx.abstract_classes.get(&sym) == Some(&true)
+            {
+                ctx.error(
+                    crate::diagnostic_messages::messages::cannot_create_abstract_class(),
+                    new_expr.span,
+                );
+            }
             ctx.call_return_context = expected;
             infer_new_expression_type(new_expr, scoping, ctx)
         }
@@ -505,7 +514,16 @@ fn infer_expression_type_inner(
         // is reported is that its intrinsic tags have no `JSX.IntrinsicElements` to be looked
         // up in.
         Expression::JSXElement(element) => {
-            report_jsx_without_intrinsics(element, ctx);
+            report_jsx_without_intrinsics(element, scoping, ctx);
+            ctx.warning(
+                crate::diagnostic_messages::messages::unimplemented_expression_kind(),
+                expr.span(),
+            );
+            ctx.arena.error()
+        }
+
+        Expression::JSXFragment(fragment) => {
+            report_jsx_fragment_without_intrinsics(fragment, scoping, ctx);
             ctx.warning(
                 crate::diagnostic_messages::messages::unimplemented_expression_kind(),
                 expr.span(),
@@ -685,6 +703,7 @@ fn widen_if_narrowed(
 // the same resolution this checker has not yet completed for them.
 fn report_jsx_without_intrinsics(
     element: &oxc_ast::ast::JSXElement,
+    scoping: &Scoping,
     ctx: &mut CheckContext<'_, '_>,
 ) {
     use oxc_ast::ast::{JSXChild, JSXElementName};
@@ -722,9 +741,45 @@ fn report_jsx_without_intrinsics(
             name.span,
         );
     }
+    for attr in &element.opening_element.attributes {
+        if let oxc_ast::ast::JSXAttributeItem::Attribute(attr) = attr
+            && let Some(oxc_ast::ast::JSXAttributeValue::ExpressionContainer(container)) =
+                &attr.value
+            && let Some(expr) = container.expression.as_expression()
+        {
+            infer_expression_type(expr, scoping, ctx);
+        }
+    }
     for child in &element.children {
-        if let JSXChild::Element(child) = child {
-            report_jsx_without_intrinsics(child, ctx);
+        match child {
+            JSXChild::Element(child) => report_jsx_without_intrinsics(child, scoping, ctx),
+            JSXChild::Fragment(frag) => report_jsx_fragment_without_intrinsics(frag, scoping, ctx),
+            JSXChild::ExpressionContainer(container) => {
+                if let Some(expr) = container.expression.as_expression() {
+                    infer_expression_type(expr, scoping, ctx);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn report_jsx_fragment_without_intrinsics(
+    fragment: &oxc_ast::ast::JSXFragment,
+    scoping: &Scoping,
+    ctx: &mut CheckContext<'_, '_>,
+) {
+    use oxc_ast::ast::JSXChild;
+    for child in &fragment.children {
+        match child {
+            JSXChild::Element(child) => report_jsx_without_intrinsics(child, scoping, ctx),
+            JSXChild::Fragment(frag) => report_jsx_fragment_without_intrinsics(frag, scoping, ctx),
+            JSXChild::ExpressionContainer(container) => {
+                if let Some(expr) = container.expression.as_expression() {
+                    infer_expression_type(expr, scoping, ctx);
+                }
+            }
+            _ => {}
         }
     }
 }

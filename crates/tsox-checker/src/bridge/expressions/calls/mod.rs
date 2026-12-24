@@ -116,7 +116,12 @@ pub(super) fn infer_call_expression_type(
             }
         }
     }
-    refine_by_type_guard(call, scoping, ctx, result)
+    let refined = refine_by_type_guard(call, scoping, ctx, result);
+    #[cfg(feature = "insight-effects")]
+    if crate::bridge::experiments::effects_on(ctx) {
+        ctx.call_results.push((call.callee.span().start, refined));
+    }
+    refined
 }
 
 // `array.find(isNumber)`, `array.filter((x): x is number => ...)`: the library has an overload
@@ -281,6 +286,11 @@ fn infer_call_expression_type_inner(
         }
     };
 
+    #[cfg(feature = "insight-effects")]
+    if crate::bridge::experiments::effects_on(ctx) {
+        ctx.call_callees
+            .push((call.callee.span().start, callee_type));
+    }
     let explicit_type_args = resolve_explicit_type_arguments(call.type_arguments.as_deref(), ctx);
 
     check_callable(

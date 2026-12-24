@@ -1,7 +1,7 @@
 //! Helpers shared by the insight soundness harnesses: a seeded stream and the edits.
 use regex::Regex;
 use tsox::LineIndex;
-use tsox::insight::Item;
+use tsox::inspect::Item;
 
 #[derive(Clone, Copy, PartialEq)]
 #[allow(dead_code)] // each harness uses the kinds it needs

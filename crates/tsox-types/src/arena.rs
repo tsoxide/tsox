@@ -320,6 +320,9 @@ pub struct TypeArena {
     // What a Ref reads as while its declaration has no body. Kept here so get() can hand
     // out a reference to it instead of building one per call.
     empty_object: Type,
+    // What a declaration that failed to resolve reads as: `any`, so a member read or an assignment
+    // against it neither reports nor cascades (an empty object would report a missing property).
+    failed_decl: Type,
 }
 
 impl TypeArena {
@@ -378,6 +381,7 @@ impl TypeArena {
             enum_types: Vec::new(),
             enum_members: FxHashMap::default(),
             empty_object: Type::Object(ObjectType::new(Vec::new())),
+            failed_decl: Type::Any,
         };
 
         arena.alloc(Type::Number);
@@ -1082,7 +1086,8 @@ impl TypeArena {
             match &self.types[current.0 as usize] {
                 Type::Ref(slot) => match self.decls[slot.0 as usize].state {
                     DeclState::Resolved(body) => current = body,
-                    DeclState::Resolving | DeclState::Failed | DeclState::NameOnly => {
+                    DeclState::Failed => return &self.failed_decl,
+                    DeclState::Resolving | DeclState::NameOnly => {
                         return &self.empty_object;
                     }
                 },
@@ -2841,14 +2846,14 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_declaration_keeps_reading_as_an_empty_object() {
+    fn a_failed_declaration_reads_as_any() {
         let mut arena = TypeArena::new();
         let declaration = arena.alloc_ref();
         let generation = arena.generation();
 
         arena.fail_ref(declaration);
 
-        assert!(matches!(arena.get(declaration), Type::Object(o) if o.properties.is_empty()));
+        assert!(matches!(arena.get(declaration), Type::Any));
         assert_eq!(
             arena.generation(),
             generation,

@@ -66,6 +66,20 @@ pub struct CheckContext<'ast, 'src> {
     pub options: crate::check_options::CheckOptions,
     /// The options this unit has read (see `CheckContext::option`).
     pub options_read: std::cell::Cell<crate::check_options::OptionReads>,
+    #[cfg(feature = "insight-effects")]
+    /// Experiment: discarded calls read from the checked types (`insight-effects` feature).
+    pub typed_calls: Vec<crate::bridge::experiments::typed::TypedCall>,
+    #[cfg(feature = "insight-effects")]
+    /// Experiment: the result type of every call expression, keyed by its callee's start.
+    pub call_results: Vec<(u32, crate::arena::TypeId)>,
+    #[cfg(feature = "insight-effects")]
+    /// Experiment: the checked type of every callee, keyed by its start.
+    pub call_callees: Vec<(u32, crate::arena::TypeId)>,
+    #[cfg(feature = "insight-effects")]
+    /// Experiment: for each value import, the local name's position and the exporting declarations.
+    pub import_origins: Vec<(u32, Vec<DeclKey>)>,
+    /// The effect record of each named function, by its name. Empty unless the effect layer ran.
+    pub export_effects: Vec<(String, tsox_types::portable::ExportEffects)>,
     /// Constant members of the enums declared so far: (enum, member, value), in source order.
     /// Reads the backward flow walk narrowed: (variable name, type), in the order they were read.
     pub flow_reads: Vec<(Box<str>, crate::arena::TypeId)>,
@@ -86,6 +100,9 @@ pub struct CheckContext<'ast, 'src> {
     // narrowing then drops the `undefined` arm of `x` on the fall-through. Set once in
     // `analyze_flow`; read by the ctx-aware `statement_leaves_flow`.
     pub never_functions: std::collections::HashSet<oxc_semantic::SymbolId>,
+    // Whether a class's first declaration is abstract, by symbol: merged declarations of one name
+    // take their abstractness from the first, as tsc does.
+    pub abstract_classes: FxHashMap<SymbolId, bool>,
 
     // What the checker knows about each function's return type, by where the function starts:
     // the declared type if it has an annotation, and the types its body returned when this
@@ -613,12 +630,22 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
             jsx_intrinsics_absent: false,
             options: crate::check_options::CheckOptions::default(),
             options_read: std::cell::Cell::new(crate::check_options::OptionReads::none()),
+            #[cfg(feature = "insight-effects")]
+            typed_calls: Vec::new(),
+            #[cfg(feature = "insight-effects")]
+            call_results: Vec::new(),
+            #[cfg(feature = "insight-effects")]
+            call_callees: Vec::new(),
+            #[cfg(feature = "insight-effects")]
+            import_origins: Vec::new(),
+            export_effects: Vec::new(),
             flow_reads: Vec::new(),
             enum_values: Vec::new(),
             enum_member_names: Vec::new(),
             narrow: NarrowState::new(),
             flow: crate::reachability::Reachability::default(),
             never_functions: std::collections::HashSet::new(),
+            abstract_classes: FxHashMap::default(),
             function_returns: std::collections::HashMap::new(),
             shadow: None,
             relation_cache: RelationCache::default(),

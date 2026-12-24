@@ -62,8 +62,28 @@ pub(super) fn substitute_impl(
     if bindings.is_empty() {
         return type_id;
     }
-    if substitution_is_noop(arena, type_id, bindings, keep_unbound) {
+    // A recursive application whose arguments mention a parameter is never a no-op, and its
+    // free set cannot be trusted as a memo key: the set of an application that reaches its own
+    // declaration can be recorded empty (see free_generic_params). The same exemption `rewrite`
+    // makes for these applications applies here.
+    let recursive_application = matches!(arena.raw(type_id), Type::App(_, arguments, _)
+        if arena.app_template(type_id).is_some()
+            && arguments.iter().any(|&argument| contains_type_param(arena, argument)));
+    if !recursive_application && substitution_is_noop(arena, type_id, bindings, keep_unbound) {
         return type_id;
+    }
+    if recursive_application {
+        let mut outermost_cut = usize::MAX;
+        return Substitution {
+            bindings,
+            keep_unbound,
+            preserve: Vec::new(),
+            open: Vec::new(),
+            rewritten: FxHashMap::default(),
+            closing: FxHashMap::default(),
+            cyclic: Vec::new(),
+        }
+        .rewrite(arena, type_id, &mut outermost_cut);
     }
     let key = (
         type_id,

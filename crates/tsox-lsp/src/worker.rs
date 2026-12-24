@@ -23,7 +23,9 @@ use tokio::sync::mpsc::UnboundedSender;
 use tower_lsp_server::ls_types::{
     Diagnostic as LspDiagnostic, DiagnosticSeverity, Position, Range,
 };
-use tsox::{CancelToken, CheckStats, FileId, FileOutcome, IncrementalProject, TypeAtOffset};
+use tsox::{
+    CancelToken, CheckStats, ExportEffects, FileId, FileOutcome, IncrementalProject, TypeAtOffset,
+};
 
 use crate::convert::{self, SOURCE};
 use crate::paths::canonical_or_same;
@@ -86,6 +88,10 @@ enum Query {
         /// if the worker holds that same version.
         version: Option<i32>,
         reply: std::sync::mpsc::Sender<Option<TypeAtOffset>>,
+    },
+    FunctionRecords {
+        path: PathBuf,
+        reply: std::sync::mpsc::Sender<Option<Vec<(String, ExportEffects)>>>,
     },
 }
 
@@ -162,6 +168,25 @@ impl Queries {
             self.shared.ready.notify_one();
         }
         answer.recv().ok()
+    }
+
+    /// The effect record of each named function in the file at `path`, as the project's last finished
+    /// check computed it, with the records of the files it imports. Waits for a check in progress, as
+    /// `type_at` does. `None` when the record is not current or the worker has stopped.
+    pub fn function_records(&self, path: &Path) -> Option<Vec<(String, ExportEffects)>> {
+        let (reply, answer) = std::sync::mpsc::channel();
+        {
+            let mut state = self.shared.lock();
+            if state.closed {
+                return None;
+            }
+            state.queries.push_back(Query::FunctionRecords {
+                path: path.to_path_buf(),
+                reply,
+            });
+            self.shared.ready.notify_one();
+        }
+        answer.recv().ok().flatten()
     }
 
     /// The type at `offset` of the file at `path`, as the project's last finished check sees
@@ -397,6 +422,16 @@ impl Engine {
                 };
                 let _ = reply.send(files);
             }
+            Query::FunctionRecords { path, reply } => {
+                let found = self.project.as_ref().and_then(|(project, _)| {
+                    catch_unwind(AssertUnwindSafe(|| {
+                        project.function_records(&canonical_or_same(&path))
+                    }))
+                    .ok()
+                    .flatten()
+                });
+                let _ = reply.send(found);
+            }
             Query::TypeAt {
                 path,
                 offset,
@@ -548,6 +583,9 @@ impl Engine {
                 (project, Mode::Entries(entries))
             }
         };
+        // The effect layer runs on every check, so each file keeps the records the editor reads.
+        #[cfg(feature = "experimental")]
+        project.set_effects(true)?;
         for (path, (_, text)) in &self.open {
             project.set_buffer(path, text);
         }

@@ -78,10 +78,8 @@ pub(super) fn narrow_by_typeof(
             kept.push(narrowed);
             continue;
         }
-        let opaque = matches!(
-            arena.get(member),
-            Type::Any | Type::Error | Type::GenericParameter(..)
-        );
+        let opaque = matches!(arena.get(member), Type::Error | Type::GenericParameter(..));
+        let is_any = matches!(arena.get(member), Type::Any);
         let is_unknown = matches!(arena.get(member), Type::Unknown);
         // `{}` holds every non-nullish value, strings and numbers included. `typeof x ===
         // "string"` makes it a string, and the false side of `typeof x === "object"` cannot
@@ -95,9 +93,13 @@ pub(super) fn narrow_by_typeof(
             kept.push(primitive_for_tag(arena, tag).unwrap_or(member));
         } else if empty_object && !want_match && tag == "object" {
             kept.push(member);
-        } else if opaque {
+        } else if opaque
+            || (is_any && !want_match)
+            // `any` is narrowed only to a primitive; `object` and `function` leave it as it is.
+            || (is_any && primitive_for_tag(arena, tag).is_none())
+        {
             kept.push(member);
-        } else if is_unknown {
+        } else if is_unknown || (is_any && want_match) {
             if want_match {
                 if tag == "object" {
                     // `typeof null` is "object" too: an unknown that is an object is `object | null`.

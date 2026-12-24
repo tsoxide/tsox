@@ -46,7 +46,7 @@ the message function that builds it, and the code areas that call that function 
 | TSR1104 | `ArgumentArityAtLeast` | TS2555 | `argument_arity_at_least` | `tsox-checker/bridge/expressions` |
 | TSR1105 | `SpreadArgumentNotTupleOrRest` | TS2556 | `spread_argument_needs_tuple_or_rest` | `tsox-checker/bridge/expressions` |
 | TSR1106 | `NoOverloadMatches` | TS2769 | `no_overload_matches` | `tsox-checker/bridge/expressions` |
-| TSR1201 | `UnresolvedIdentifier` | TS2304 | `unresolved_identifier` | `tsox-checker/bridge/expressions`, `tsox-checker/bridge/unresolved_names` |
+| TSR1201 | `UnresolvedIdentifier` | TS2304 | `unresolved_identifier` | `tsox-checker/bridge/experiments`, `tsox-checker/bridge/expressions`, `tsox-checker/bridge/unresolved_names` |
 | TSR1202 | `PropertyDoesNotExist` | TS2339 | `property_does_not_exist`, `property_does_not_exist_named` | `tsox-checker/bridge/declare`, `tsox-checker/bridge/expressions` |
 | TSR1203 | `ModuleNotFound` | TS2307 | `module_not_found` | `tsox-checker/bridge/imports` |
 | TSR1204 | `NoExportedMember` | TS2305 | `no_exported_member` | `tsox-checker/bridge/imports` |
@@ -110,7 +110,7 @@ the message function that builds it, and the code areas that call that function 
 | TSR1804 | `TupleOptionalAfterRest` | TS1266 | `tuple_optional_after_rest` | `tsox-checker/bridge/tuple_grammar` |
 | TSR1805 | `TupleNegativeIndex` | TS2514 | `tuple_negative_index` | `tsox-checker/bridge/expressions` |
 | TSR1806 | `ExcessiveComplexity` | TS2859 | `excessive_complexity` | `tsox-checker/bridge/context` |
-| TSR1807 | `MissingNodeTypes` | TS2591 | `unresolved_identifier_hint` | `tsox-checker/bridge/expressions`, `tsox-checker/bridge/unresolved_names` |
+| TSR1807 | `MissingNodeTypes` | TS2591 | `unresolved_identifier_hint` | `tsox-checker/bridge/experiments`, `tsox-checker/bridge/expressions`, `tsox-checker/bridge/unresolved_names` |
 | TSR1808 | `MissingJqueryTypes` | TS2592 | `unresolved_identifier_hint` | `tsox-checker/bridge/expressions`, `tsox-checker/bridge/unresolved_names` |
 | TSR1809 | `MissingTestRunnerTypes` | TS2593 | `unresolved_identifier_hint` | `tsox-checker/bridge/expressions`, `tsox-checker/bridge/unresolved_names` |
 | TSR1810 | `ImplicitAnyVariable` | TS7005 | `variable_implicitly_any` | `tsox-checker/bridge/statements` |
@@ -147,6 +147,14 @@ the message function that builds it, and the code areas that call that function 
 | TSR1992 | `PrivateConstructorAccess` | TS2673 | `private_constructor_access` | `tsox-checker/bridge/accessibility` |
 | TSR1993 | `ProtectedConstructorAccess` | TS2674 | `protected_constructor_access` | `tsox-checker/bridge/accessibility` |
 | TSR1994 | `DynamicImportSpecifierNotString` | TS7036 | `dynamic_import_specifier_not_string` | `tsox-checker/bridge/expressions` |
+| TSR1995 | `AbstractClassInstantiation` | TS2511 | `cannot_create_abstract_class` | `tsox-checker/bridge/expressions`, `tsox-checker/bridge/statements` |
+| TSR1996 | `FunctionImplementationNameMismatch` | TS2389 | `function_implementation_name_mismatch` | `tsox-checker/bridge/implicit_any` |
+| TSR1997 | `ConstructorImplementationMissing` | TS2390 | `constructor_implementation_missing` | `tsox-checker/bridge/implicit_any` |
+| TSR1998 | `ClassNameCannotBe` | TS2414 | `class_name_cannot_be` | `tsox-checker/bridge/strict_mode_names` |
+| TSR1999 | `InterfaceNameCannotBe` | TS2427 | `interface_name_cannot_be` | `tsox-checker/bridge/strict_mode_names` |
+| TSR2000 | `ExportAssignmentWithOtherExports` | TS2309 | `export_assignment_with_other_exports` | `tsox-checker/bridge/strict_mode_names` |
+| TSR2001 | `AbstractPropertyInNonAbstractClass` | TS1253 | `abstract_property_in_non_abstract_class` | `tsox-checker/bridge/statements` |
+| TSR2002 | `AccessorsMustBothBeAbstract` | TS2676 | `accessors_must_both_be_abstract` | `tsox-checker/bridge/statements` |
 | TSR3000 | `UnaryBeforeExponent` | TS17006 | - | `tsox-checker/bridge/syntax_errors` |
 | TSR3001 | `ModifierOrder` | TS1029 | - | `tsox-checker/bridge/syntax_errors` |
 | TSR3002 | `ModifierRepeated` | TS1030 | - | `tsox-checker/bridge/syntax_errors` |
@@ -239,6 +247,7 @@ the message function that builds it, and the code areas that call that function 
 | TSR9102 | `NestingTooDeep` | - | `nesting_too_deep` | `tsox-checker/bridge/context`, `tsox-checker/bridge/expressions`, `tsox-checker/bridge/mod`, `tsox-checker/bridge/statements` |
 | TSR9201 | `FlowShadowDisagreement` | - | `flow_shadow_disagreement` | `tsox-checker/bridge/flow_shadow` |
 | TSR9202 | `FlowShadowRead` | - | `flow_shadow_read` | `tsox-checker/bridge/flow_shadow` |
+| TSR9301 | `EffectSummary` | - | `effect_summary` | `tsox-checker/bridge/experiments` |
 
 ## Backlog: conditions not yet checked (9000s)
 

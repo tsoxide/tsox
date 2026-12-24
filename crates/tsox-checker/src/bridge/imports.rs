@@ -1228,7 +1228,12 @@ fn bind_name<'ast>(
     local: &oxc_ast::ast::BindingIdentifier<'_>,
     type_only: bool,
 ) {
-    for key in source.export_keys(specifier, imported) {
+    let keys = source.export_keys(specifier, imported);
+    #[cfg(feature = "insight-effects")]
+    if !type_only {
+        ctx.import_origins.push((local.span.start, keys.clone()));
+    }
+    for key in keys {
         bind_key(ctx, source, key, local, type_only);
     }
     if !type_only && let Some(symbol) = local.symbol_id.get() {
@@ -1763,5 +1768,58 @@ fn bind_imported_predicate<'ast>(
                 asserts: asserts == "1",
             },
         );
+    }
+}
+
+#[cfg(all(test, feature = "insight-effects"))]
+mod origin_tests {
+    use crate::bridge::{FileEnv, check_file};
+    use crate::keys::DeclKey;
+    use crate::portable::{DeclProvider, ImportSource, PortableDecl};
+    use crate::types::FileId;
+    use std::sync::Arc;
+
+    struct Source {
+        key: DeclKey,
+    }
+
+    impl DeclProvider for Source {
+        fn decl(&self, _key: DeclKey) -> Option<Arc<PortableDecl>> {
+            None
+        }
+    }
+
+    impl ImportSource for Source {
+        fn export_keys(&self, specifier: &str, name: &str) -> Vec<DeclKey> {
+            if specifier == "./a" && name == "f" {
+                vec![self.key]
+            } else {
+                Vec::new()
+            }
+        }
+    }
+
+    #[test]
+    fn a_named_value_import_records_the_declaration_it_resolves_to() {
+        let source = Source {
+            key: DeclKey::builtin("f"),
+        };
+        let mut arena = crate::arena::TypeArena::new();
+        let env = FileEnv {
+            imports: Some(&source),
+            ..FileEnv::default()
+        };
+        let checked = check_file(
+            "import { f } from \"./a\";\nexport const g = f;\n",
+            "t.ts",
+            FileId::ROOT,
+            &mut arena,
+            env,
+        )
+        .expect("checks")
+        .expect("checked");
+        let origins = &checked.1.import_origins;
+        assert_eq!(origins.len(), 1, "{origins:?}");
+        assert_eq!(origins[0].1, vec![source.key]);
     }
 }

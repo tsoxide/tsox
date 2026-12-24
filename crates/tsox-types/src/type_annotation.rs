@@ -522,6 +522,13 @@ pub fn resolve_ts_type(
             if let Some(keys) = arena.record_key_type(operand) {
                 return Some(keys);
             }
+            // `{ [P in C]: V }` without an `as` clause has exactly the keys C, whether or not
+            // C is generic: the library's Record<K, V> is this shape, so keyof it is K.
+            if let Type::Mapped(mapped) = arena.get(operand).clone()
+                && mapped.name_type.is_none()
+            {
+                return Some(mapped.constraint);
+            }
             if crate::semantic::generics::contains_type_param(arena, operand) {
                 return Some(arena.alloc(Type::Keyof(operand)));
             }
@@ -862,6 +869,14 @@ pub fn resolve_named_reference(
         }
         let arguments = bindings.iter().map(|&(_, bound)| bound).collect();
         let application = arena.alloc_app(slot, arguments, result);
+        // Recorded like a deferred application, so a later substitution that binds the
+        // arguments' own parameters (the `Item` of `Flatten<Item>`) re-expands the
+        // declaration rather than reusing this body, which still holds the infer variable.
+        arena.register_app_template(
+            application,
+            base,
+            bindings.iter().map(|(parameter, _)| *parameter).collect(),
+        );
 
         // Stored only here, inside `result != base`: an unchanged result
         // means `base` was still an unresolved Ref (a reference from inside
@@ -887,6 +902,25 @@ pub fn resolve_named_reference(
 // `function f<T extends string>(b: Box<T>)` passes for `Box<U extends string>`
 // while an unconstrained T does not, as in tsc. An argument that failed to
 // resolve is the error type, which is compatible with everything.
+// Whether `argument` is (an array of) a type parameter that has a bound. Only an unconstrained
+// parameter is judged: it stands for any type, so it satisfies nothing. A bounded one would be
+// compared through a bound this checker may have read short (`PropertyKey` without `symbol`,
+// `keyof` of a type it models partly), which invents errors, so it is left unjudged.
+fn parameter_bound_is_opaque(
+    namespace: &TypeNamespace,
+    arena: &TypeArena,
+    argument: TypeId,
+) -> bool {
+    match arena.get(argument) {
+        Type::Array(element) => parameter_bound_is_opaque(namespace, arena, *element),
+        Type::GenericParameter(id, _, _) => {
+            namespace.has_declared_bound(*id)
+                || namespace.type_param_constraint(arena, *id).is_some()
+        }
+        _ => false,
+    }
+}
+
 fn check_type_argument_constraint(
     namespace: &mut TypeNamespace,
     arena: &mut TypeArena,
@@ -919,11 +953,19 @@ fn check_type_argument_constraint(
     if crate::semantic::contains_type_param(arena, constraint) {
         return;
     }
-    // In the true branch of `argument extends X ? ...`, the argument is also an X.
-    let narrowed = namespace
-        .narrowed_to(arena, argument)
-        .into_iter()
-        .any(|extends| crate::subtyping::is_subtype(arena, extends, constraint));
+    // A type parameter with a bound of its own is not judged (see the function above).
+    if parameter_bound_is_opaque(namespace, arena, argument) {
+        return;
+    }
+    // In the true branch of `argument extends X ? ...`, the argument is also an X. Under several
+    // enclosing conditionals it is all of their X at once, and a check written on a wrapper
+    // (`[T] extends [X]`) narrows `T` too; neither is combined here, so such an argument is
+    // taken as satisfied.
+    let narrowed = namespace.narrowed_loosely(arena, argument)
+        || namespace
+            .narrowed_to(arena, argument)
+            .into_iter()
+            .any(|extends| crate::subtyping::is_subtype(arena, extends, constraint));
     if narrowed {
         // The same type reference may be resolved again outside the conditional; that pass
         // must not report what this one found satisfied.

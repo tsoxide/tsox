@@ -45,6 +45,54 @@ pub(in crate::bridge) fn report_class_surface(
     class: &oxc_ast::ast::Class<'_>,
     ctx: &mut CheckContext<'_, '_>,
 ) {
+    if let Some(id) = &class.id
+        && let Some(sym) = id.symbol_id.get()
+    {
+        ctx.abstract_classes.entry(sym).or_insert(class.r#abstract);
+    }
+    if !class.r#abstract {
+        for element in &class.body.body {
+            if let ClassElement::PropertyDefinition(prop) = element
+                && prop.r#type == PropertyDefinitionType::TSAbstractPropertyDefinition
+            {
+                ctx.error(
+                    crate::diagnostic_messages::messages::abstract_property_in_non_abstract_class(),
+                    prop.key.span(),
+                );
+            }
+        }
+    }
+    // TS2676: Accessors with the same name must both be abstract or both non-abstract.
+    let mut accessor_pairs: std::collections::HashMap<(bool, String), Vec<(bool, oxc_span::Span)>> =
+        std::collections::HashMap::new();
+    for element in &class.body.body {
+        if let ClassElement::MethodDefinition(method) = element
+            && matches!(
+                method.kind,
+                MethodDefinitionKind::Get | MethodDefinitionKind::Set
+            )
+            && let Some(name) = method.key.static_name()
+        {
+            let is_abstract =
+                method.r#type == oxc_ast::ast::MethodDefinitionType::TSAbstractMethodDefinition;
+            accessor_pairs
+                .entry((method.r#static, name.into_owned()))
+                .or_default()
+                .push((is_abstract, method.key.span()));
+        }
+    }
+    for entries in accessor_pairs.values() {
+        let has_abstract = entries.iter().any(|(a, _)| *a);
+        let has_concrete = entries.iter().any(|(a, _)| !*a);
+        if has_abstract && has_concrete {
+            for &(_, span) in entries {
+                ctx.error(
+                    crate::diagnostic_messages::messages::accessors_must_both_be_abstract(),
+                    span,
+                );
+            }
+        }
+    }
     // A static member named `prototype` clashes with the constructor's own `prototype`.
     if let Some(class_name) = class.id.as_ref().map(|id| id.name.as_str()) {
         for element in &class.body.body {
@@ -804,5 +852,35 @@ fn member_this_target(target: &AssignmentTarget, out: &mut Vec<String>) {
         && matches!(member.object, Expression::ThisExpression(_))
     {
         out.push(format!("#{}", member.field.name));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::arena::TypeArena;
+    use crate::bridge::check_program_with_state;
+    use crate::diagnostic_codes::DiagnosticCode;
+    use crate::types::FileId;
+
+    #[test]
+    fn reports_instantiating_abstract_class() {
+        let source = r#"
+abstract class Base {
+    abstract m(): void;
+}
+class Concrete extends Base {
+    m(): void {}
+}
+const a = new Base();
+const b = new Concrete();
+"#;
+        let mut arena = TypeArena::new();
+        let (diags, _) =
+            check_program_with_state(source, "test.ts", FileId::new(0), &mut arena).unwrap();
+        let ts2511_count = diags
+            .iter()
+            .filter(|d| d.code == DiagnosticCode::AbstractClassInstantiation)
+            .count();
+        assert_eq!(ts2511_count, 1);
     }
 }

@@ -1537,6 +1537,63 @@ pub mod messages {
         )
     }
 
+    pub fn cannot_create_abstract_class() -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::AbstractClassInstantiation,
+            "Cannot create an instance of an abstract class.".to_string(),
+        )
+    }
+
+    pub fn function_implementation_name_mismatch(name: &str) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::FunctionImplementationNameMismatch,
+            format!("Function implementation name must be '{name}'."),
+        )
+    }
+
+    pub fn constructor_implementation_missing() -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::ConstructorImplementationMissing,
+            "Constructor implementation is missing.".to_string(),
+        )
+    }
+
+    pub fn class_name_cannot_be(name: &str) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::ClassNameCannotBe,
+            format!("Class name cannot be '{name}'."),
+        )
+    }
+
+    pub fn interface_name_cannot_be(name: &str) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::InterfaceNameCannotBe,
+            format!("Interface name cannot be '{name}'."),
+        )
+    }
+
+    pub fn export_assignment_with_other_exports() -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::ExportAssignmentWithOtherExports,
+            "An export assignment cannot be used in a module with other exported elements."
+                .to_string(),
+        )
+    }
+
+    pub fn abstract_property_in_non_abstract_class() -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::AbstractPropertyInNonAbstractClass,
+            "Abstract properties can only appear within an abstract class.".to_string(),
+        )
+    }
+
+    pub fn accessors_must_both_be_abstract() -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::AccessorsMustBothBeAbstract,
+            "Accessors must both be abstract or non-abstract.".to_string(),
+        )
+    }
+
     pub fn import_assignment_in_es_modules() -> DiagnosticMessage {
         DiagnosticMessage::new(
             DiagnosticCode::ImportAssignmentInEsModules,
@@ -1656,6 +1713,21 @@ pub mod messages {
         DiagnosticMessage::new(
             DiagnosticCode::FallthroughCaseInSwitch,
             "Fallthrough case in switch.",
+        )
+    }
+
+    /// One function's call effects, from the effects layer.
+    pub fn effect_summary(
+        name: &str,
+        verdict: &str,
+        findings: &str,
+        unknown_calls: usize,
+    ) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::EffectSummary,
+            format!(
+                "effects: '{name}' is {verdict}; {findings}; {unknown_calls} call(s) not classified."
+            ),
         )
     }
 

@@ -1,11 +1,11 @@
-//! Soundness of the incremental plan (`tsox insight diff`) against the checker itself.
+//! Soundness of the incremental plan (`tsox inspect diff`) against the checker itself.
 //!
 //! For files of the corpus: make one edit to one item (its signature, or its body), check the file
 //! before and after, and require that every diagnostic that appears or disappears lies in an item
 //! the plan says to check again. A diagnostic outside the plan is a missed dependency: the plan
 //! would have left stale output. A diagnostic outside every item is counted apart.
 //!
-//!   cargo run --release -p tsox-xtask --features insight --bin insight-soundness -- \
+//!   cargo run --release -p tsox-xtask --features inspect-analysis --bin insight-soundness -- \
 //!       [--files N] [--seed S] [--corpus DIR]
 //!
 //! Everything runs in process, through the same entry points the CLI uses.
@@ -19,7 +19,7 @@ use std::{env, fs, process};
 #[path = "common/mutate.rs"]
 mod mutate;
 use mutate::{Kind, Rng, line_range, mutate, top};
-use tsox::insight;
+use tsox::inspect as insight;
 use tsox::{LineIndex, TypeChecker};
 
 const WORKERS: usize = 8;

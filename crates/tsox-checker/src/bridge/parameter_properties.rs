@@ -1,4 +1,4 @@
-use oxc_ast::ast::{Function, Program};
+use oxc_ast::ast::{FormalParameters, Program};
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
 
@@ -39,22 +39,53 @@ impl<'ast> Visit<'ast> for Walker<'_, 'ast, '_> {
         self.constructor_with_body = saved;
     }
 
-    fn visit_function(&mut self, function: &Function<'ast>, flags: oxc_semantic::ScopeFlags) {
-        // A function that is not the value of a constructor is never an implementation of one.
-        // `visit_method_definition` set the flag for its own value; anything nested starts over.
-        let allowed = self.constructor_with_body;
-        self.constructor_with_body = false;
-        for parameter in &function.params.items {
-            let is_property =
-                parameter.accessibility.is_some() || parameter.readonly || parameter.r#override;
-            if is_property && !allowed {
-                self.ctx.error(
-                    messages::parameter_property_outside_constructor(),
-                    parameter.span(),
-                );
+    fn visit_formal_parameters(&mut self, params: &FormalParameters<'ast>) {
+        // Only the immediate `FormalParameters` of a constructor with a body may carry
+        // parameter properties; consuming the flag ensures nested functions/arrows/signatures
+        // inside parameter defaults or the constructor body are still checked.
+        let allowed = std::mem::replace(&mut self.constructor_with_body, false);
+        if !allowed {
+            for parameter in &params.items {
+                let is_property =
+                    parameter.accessibility.is_some() || parameter.readonly || parameter.r#override;
+                if is_property {
+                    self.ctx.error(
+                        messages::parameter_property_outside_constructor(),
+                        parameter.span(),
+                    );
+                }
             }
         }
-        walk::walk_function(self, function, flags);
-        self.constructor_with_body = false;
+        walk::walk_formal_parameters(self, params);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::arena::TypeArena;
+    use crate::bridge::check_program_with_state;
+    use crate::diagnostic_codes::DiagnosticCode;
+    use crate::types::FileId;
+
+    #[test]
+    fn reports_parameter_properties_in_arrows_and_signatures() {
+        let source = r#"
+const f = (public x: number) => x;
+type Fn = (private y: string) => void;
+interface I {
+    new (readonly z: boolean): object;
+}
+class C {
+    constructor(public ok: number) {}
+}
+"#;
+        let mut arena = TypeArena::new();
+        let (diags, _) =
+            check_program_with_state(source, "test.ts", FileId::new(0), &mut arena).unwrap();
+        let ts2369_count = diags
+            .iter()
+            .filter(|d| d.code == DiagnosticCode::ParameterPropertyOutsideConstructor)
+            .count();
+        assert_eq!(ts2369_count, 3);
     }
 }

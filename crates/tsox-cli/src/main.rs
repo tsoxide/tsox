@@ -1,6 +1,6 @@
 mod cache_build;
 mod cache_dir;
-#[cfg(feature = "insight")]
+#[cfg(feature = "inspect-analysis")]
 mod insight;
 mod report;
 
@@ -37,7 +37,7 @@ struct Options {
     // on every later one. `--watch` implies it.
     incremental: bool,
     // Whether a run with none of the batch driver's own flags goes through the query layer
-    // (a build with `incremental`, not `--flat`, not `--no-incremental`). A project without a
+    // (a build with `incremental`, not `--fast`, not `--no-incremental`). A project without a
     // tsconfig has no project to keep, so it is still checked as a batch.
     by_default_incremental: bool,
     // Read only by the query-layer driver, which exists in a build with `incremental`.
@@ -48,6 +48,8 @@ struct Options {
     no_cycle_recheck: bool,
     // The backward flow settings, read from the environment once in `main_inner`.
     flow: tsox::FlowOptions,
+    // `--effects`: the effects layer (per-function call effects, kept as records for the editor).
+    effects: bool,
 }
 
 // Set once from `--tsc-codes`: print each diagnostic under the tsc code it maps to.
@@ -139,12 +141,14 @@ fn main_inner() -> ExitCode {
         return cache_build::run(&args[1..]);
     }
 
-    if args.first().is_some_and(|arg| arg == "insight") {
-        #[cfg(feature = "insight")]
+    if args.first().is_some_and(|arg| arg == "inspect") {
+        #[cfg(feature = "inspect-analysis")]
         return insight::run(&args[1..]);
-        #[cfg(not(feature = "insight"))]
+        #[cfg(not(feature = "inspect-analysis"))]
         {
-            eprintln!("error: this build has no `insight` command (build with --features insight)");
+            eprintln!(
+                "error: this build has no `inspect` command (build with --features inspect-analysis)"
+            );
             return ExitCode::from(2);
         }
     }
@@ -167,11 +171,11 @@ fn main_inner() -> ExitCode {
         }
     };
 
-    // `--flat` is the cold batch check: the same graph and checker as the default, with no
+    // `--fast` is the cold batch check: the same graph and checker as the default, with no
     // library cache and no query layer, so nothing from an earlier run can change its answer.
     if options.flat && options.incremental {
         eprintln!(
-            "error: --flat is a cold batch check; it cannot be combined with --incremental or --watch"
+            "error: --fast is a cold batch check; it cannot be combined with --incremental or --watch"
         );
         return ExitCode::from(2);
     }
@@ -180,7 +184,7 @@ fn main_inner() -> ExitCode {
             .iter()
             .any(|arg| arg == "--lib-cache" || arg.starts_with("--lib-cache="))
     {
-        eprintln!("error: --flat checks cold and takes no --lib-cache");
+        eprintln!("error: --fast checks cold and takes no --lib-cache");
         return ExitCode::from(2);
     }
 
@@ -442,6 +446,7 @@ fn check_incremental(
     let config = config.ok_or("--incremental needs a tsconfig.json")?;
     let mut project = tsox::IncrementalProject::open(config.config_file())?;
     project.set_flow(options.flow)?;
+    project.set_effects(options.effects)?;
     project.set_cycle_recheck(!options.no_cycle_recheck);
     let report = project.check()?;
     let bundle = project.graph();
@@ -606,7 +611,7 @@ fn check_with_modules(
             graph = graph.with_type_entries_loaded();
         }
     }
-    graph = graph.with_flow(options.flow);
+    graph = graph.with_flow(options.flow).with_effects(options.effects);
     let report = check_project(&graph);
     Ok(report_project(&graph, &report, options))
 }
@@ -739,7 +744,7 @@ fn parse_options(args: &[String]) -> Option<Options> {
         project,
         flat: args
             .iter()
-            .any(|arg| arg == "--flat" || arg == "--explain-drops"),
+            .any(|arg| arg == "--fast" || arg == "--explain-drops"),
         cycles: args.iter().any(|arg| arg == "--cycles"),
         partial: args.iter().any(|arg| arg == "--partial"),
         eager_libs: args.iter().any(|arg| arg == "--eager-libs"),
@@ -751,7 +756,7 @@ fn parse_options(args: &[String]) -> Option<Options> {
             && !args.iter().any(|arg| {
                 matches!(
                     arg.as_str(),
-                    "--flat"
+                    "--fast"
                         | "--no-incremental"
                         | "--cycles"
                         | "--partial"
@@ -761,6 +766,7 @@ fn parse_options(args: &[String]) -> Option<Options> {
             }),
         no_cycle_recheck: args.iter().any(|arg| arg == "--no-cycle-recheck"),
         flow: tsox::FlowOptions::DEFAULT,
+        effects: args.iter().any(|arg| arg == "--effects"),
     })
 }
 
@@ -852,7 +858,7 @@ fn print_help() {
     println!(
         "tsox: a from-scratch TypeScript type checker (experimental CLI)\n\n\
          USAGE:\n    \
-         tsox --project <path-to-tsconfig.json> [--flat] [--cycles] [--partial] [--eager-libs] [--lib-cache <dir> | --no-lib-cache] [--tsc-codes]\n    \
+         tsox --project <path-to-tsconfig.json> [--fast] [--cycles] [--partial] [--eager-libs] [--lib-cache <dir> | --no-lib-cache] [--tsc-codes]\n    \
          [--incremental | --no-incremental | --watch] [--no-cycle-recheck]\n\n\
          OPTIONS:\n    \
          --version, -V       Print the version and exit.\n    \
@@ -860,7 +866,7 @@ fn print_help() {
          include/exclude/files select, resolving imports with its\n                         \
          paths, baseUrl, extends and references. If the config cannot\n                         \
          be read, warn and check every .ts/.tsx file under its directory.\n    \
-         --flat              Check cold, as one batch: the same result as the default, with\n                         \
+         --fast              Check cold, as one batch: the same result as the default, with\n                         \
          no library cache and no incremental state. A build without the\n                         \
          `module-resolution` feature checks each file on its own.\n    \
          --cycles            Print each import cycle (module graph builds only).\n    \

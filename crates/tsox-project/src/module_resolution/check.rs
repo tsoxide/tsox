@@ -318,6 +318,7 @@ impl Project<'_> {
 #[derive(Default)]
 struct Tables {
     own_names: FxHashMap<FileId, Arc<Vec<(String, DeclKey)>>>,
+    own_effects: FxHashMap<DeclKey, tsox_types::portable::ExportEffects>,
     own_complete: FxHashMap<FileId, bool>,
     own_decls: FxHashMap<DeclKey, Arc<PortableDecl>>,
     // What was published before this project began and is the same for every unit: the
@@ -326,6 +327,13 @@ struct Tables {
 }
 
 impl Tables {
+    fn effect(&self, key: &DeclKey) -> Option<tsox_types::portable::ExportEffects> {
+        self.own_effects
+            .get(key)
+            .cloned()
+            .or_else(|| self.base.as_ref().and_then(|base| base.effect(key)))
+    }
+
     fn names(&self, id: &FileId) -> Option<&Arc<Vec<(String, DeclKey)>>> {
         self.own_names
             .get(id)
@@ -347,6 +355,9 @@ impl Tables {
     #[cfg(feature = "incremental")]
     fn add_ref(&mut self, id: FileId, unit: &UnitExports) {
         self.own_names.insert(id, Arc::clone(&unit.names));
+        for (key, record) in unit.effects.iter() {
+            self.own_effects.insert(*key, record.clone());
+        }
         self.own_complete.insert(id, unit.complete);
         for decl in &unit.decls {
             self.own_decls.insert(decl.key, Arc::clone(decl));
@@ -354,6 +365,9 @@ impl Tables {
     }
 
     fn add(&mut self, id: FileId, unit: UnitExports) {
+        for (key, record) in unit.effects.iter() {
+            self.own_effects.insert(*key, record.clone());
+        }
         self.own_names.insert(id, unit.names);
         self.own_complete.insert(id, unit.complete);
         for decl in unit.decls {
@@ -2438,6 +2452,10 @@ fn fingerprint(
 pub struct UnitExports {
     // Shared, so a unit that reads many dependencies holds handles, not copies.
     pub names: Arc<Vec<(String, DeclKey)>>,
+    // The effect record of each exported declaration that has one (see UnitOutput::export_effects).
+    pub effects: Arc<Vec<(DeclKey, tsox_types::portable::ExportEffects)>>,
+    // The effect record of every named function of the file, exported or not, by its name.
+    pub function_effects: Arc<Vec<(String, tsox_types::portable::ExportEffects)>>,
     pub decls: Vec<Arc<PortableDecl>>,
     // Whether `names` is the module's whole export list (see UnitOutput).
     pub complete: bool,
@@ -2752,6 +2770,10 @@ impl ImportSource for ImportsOf<'_> {
         }
     }
 
+    fn export_effects(&self, key: DeclKey) -> Option<tsox_types::portable::ExportEffects> {
+        self.project.read().effect(&key)
+    }
+
     fn export_keys(&self, specifier: &str, name: &str) -> Vec<DeclKey> {
         if let Some((names, _)) = self.project.globals.ambient_entry(specifier) {
             return names
@@ -2920,7 +2942,8 @@ fn check_file(project: &Project<'_>, worker: &mut Worker, id: FileId) -> Checked
                 #[cfg(feature = "snapshot")]
                 let mut entry = cache_key
                     .and_then(|(cache, key)| cache.load(key))
-                    .and_then(|bytes| tsox_checker::unit_snapshot::CacheEntry::decode(&bytes).ok());
+                    .and_then(|bytes| tsox_checker::unit_snapshot::CacheEntry::decode(&bytes).ok())
+                    .filter(|entry| !records_on(graph) || entry.records_kept());
                 // A stored output is used only if the project answers every question it
                 // asked as it was answered then. The questions are put to a view of their
                 // own, so a variant that fails part-way leaves no reads behind.
@@ -3005,7 +3028,8 @@ fn check_file(project: &Project<'_>, worker: &mut Worker, id: FileId) -> Checked
                         options_read: output.options_read.bits(),
                         option_values: output.options_read.values(&graph.check_options()),
                         probes: recorder.into_records(),
-                        snapshot: tsox_checker::unit_snapshot::UnitSnapshot::capture(output),
+                        snapshot: tsox_checker::unit_snapshot::UnitSnapshot::capture(output)
+                            .with_records(records_on(graph)),
                     });
                     if let Ok(bytes) = entry.encode() {
                         cache.store(key, &bytes);
@@ -3015,7 +3039,14 @@ fn check_file(project: &Project<'_>, worker: &mut Worker, id: FileId) -> Checked
                     Ok(output) => {
                         options_read = output.options_read;
                         incomplete_reasons = output.incomplete_reasons.clone();
+                        let effects = records_for(
+                            &output.export_names,
+                            &output.exports,
+                            &output.export_effects,
+                        );
                         unit_exports = Some(UnitExports {
+                            function_effects: Arc::new(output.export_effects.clone()),
+                            effects: Arc::new(effects),
                             names: Arc::new(output.export_names),
                             decls: output.exports.into_iter().map(Arc::new).collect(),
                             complete: output.exports_complete,
@@ -3403,4 +3434,52 @@ mod determinism_tests {
         assert_eq!(plain, signature(&report));
         fs::remove_dir_all(root).unwrap();
     }
+}
+
+/// The record of each named declaration, when the name names exactly one declaration. A name that
+/// is both a type and a value has no single record, so it gets none.
+fn records_for(
+    names: &[(String, DeclKey)],
+    decls: &[tsox_types::portable::PortableDecl],
+    records: &[(String, tsox_types::portable::ExportEffects)],
+) -> Vec<(DeclKey, tsox_types::portable::ExportEffects)> {
+    records
+        .iter()
+        .filter_map(|(name, record)| {
+            let keys: Vec<DeclKey> = names
+                .iter()
+                .filter(|(exported, _)| exported == name)
+                .map(|(_, key)| *key)
+                .collect();
+            if let [key] = keys.as_slice() {
+                return Some((*key, record.clone()));
+            }
+            // A name that is both a type and a value: the record is the function's, when exactly one
+            // of its declarations is a function. Overloads are several functions, so they get none.
+            let functions: Vec<DeclKey> = keys
+                .into_iter()
+                .filter(|key| {
+                    decls.iter().any(|decl| {
+                        decl.key == *key && decl.kind == tsox_base::keys::DeclKind::Function
+                    })
+                })
+                .collect();
+            match functions.as_slice() {
+                [key] => Some((*key, record.clone())),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// Whether this run keeps effect records. A cached unit cannot carry them, so the experiment
+/// runs without the cache.
+#[cfg(all(feature = "snapshot", feature = "insight-effects"))]
+fn records_on(graph: &ModuleGraph) -> bool {
+    graph.check_options().effects
+}
+
+#[cfg(all(feature = "snapshot", not(feature = "insight-effects")))]
+fn records_on(_graph: &ModuleGraph) -> bool {
+    false
 }
