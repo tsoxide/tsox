@@ -563,6 +563,7 @@ pub(super) fn infer_computed_member_access_type(
     scoping: &Scoping,
     ctx: &mut CheckContext<'_, '_>,
 ) -> TypeId {
+    let mut well_known_symbol = false;
     // `x[Symbol.toStringTag]`: a well-known symbol names the member stored as `@@toStringTag`.
     // Where the object has it, that is its type; where it does not, the access is left to the
     // general path below, which reads it as unchecked.
@@ -574,6 +575,7 @@ pub(super) fn infer_computed_member_access_type(
             .get()
             .is_none_or(|id| scoping.get_reference(id).symbol_id().is_none())
     {
+        well_known_symbol = true;
         let name = format!("@@{}", member.property.name);
         let effective = match ctx.arena.get(object_type) {
             Type::GenericParameter(_, _, Some(constraint)) => *constraint,
@@ -584,6 +586,10 @@ pub(super) fn infer_computed_member_access_type(
         }
     }
     let key_type = infer_expression_type(key_expr, scoping, ctx);
+    // A symbol whose own type is not known here names no member to report as missing.
+    if well_known_symbol && matches!(ctx.arena.get(key_type), Type::Any) {
+        return key_type;
+    }
 
     // JavaScript property keys are string, number or symbol. bigint is deliberately not
     // coerced to a string for bracket access: `obj[1n]` is TS2538 even though an object

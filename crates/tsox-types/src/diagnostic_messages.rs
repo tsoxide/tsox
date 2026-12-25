@@ -1551,6 +1551,20 @@ pub mod messages {
         )
     }
 
+    pub fn function_overload_static(must_be: bool) -> DiagnosticMessage {
+        if must_be {
+            DiagnosticMessage::new(
+                DiagnosticCode::OverloadMustBeStatic,
+                "Function overload must be static.".to_string(),
+            )
+        } else {
+            DiagnosticMessage::new(
+                DiagnosticCode::OverloadMustNotBeStatic,
+                "Function overload must not be static.".to_string(),
+            )
+        }
+    }
+
     pub fn constructor_implementation_missing() -> DiagnosticMessage {
         DiagnosticMessage::new(
             DiagnosticCode::ConstructorImplementationMissing,

@@ -294,29 +294,33 @@ impl<'a> Visit<'a> for Walker<'_, '_, '_> {
                 {
                     last += 1;
                 }
-                match elements.get(last + 1) {
+                let next = match elements.get(last + 1) {
                     Some(oxc_ast::ast::ClassElement::MethodDefinition(next))
-                        if next.kind == MethodDefinitionKind::Method
-                            && next.r#static == is_static =>
+                        if next.kind == MethodDefinitionKind::Method =>
                     {
-                        if next.value.body.is_some()
-                            && next.key.static_name().is_some_and(|n| n != name)
-                        {
-                            self.ctx.error(
-                                messages::function_implementation_name_mismatch(&name),
-                                next.key.span(),
-                            );
-                        }
+                        Some(next)
                     }
-                    _ => {
-                        if let oxc_ast::ast::ClassElement::MethodDefinition(tail) = &elements[last]
-                        {
-                            self.ctx.error(
-                                messages::function_implementation_missing(),
-                                tail.key.span(),
-                            );
-                        }
+                    _ => None,
+                };
+                let same_name =
+                    next.filter(|next| next.key.static_name().is_some_and(|n| n == name));
+                if let Some(next) = same_name {
+                    // Static and instance members are overloaded apart. Reported on the
+                    // member that breaks the run.
+                    if next.r#static != is_static {
+                        self.ctx.error(
+                            messages::function_overload_static(is_static),
+                            next.key.span(),
+                        );
                     }
+                } else if let Some(next) = next.filter(|next| next.value.body.is_some()) {
+                    self.ctx.error(
+                        messages::function_implementation_name_mismatch(&name),
+                        next.key.span(),
+                    );
+                } else if let oxc_ast::ast::ClassElement::MethodDefinition(tail) = &elements[last] {
+                    self.ctx
+                        .error(messages::function_implementation_missing(), tail.key.span());
                 }
                 idx = last + 1;
             }
