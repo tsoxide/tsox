@@ -122,6 +122,9 @@ enum Mode {
 
 // The kinds of structure a body can have that the walk may be switched on for separately. A body
 // with neither is conditions and assignments only.
+// Marks an id as a property path (see `FlowShadow::paths`).
+const PATH: u32 = 1 << 31;
+
 const SWITCH: u8 = 1;
 const LOOP: u8 = 2;
 
@@ -318,6 +321,9 @@ pub struct FlowShadow<'ast> {
     // Each answer with the declared type it started from: an overload trial gives a
     // parameter another one, and an answer from a rejected trial must not survive it.
     cache: HashMap<Key, (TypeId, Found)>,
+    // The property paths asked about (`a.b.c` as `a` and `["b", "c"]`). Each walks under the
+    // id `PATH | index`, beside the symbols, so joins, loops and the cache treat it alike.
+    paths: Vec<(u32, Vec<String>)>,
     // Results computed while a loop head's type is only assumed; thrown away when it changes.
     scratch: HashMap<Key, Found>,
     // Reads the walk could not answer during the current read, so a join chain that meets the same
@@ -514,6 +520,7 @@ impl<'ast> FlowShadow<'ast> {
             switches,
             assigned: HashMap::default(),
             cache: HashMap::default(),
+            paths: Vec::new(),
             scratch: HashMap::default(),
             unknown: HashSet::default(),
             budget_hit: false,
@@ -826,6 +833,119 @@ impl<'ast> FlowShadow<'ast> {
         found
     }
 
+    /// The walk's type for a read of `symbol.path`, at the flow node of the read of `symbol`
+    /// that the access starts from. `None` when the overlay should answer.
+    pub fn on_path_read(
+        &mut self,
+        ctx: &mut CheckContext<'ast, '_>,
+        scoping: &Scoping,
+        root_node: u32,
+        symbol: SymbolId,
+        path: &[String],
+        declared: TypeId,
+    ) -> Option<TypeId> {
+        if self.mode != Mode::Active {
+            return None;
+        }
+        let &(body, flow, read_symbol) = self.reads.get(&root_node)?;
+        if read_symbol as usize != symbol.index() || self.body_uses[body] & !self.features != 0 {
+            return None;
+        }
+        let root = symbol.index() as u32;
+        let index = match self.paths.iter().position(|(s, p)| *s == root && p == path) {
+            Some(index) => index,
+            None => {
+                self.paths.push((root, path.to_vec()));
+                self.paths.len() - 1
+            }
+        };
+        let diagnostics_before = self.begin_read(ctx);
+        let found = self.type_at(ctx, scoping, body, flow, PATH | index as u32, declared);
+        ctx.diagnostics.truncate(diagnostics_before);
+        match found {
+            Found::Ty(ty) => Some(ty),
+            _ => None,
+        }
+    }
+
+    // `compute` for a property path. A write to the variable or to a prefix of the path starts
+    // it again from the declared type; a write of the path itself is left to the overlay.
+    fn compute_path(
+        &mut self,
+        ctx: &mut CheckContext<'ast, '_>,
+        scoping: &Scoping,
+        body: usize,
+        flow: FlowId,
+        key: u32,
+        declared: TypeId,
+    ) -> Found {
+        let node = self.graph.bodies[body].nodes[flow as usize].clone();
+        let (symbol, path) = self.paths[(key & !PATH) as usize].clone();
+        let symbol_id = SymbolId::new(symbol as usize);
+        match &node.kind {
+            // Nothing known about a property is carried into a function.
+            FlowKind::Start => Found::Ty(declared),
+            FlowKind::LoopHead => self.loop_head(ctx, scoping, body, flow, key, declared),
+            FlowKind::Assign(assignment) => match &assignment.target {
+                crate::flow::AssignTarget::Symbol { symbol: s, .. } if *s == symbol => {
+                    Found::Ty(declared)
+                }
+                crate::flow::AssignTarget::Member {
+                    symbol: s,
+                    path: written,
+                    ..
+                } if *s == symbol && path.starts_with(written) => {
+                    if path == *written {
+                        Found::Unknown
+                    } else {
+                        Found::Ty(declared)
+                    }
+                }
+                crate::flow::AssignTarget::Call => {
+                    let before = self.before(ctx, scoping, body, &node, key, declared);
+                    let Found::Ty(base) = before else {
+                        return before;
+                    };
+                    let at = self.roots[body] + assignment.at.0;
+                    let Some(&expression) = self.expressions.get(&at) else {
+                        return Found::Ty(base);
+                    };
+                    let state = NarrowState::from_path(symbol_id, path.clone(), base);
+                    let saved = std::mem::replace(&mut ctx.narrow, state);
+                    super::narrow::apply_call_effects(expression, scoping, ctx);
+                    let narrowed = ctx.narrow.get_path(symbol_id, &path);
+                    ctx.narrow = saved;
+                    Found::Ty(narrowed.unwrap_or(base))
+                }
+                _ => self.before(ctx, scoping, body, &node, key, declared),
+            },
+            FlowKind::Condition { test, assume } => {
+                let before = self.before(ctx, scoping, body, &node, key, declared);
+                let Found::Ty(base) = before else {
+                    return before;
+                };
+                let on_true = match assume {
+                    Assume::True => true,
+                    Assume::False => false,
+                    Assume::Nullish | Assume::NotNullish => return Found::Ty(base),
+                };
+                let Some(&test) = self.expressions.get(&(self.roots[body] + test.0)) else {
+                    return Found::Unknown;
+                };
+                let state = NarrowState::from_path(symbol_id, path.clone(), base);
+                let saved = std::mem::replace(&mut ctx.narrow, state);
+                let (when_true, when_false) = narrow_condition(test, scoping, ctx);
+                ctx.narrow = saved;
+                let state = if on_true { when_true } else { when_false };
+                Found::Ty(state.get_path(symbol_id, &path).unwrap_or(base))
+            }
+            // A `switch` on the path itself narrows it; the walk does not apply clauses to
+            // paths yet.
+            FlowKind::Clause { .. } => Found::Unknown,
+            FlowKind::Join => self.before(ctx, scoping, body, &node, key, declared),
+        }
+    }
+
     fn compute(
         &mut self,
         ctx: &mut CheckContext<'ast, '_>,
@@ -836,6 +956,9 @@ impl<'ast> FlowShadow<'ast> {
         declared: TypeId,
     ) -> Found {
         self.computed += 1;
+        if symbol & PATH != 0 {
+            return self.compute_path(ctx, scoping, body, flow, symbol, declared);
+        }
         let node = self.graph.bodies[body].nodes[flow as usize].clone();
         let root = self.roots[body];
         match &node.kind {

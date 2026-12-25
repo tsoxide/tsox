@@ -39,7 +39,11 @@ impl NarrowState {
         Self(vec![(symbol_id, type_id)], Vec::new())
     }
 
-    pub(super) fn from_path(symbol_id: SymbolId, path: Vec<String>, type_id: TypeId) -> Self {
+    pub(in crate::bridge) fn from_path(
+        symbol_id: SymbolId,
+        path: Vec<String>,
+        type_id: TypeId,
+    ) -> Self {
         Self(
             Vec::new(),
             vec![PathEntry {

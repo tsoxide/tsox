@@ -33,7 +33,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use oxc_ast::{
     AstKind,
-    ast::{AssignmentTarget, ClassType, Expression, FunctionType, LogicalOperator, Program},
+    ast::{
+        AssignmentTarget, ClassType, Expression, FunctionType, LogicalOperator, Program,
+        SimpleAssignmentTarget,
+    },
 };
 use oxc_cfg::{
     BlockNodeId, ControlFlowGraph, EdgeType, ErrorEdgeKind, InstructionKind,
@@ -394,7 +397,8 @@ impl<'s, 'a> Builder<'s, 'a> {
             match node.kind() {
                 AstKind::VariableDeclarator(_)
                 | AstKind::ExpressionStatement(_)
-                | AstKind::AssignmentExpression(_) => {
+                | AstKind::AssignmentExpression(_)
+                | AstKind::UpdateExpression(_) => {
                     by.event_nodes
                         .entry(self.block_of(id))
                         .or_default()
@@ -1175,40 +1179,54 @@ impl<'s, 'a> Builder<'s, 'a> {
                         );
                     }
                 }
-                AstKind::AssignmentExpression(assign) => {
-                    // `a.b.c = v`: the root name is only read, so no write reference says so.
-                    if let AssignmentTarget::StaticMemberExpression(member) = &assign.left {
-                        let mut path = vec![member.property.name.to_string()];
-                        let mut object = &member.object;
-                        let root_ident = loop {
-                            match object {
-                                Expression::StaticMemberExpression(inner) => {
-                                    path.push(inner.property.name.to_string());
-                                    object = &inner.object;
-                                }
-                                Expression::Identifier(id) => break Some(id),
-                                _ => break None,
+                // `a.b.c = v` and `a.b.c++`: the root name is only read, so no write reference
+                // says so.
+                kind @ (AstKind::AssignmentExpression(_) | AstKind::UpdateExpression(_)) => {
+                    let (member, span) = match kind {
+                        AstKind::AssignmentExpression(assign) => match &assign.left {
+                            AssignmentTarget::StaticMemberExpression(member) => {
+                                (member, assign.span)
                             }
-                        };
-                        if let Some(ident) = root_ident
-                            && let Some(symbol) =
-                                scoping.get_reference(ident.reference_id()).symbol_id()
-                        {
-                            path.reverse();
-                            let block = self.end_block(assign.span, start_block, within);
-                            push(
-                                block,
-                                assign.span.end,
-                                Assignment {
-                                    target: AssignTarget::Member {
-                                        symbol: symbol.index() as u32,
-                                        name: ident.name.to_string(),
-                                        path,
-                                    },
-                                    at: self.rel(root, id),
-                                },
-                            );
+                            _ => continue,
+                        },
+                        AstKind::UpdateExpression(update) => match &update.argument {
+                            SimpleAssignmentTarget::StaticMemberExpression(member) => {
+                                (member, update.span)
+                            }
+                            _ => continue,
+                        },
+                        _ => continue,
+                    };
+                    let mut path = vec![member.property.name.to_string()];
+                    let mut object = &member.object;
+                    let root_ident = loop {
+                        match object {
+                            Expression::StaticMemberExpression(inner) => {
+                                path.push(inner.property.name.to_string());
+                                object = &inner.object;
+                            }
+                            Expression::Identifier(id) => break Some(id),
+                            _ => break None,
                         }
+                    };
+                    if let Some(ident) = root_ident
+                        && let Some(symbol) =
+                            scoping.get_reference(ident.reference_id()).symbol_id()
+                    {
+                        path.reverse();
+                        let block = self.end_block(span, start_block, within);
+                        push(
+                            block,
+                            span.end,
+                            Assignment {
+                                target: AssignTarget::Member {
+                                    symbol: symbol.index() as u32,
+                                    name: ident.name.to_string(),
+                                    path,
+                                },
+                                at: self.rel(root, id),
+                            },
+                        );
                     }
                 }
                 _ => {}
