@@ -1,6 +1,7 @@
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fs;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use rayon::prelude::*;
 
@@ -733,7 +734,7 @@ pub fn run_project(
                     .map(|id| memo.provider(*id))
                     .collect::<Option<Vec<Checked>>>()
             };
-            match worker_pool() {
+            match check_pool() {
                 Some(pool) => pool.install(ask),
                 None => ask(),
             }
@@ -1450,7 +1451,7 @@ fn run_pass(setup: &PassSetup<'_>, globals: Globals) -> UnitResult {
         project.publish(*id, unit.clone());
     }
     let waits = unit_dependencies(setup.graph);
-    let outcomes = run_units(worker_pool(), &waits, setup.cancel, |unit, _| {
+    let outcomes = run_units(check_pool(), &waits, setup.cancel, |unit, _| {
         run_unit_kept(&project, setup, unit)
     })
     .expect("the components of a graph never wait on each other");
@@ -2288,28 +2289,50 @@ static TEST_DELAY_SALT: std::sync::atomic::AtomicUsize = std::sync::atomic::Atom
 static WORKER_LIMIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Caps the checking workers, for a host short of memory: each one holds its own arenas, so peak
-/// memory grows with their number. Read when the pool is first built, so set it before the first
-/// check. The report does not depend on the number of workers.
+/// memory grows with their number. Read by the next check. The report does not depend on the
+/// number of workers.
 pub fn set_worker_limit(limit: usize) {
     WORKER_LIMIT.store(limit, std::sync::atomic::Ordering::Relaxed);
 }
 
+fn build_pool(threads: Option<usize>) -> Option<rayon::ThreadPool> {
+    let mut builder = rayon::ThreadPoolBuilder::new();
+    if let Some(threads) = threads {
+        builder = builder.num_threads(threads);
+    }
+    builder
+        .stack_size(WORKER_STACK_BYTES)
+        .start_handler(|_| crate::stack_guard::set_thread_stack(WORKER_STACK_BYTES))
+        .build()
+        .ok()
+}
+
+/// The pool for work that is not capped: loading the graph, which happens before there is a
+/// project to size the cap from.
 pub(super) fn worker_pool() -> Option<&'static rayon::ThreadPool> {
     static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
-    POOL.get_or_init(|| {
-        let mut builder = rayon::ThreadPoolBuilder::new();
-        let limit = WORKER_LIMIT.load(std::sync::atomic::Ordering::Relaxed);
-        let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-        if limit > 0 && limit < cores {
-            builder = builder.num_threads(limit);
-        }
-        builder
-            .stack_size(WORKER_STACK_BYTES)
-            .start_handler(|_| crate::stack_guard::set_thread_stack(WORKER_STACK_BYTES))
-            .build()
-            .ok()
-    })
-    .as_ref()
+    POOL.get_or_init(|| build_pool(None)).as_ref()
+}
+
+// The pool checking runs on: the shared one, or a smaller one when the limit asks for it. A
+// smaller pool is kept for the life of the process, one for each size asked for.
+fn check_pool() -> Option<&'static rayon::ThreadPool> {
+    static CAPPED: Mutex<BTreeMap<usize, &'static rayon::ThreadPool>> = Mutex::new(BTreeMap::new());
+    let shared = worker_pool()?;
+    let limit = WORKER_LIMIT.load(std::sync::atomic::Ordering::Relaxed);
+    if limit == 0 || limit >= shared.current_num_threads() {
+        return Some(shared);
+    }
+    let mut capped = CAPPED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(pool) = capped.get(&limit) {
+        return Some(pool);
+    }
+    let Some(pool) = build_pool(Some(limit)) else {
+        return Some(shared);
+    };
+    let pool: &'static rayon::ThreadPool = Box::leak(Box::new(pool));
+    capped.insert(limit, pool);
+    Some(pool)
 }
 
 // Checks `ids` in parallel, against the tables as they stand. Used for the providers, which
@@ -2329,7 +2352,7 @@ fn check_files(project: &Project<'_>, ids: &[FileId]) -> Vec<Checked> {
             .map_init(Worker::new, |worker, id| check_file(project, worker, *id))
             .collect()
     };
-    match worker_pool() {
+    match check_pool() {
         Some(pool) => pool.install(check_layer),
         None => check_layer(),
     }
