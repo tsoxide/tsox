@@ -1359,7 +1359,7 @@ fn report_cross_file_returns(
                 start: read.start,
                 end: read.end,
             });
-            diagnostics.sort_by_key(|diagnostic| diagnostic.start);
+            tsox_base::diagnostics::sort_and_dedupe(diagnostics);
         }
     }
 }

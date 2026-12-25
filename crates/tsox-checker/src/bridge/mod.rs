@@ -287,19 +287,8 @@ pub fn check_file(
         }),
     );
 
-    // tsc lists a file's diagnostics by position, then length, then code, and reports one that
-    // two passes found only once (`sortAndDeduplicateDiagnostics`). The passes here run in their
-    // own order, so the list is put in tsc's.
-    diagnostics.sort_by_key(|d| {
-        (
-            d.start,
-            d.end.saturating_sub(d.start),
-            d.code.tsc_code().unwrap_or(0),
-        )
-    });
-    diagnostics.dedup_by(|b, a| {
-        a.start == b.start && a.end == b.end && a.code == b.code && a.message == b.message
-    });
+    // The passes here run in their own order.
+    tsox_base::diagnostics::sort_and_dedupe(&mut diagnostics);
 
     *arena = ctx.arena;
     exports.options_read = ctx.options_read.get();
@@ -572,14 +561,9 @@ fn publish(ctx: &mut CheckContext<'_, '_>) -> (Vec<Diagnostic>, CheckMetrics) {
         "check complete"
     );
 
-    // tsc reports in source order. Checking is not in source order (declarations are
-    // resolved ahead of bodies, and a call reports its own error before its arguments'),
-    // so the list is put in order here: by start, then code, then message (LLD 8.1), so
-    // two diagnostics at one position come out in the same order however they were found.
+    // Checking is not in source order: declarations are resolved ahead of bodies.
     let mut diagnostics = std::mem::take(&mut ctx.diagnostics);
-    diagnostics.sort_by(|a, b| {
-        (a.start, a.code.as_str(), &a.message).cmp(&(b.start, b.code.as_str(), &b.message))
-    });
+    tsox_base::diagnostics::sort_and_dedupe(&mut diagnostics);
     (diagnostics, metrics)
 }
 

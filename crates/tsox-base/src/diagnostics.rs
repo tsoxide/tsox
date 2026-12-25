@@ -61,3 +61,45 @@ impl Diagnostic {
         )
     }
 }
+
+/// Puts one file's diagnostics in the order they are reported, which is tsc's
+/// (`sortAndDeduplicateDiagnostics`): by position, then length, then code, then message. One
+/// found by two passes is kept once. Every place that adds to a file's list ends with this, so
+/// the order does not depend on which pass, worker or check found a diagnostic first.
+pub fn sort_and_dedupe(diagnostics: &mut Vec<Diagnostic>) {
+    diagnostics.sort_by(|a, b| {
+        let key = |d: &Diagnostic| {
+            (
+                d.start,
+                d.end.saturating_sub(d.start),
+                d.code.tsc_code().unwrap_or(0),
+            )
+        };
+        key(a).cmp(&key(b)).then_with(|| a.message.cmp(&b.message))
+    });
+    diagnostics.dedup_by(|b, a| {
+        a.start == b.start && a.end == b.end && a.code == b.code && a.message == b.message
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Diagnostic, Severity, sort_and_dedupe};
+    use crate::diagnostic_codes::DiagnosticCode;
+
+    #[test]
+    fn the_order_is_position_then_length_then_code_and_repeats_go() {
+        let at = |start, end, message: &str| Diagnostic {
+            severity: Severity::Error,
+            code: DiagnosticCode::ArgumentNotAssignable,
+            message: message.to_string(),
+            file_name: "a.ts".to_string(),
+            start,
+            end,
+        };
+        let mut list = vec![at(4, 9, "b"), at(4, 6, "z"), at(1, 2, "c"), at(4, 6, "z")];
+        sort_and_dedupe(&mut list);
+        let spans: Vec<(u32, u32)> = list.iter().map(|d| (d.start, d.end)).collect();
+        assert_eq!(spans, [(1, 2), (4, 6), (4, 9)]);
+    }
+}
