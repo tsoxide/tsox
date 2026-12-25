@@ -122,7 +122,7 @@ pub(super) fn infer_assignment_expression_type(
                 );
                 narrow_on_assignment(symbol_id, declared_type, right_type, ctx);
             }
-            narrow_member_on_assignment(&assign.left, target_type, right_type, scoping, ctx);
+            narrow_member_on_assignment(assign, target_type, right_type, scoping, ctx);
             right_type
         }
         // `x op= y` is `x = x op y`: whatever the operator's own rule is,
@@ -184,7 +184,7 @@ pub(super) fn infer_assignment_expression_type(
                         );
                         narrow_on_assignment(symbol_id, declared_type, result, ctx);
                     }
-                    narrow_member_on_assignment(&assign.left, target_type, result, scoping, ctx);
+                    narrow_member_on_assignment(assign, target_type, result, scoping, ctx);
                 } else {
                     let whole = crate::diagnostic_messages::messages::declared_type_mismatch(
                         &ctx.arena, result, current,
@@ -255,7 +255,7 @@ pub(super) fn infer_assignment_expression_type(
                         ctx.narrow.remove_paths_of(symbol_id);
                         ctx.narrow.insert(symbol_id, narrowed);
                     }
-                    narrow_member_on_assignment(&assign.left, target_type, narrowed, scoping, ctx);
+                    narrow_member_on_assignment(assign, target_type, narrowed, scoping, ctx);
                 }
                 right_type
             }
@@ -483,13 +483,13 @@ pub fn narrow_on_assignment(
 // rule narrow_on_assignment applies to a variable. `declared` is the property's declared
 // type, which resolve_assignment_target_type reads without consulting any path narrowing.
 fn narrow_member_on_assignment(
-    target: &AssignmentTarget,
+    assign: &AssignmentExpression,
     declared: TypeId,
     assigned: TypeId,
     scoping: &Scoping,
     ctx: &mut CheckContext<'_, '_>,
 ) {
-    let AssignmentTarget::StaticMemberExpression(member) = target else {
+    let AssignmentTarget::StaticMemberExpression(member) = &assign.left else {
         return;
     };
     let Some(reference) = path_of_member(member, scoping) else {
@@ -498,6 +498,11 @@ fn narrow_member_on_assignment(
     ctx.narrow
         .remove_path_prefix(reference.symbol_id, &reference.path);
 
+    let node = assign.node_id.get().index() as u32;
+    // Until a narrowing is found below, the write leaves the declared type.
+    if let Some(shadow) = ctx.shadow.as_mut() {
+        shadow.note_member_write(node, declared);
+    }
     let Type::Union(members) = ctx.arena.get(declared) else {
         return;
     };
@@ -513,6 +518,9 @@ fn narrow_member_on_assignment(
     }
     let narrowed = ctx.arena.alloc_union(kept);
     if narrowed != declared {
+        if let Some(shadow) = ctx.shadow.as_mut() {
+            shadow.note_member_write(node, narrowed);
+        }
         ctx.narrow
             .insert_path(reference.symbol_id, reference.path, narrowed);
     }

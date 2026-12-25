@@ -324,6 +324,8 @@ pub struct FlowShadow<'ast> {
     // The property paths asked about (`a.b.c` as `a` and `["b", "c"]`). Each walks under the
     // id `PATH | index`, beside the symbols, so joins, loops and the cache treat it alike.
     paths: Vec<(u32, Vec<String>)>,
+    // What the forward pass found each plain write of a path (`a.b = v`) leaves it reading as.
+    member_writes: HashMap<u32, TypeId>,
     // Results computed while a loop head's type is only assumed; thrown away when it changes.
     scratch: HashMap<Key, Found>,
     // Reads the walk could not answer during the current read, so a join chain that meets the same
@@ -521,6 +523,7 @@ impl<'ast> FlowShadow<'ast> {
             assigned: HashMap::default(),
             cache: HashMap::default(),
             paths: Vec::new(),
+            member_writes: HashMap::default(),
             scratch: HashMap::default(),
             unknown: HashSet::default(),
             budget_hit: false,
@@ -537,6 +540,10 @@ impl<'ast> FlowShadow<'ast> {
 
     /// The forward pass assigned `assigned` to a variable declared as `declared` at the
     /// assignment or declarator with this node index.
+    pub fn note_member_write(&mut self, node_index: u32, leaves: TypeId) {
+        self.member_writes.insert(node_index, leaves);
+    }
+
     pub fn note_assignment(&mut self, node_index: u32, declared: TypeId, assigned: TypeId) {
         self.assigned.insert(node_index, (declared, assigned));
     }
@@ -896,7 +903,11 @@ impl<'ast> FlowShadow<'ast> {
                     ..
                 } if *s == symbol && path.starts_with(written) => {
                     if path == *written {
-                        Found::Unknown
+                        let at = self.roots[body] + assignment.at.0;
+                        // Unrecorded (a `++`, or a write later in a loop): the overlay's.
+                        self.member_writes
+                            .get(&at)
+                            .map_or(Found::Unknown, |&ty| Found::Ty(ty))
                     } else {
                         Found::Ty(declared)
                     }
@@ -939,10 +950,10 @@ impl<'ast> FlowShadow<'ast> {
                 let state = if on_true { when_true } else { when_false };
                 Found::Ty(state.get_path(symbol_id, &path).unwrap_or(base))
             }
-            // A `switch` on the path itself narrows it; the walk does not apply clauses to
-            // paths yet.
-            FlowKind::Clause { .. } => Found::Unknown,
-            FlowKind::Join => self.before(ctx, scoping, body, &node, key, declared),
+            // A `switch` narrows variables, never a path of its own.
+            FlowKind::Join | FlowKind::Clause { .. } => {
+                self.before(ctx, scoping, body, &node, key, declared)
+            }
         }
     }
 
