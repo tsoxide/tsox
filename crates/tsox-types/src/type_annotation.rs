@@ -869,15 +869,6 @@ pub fn resolve_named_reference(
         }
         let arguments = bindings.iter().map(|&(_, bound)| bound).collect();
         let application = arena.alloc_app(slot, arguments, result);
-        // Recorded like a deferred application, so a later substitution that binds the
-        // arguments' own parameters (the `Item` of `Flatten<Item>`) re-expands the
-        // declaration rather than reusing this body, which still holds the infer variable.
-        arena.register_app_template(
-            application,
-            base,
-            bindings.iter().map(|(parameter, _)| *parameter).collect(),
-        );
-
         // Stored only here, inside `result != base`: an unchanged result
         // means `base` was still an unresolved Ref (a reference from inside
         // its own declaration), and remembering that would return the empty
