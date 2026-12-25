@@ -312,6 +312,35 @@ struct Engine {
 /// Overtaken checks after which a waiting question gets its answer first.
 const MAX_OVERTAKEN: u32 = 2;
 
+/// Promotes the check that a waiting question needs. Typing faster than a check runs would
+/// otherwise leave the question unanswered for as long as it goes on.
+#[derive(Default)]
+struct Promotion {
+    overtaken: u32,
+}
+
+impl Promotion {
+    /// The token for this turn's check: after `MAX_OVERTAKEN`, one that newer commands cannot
+    /// reach, so the check finishes and they wait for it.
+    fn token(&self, question_waits: bool, installed: CancelToken) -> CancelToken {
+        if question_waits && self.overtaken >= MAX_OVERTAKEN {
+            CancelToken::new()
+        } else {
+            installed
+        }
+    }
+
+    fn overtaken(&mut self, question_waits: bool) {
+        if question_waits {
+            self.overtaken += 1;
+        }
+    }
+
+    fn answered(&mut self) {
+        self.overtaken = 0;
+    }
+}
+
 fn run(shared: &Shared, root: Option<PathBuf>, events: UnboundedSender<Event>) {
     let mut engine = Engine {
         root,
@@ -321,15 +350,10 @@ fn run(shared: &Shared, root: Option<PathBuf>, events: UnboundedSender<Event>) {
         rescan: false,
         events,
     };
-    // How many checks in a row were overtaken while a question waited for them. Typing faster
-    // than a check runs would otherwise leave the question unanswered for as long as it goes
-    // on; past `MAX_OVERTAKEN` the check is let finish, and the newer commands wait for it.
-    let mut overtaken = 0u32;
+    let mut promotion = Promotion::default();
     loop {
-        let (batch, queries, mut token) = shared.take_batch();
-        if overtaken >= MAX_OVERTAKEN && !queries.is_empty() {
-            token = CancelToken::new();
-        }
+        let (batch, queries, installed) = shared.take_batch();
+        let token = promotion.token(!queries.is_empty(), installed);
         let changed = !batch.is_empty();
         for command in batch {
             match command {
@@ -344,15 +368,13 @@ fn run(shared: &Shared, root: Option<PathBuf>, events: UnboundedSender<Event>) {
             engine.check(&token);
             if token.is_cancelled() {
                 // Overtaken: the project is not at rest. The questions wait for the check
-                // of what overtook it.
-                if !queries.is_empty() {
-                    overtaken += 1;
-                }
+                // of what overtook it. A question that arrived during this check waits too.
+                promotion.overtaken(!queries.is_empty() || !shared.lock().queries.is_empty());
                 shared.requeue(queries);
                 continue;
             }
         }
-        overtaken = 0;
+        promotion.answered();
         for query in queries {
             engine.answer(query);
         }
@@ -619,6 +641,36 @@ fn failure(message: &str) -> LspDiagnostic {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_waiting_question_is_not_overtaken_for_ever() {
+        let mut promotion = Promotion::default();
+        for _ in 0..MAX_OVERTAKEN {
+            let installed = CancelToken::new();
+            let token = promotion.token(true, installed.clone());
+            installed.cancel();
+            assert!(token.is_cancelled());
+            promotion.overtaken(true);
+        }
+        let installed = CancelToken::new();
+        let promoted = promotion.token(true, installed.clone());
+        installed.cancel();
+        assert!(!promoted.is_cancelled());
+        promotion.answered();
+        assert!(promotion.token(true, installed).is_cancelled());
+    }
+
+    #[test]
+    fn a_check_no_question_waits_for_stays_cancellable() {
+        let mut promotion = Promotion::default();
+        for _ in 0..=MAX_OVERTAKEN {
+            promotion.overtaken(false);
+        }
+        let installed = CancelToken::new();
+        let token = promotion.token(false, installed.clone());
+        installed.cancel();
+        assert!(token.is_cancelled());
+    }
 
     #[test]
     fn the_nearest_tsconfig_wins() {
