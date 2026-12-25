@@ -325,7 +325,7 @@ pub struct FlowShadow<'ast> {
     // id `PATH | index`, beside the symbols, so joins, loops and the cache treat it alike.
     paths: Vec<(u32, Vec<String>)>,
     // What the forward pass found each plain write of a path (`a.b = v`) leaves it reading as.
-    member_writes: HashMap<u32, TypeId>,
+    member_writes: HashMap<u32, Option<TypeId>>,
     // Results computed while a loop head's type is only assumed; thrown away when it changes.
     scratch: HashMap<Key, Found>,
     // Reads the walk could not answer during the current read, so a join chain that meets the same
@@ -540,8 +540,17 @@ impl<'ast> FlowShadow<'ast> {
 
     /// The forward pass assigned `assigned` to a variable declared as `declared` at the
     /// assignment or declarator with this node index.
+    // A rejected write (`o.s += "!"` on a number): the path reads as it did before.
+    pub fn note_member_write_rejected(&mut self, node_index: u32) {
+        self.member_writes.insert(node_index, None);
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.mode == Mode::Active
+    }
+
     pub fn note_member_write(&mut self, node_index: u32, leaves: TypeId) {
-        self.member_writes.insert(node_index, leaves);
+        self.member_writes.insert(node_index, Some(leaves));
     }
 
     pub fn note_assignment(&mut self, node_index: u32, declared: TypeId, assigned: TypeId) {
@@ -905,9 +914,11 @@ impl<'ast> FlowShadow<'ast> {
                     if path == *written {
                         let at = self.roots[body] + assignment.at.0;
                         // Unrecorded (a `++`, or a write later in a loop): the overlay's.
-                        self.member_writes
-                            .get(&at)
-                            .map_or(Found::Unknown, |&ty| Found::Ty(ty))
+                        match self.member_writes.get(&at).copied() {
+                            Some(Some(ty)) => Found::Ty(ty),
+                            Some(None) => self.before(ctx, scoping, body, &node, key, declared),
+                            None => Found::Unknown,
+                        }
                     } else {
                         Found::Ty(declared)
                     }

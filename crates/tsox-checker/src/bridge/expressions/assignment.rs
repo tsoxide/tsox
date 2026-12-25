@@ -165,10 +165,7 @@ pub(super) fn infer_assignment_expression_type(
                 // the path map is read here directly.
                 let current = match &assign.left {
                     AssignmentTarget::StaticMemberExpression(member) => {
-                        path_of_member(member, scoping)
-                            .and_then(|reference| {
-                                ctx.narrow.get_path(reference.symbol_id, &reference.path)
-                            })
+                        super::super::narrow::narrowed_member_type(member, scoping, ctx)
                             .unwrap_or(target_type)
                     }
                     _ => target_type,
@@ -186,6 +183,9 @@ pub(super) fn infer_assignment_expression_type(
                     }
                     narrow_member_on_assignment(assign, target_type, result, scoping, ctx);
                 } else {
+                    if let Some(shadow) = ctx.shadow.as_mut() {
+                        shadow.note_member_write_rejected(assign.node_id.get().index() as u32);
+                    }
                     let whole = crate::diagnostic_messages::messages::declared_type_mismatch(
                         &ctx.arena, result, current,
                     );

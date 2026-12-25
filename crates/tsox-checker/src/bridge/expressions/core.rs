@@ -188,6 +188,8 @@ pub fn resolve_identifier_type(
                 ident.span(),
                 result,
             );
+            // A read the walk cannot answer has its declared type; the overlay is not asked.
+            let walked = walked.or_else(|| flow.is_active().then(|| ctx.symbols.get(symbol_id))?);
             ctx.shadow = Some(flow);
             if let Some(walked) = walked {
                 let walked = super::super::expando::apply(symbol_id, walked, ctx);

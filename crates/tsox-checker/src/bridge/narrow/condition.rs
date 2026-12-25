@@ -153,6 +153,10 @@ pub fn narrowed_member_type(
     if let Some(walked) = walked_member_type(member, scoping, ctx) {
         return walked;
     }
+    // Outside the walk (which seeds its own state) only the walk answers a variable's path.
+    if ctx.shadow.as_ref().is_some_and(|f| f.is_active()) && root_identifier(member).is_some() {
+        return None;
+    }
     if !ctx.narrow.has_paths() {
         return None;
     }
