@@ -146,6 +146,15 @@ pub fn resolve_identifier_type(
             let root = ctx.destructured_groups.get(*group)?.root?;
             ctx.narrow.get_path(root, std::slice::from_ref(property))
         });
+    // A plain write (`[x] = v`, `for (x of v)`) is not a read: tsc gives it the declared type.
+    if let Some(reference) = ident.reference_id.get() {
+        let flags = scoping.get_reference(reference).flags();
+        if flags.is_write() && !flags.is_read() {
+            if let Some(declared) = ctx.symbols.get(symbol_id) {
+                return declared;
+            }
+        }
+    }
     let result = match ctx.narrow.get(symbol_id) {
         Some(narrowed) => Some(match root_narrowed {
             Some(root) => narrow_to_root(ctx, narrowed, root),
