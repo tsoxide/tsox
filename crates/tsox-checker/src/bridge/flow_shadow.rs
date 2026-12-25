@@ -315,7 +315,9 @@ pub struct FlowShadow<'ast> {
     // variable's declared type and the assigned type.
     assigned: HashMap<u32, (TypeId, TypeId)>,
     // Results that do not depend on a loop assumption.
-    cache: HashMap<Key, Found>,
+    // Each answer with the declared type it started from: an overload trial gives a
+    // parameter another one, and an answer from a rejected trial must not survive it.
+    cache: HashMap<Key, (TypeId, Found)>,
     // Results computed while a loop head's type is only assumed; thrown away when it changes.
     scratch: HashMap<Key, Found>,
     // Reads the walk could not answer during the current read, so a join chain that meets the same
@@ -591,10 +593,6 @@ impl<'ast> FlowShadow<'ast> {
         {
             return Some(declared);
         }
-        if !matches!(ctx.arena.get(declared), Type::Union(_) | Type::Unknown) {
-            self.stats.fallback.not_narrowable += 1;
-            return None;
-        }
         let diagnostics_before = self.begin_read(ctx);
         let found = self.type_at(ctx, scoping, body, flow, symbol.index() as u32, declared);
         // A test on one binding of a destructuring narrows the others (`const { kind, value } =
@@ -790,7 +788,12 @@ impl<'ast> FlowShadow<'ast> {
         if let Some(&found) = self.assumptions.get(&key) {
             return found;
         }
-        if let Some(&found) = self.cache.get(&key).or_else(|| self.scratch.get(&key)) {
+        if let Some(&(from, found)) = self.cache.get(&key)
+            && from == declared
+        {
+            return found;
+        }
+        if let Some(&found) = self.scratch.get(&key) {
             return found;
         }
         if self.unknown.contains(&key) {
@@ -815,7 +818,7 @@ impl<'ast> FlowShadow<'ast> {
             }
         } else {
             if self.loop_depth == 0 {
-                self.cache.insert(key, found);
+                self.cache.insert(key, (declared, found));
             } else {
                 self.scratch.insert(key, found);
             }
