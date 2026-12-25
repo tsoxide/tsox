@@ -1333,8 +1333,9 @@ impl<'ast> FlowShadow<'ast> {
         };
         // The clause names the symbol it narrows only through its discriminant.
         let names_symbol = match &discriminant {
-            // The walk holds one variable at a time; `switch (true)` narrows through any.
-            SwitchDiscriminant::True => return Found::Unknown,
+            // `switch (true)` narrows through its tests; one that does not name the variable
+            // leaves it as it was.
+            SwitchDiscriminant::True => true,
             SwitchDiscriminant::Identifier(s) => {
                 *s == symbol_id
                     || ctx

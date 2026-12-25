@@ -255,11 +255,16 @@ fn discriminant<'a, 'b>(
     let (symbol_id, property, literal) =
         member_literal_check(&bin.left, &bin.right, scoping, &mut ctx.arena)
             .or_else(|| member_literal_check(&bin.right, &bin.left, scoping, &mut ctx.arena))?;
+    let declared = ctx.symbols.get(symbol_id);
     Some(by_symbol(
         ctx,
         symbol_id,
         move |arena, current, want_true| {
-            narrow_by_property_literals(arena, current, &property, &[literal], want_true != negated)
+            if want_true != negated {
+                narrow_by_property_literals(arena, current, &property, &[literal], true)
+            } else {
+                narrow_out_by_property_literals(arena, declared, current, &property, &[literal])
+            }
         },
     ))
 }

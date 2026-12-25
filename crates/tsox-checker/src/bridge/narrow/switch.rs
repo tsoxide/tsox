@@ -199,8 +199,14 @@ pub(super) fn narrow_switch_default_inner(
             let Some(current) = current_type(ctx, *symbol_id) else {
                 return NarrowState::new();
             };
-            let narrowed =
-                narrow_by_property_literals(&mut ctx.arena, current, property, &literals, false);
+            let declared = ctx.symbols.get(*symbol_id);
+            let narrowed = narrow_out_by_property_literals(
+                &mut ctx.arena,
+                declared,
+                current,
+                property,
+                &literals,
+            );
             NarrowState::from_single(*symbol_id, narrowed)
         }
         SwitchDiscriminant::Typeof(symbol_id) => {
