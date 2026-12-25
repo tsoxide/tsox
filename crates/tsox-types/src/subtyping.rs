@@ -277,6 +277,24 @@ fn is_subtype_inner(
     {
         return is_subtype_inner(arena, sub_value, sup_value, seen, binders);
     }
+    // The other way round the empty body would miss every member, so a target that asks only
+    // for members a promise has (`PromiseLike<T>`, `{ then: unknown }`) accepts it.
+    if arena.is_promise(sub)
+        && !arena.is_promise(sup)
+        && let Type::Object(target) = arena.get(sup)
+        && target.properties.iter().any(|property| !property.optional)
+        && target.string_index.is_none()
+        && target.number_index.is_none()
+        && target.properties.iter().all(|property| {
+            property.optional
+                || matches!(
+                    &*property.name,
+                    "then" | "catch" | "finally" | "@@toStringTag"
+                )
+        })
+    {
+        return true;
+    }
     // A promise is an object with `then`: no primitive is one, though the body here is empty.
     if arena.is_promise(sup)
         && matches!(

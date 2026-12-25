@@ -400,6 +400,9 @@ fn type_argument_is_judged(ctx: &CheckContext<'_, '_>, actual: crate::arena::Typ
             | Type::Error
             | Type::Keyof(_)
             | Type::Variadic(_) => return false,
+            // An application that reads as a bare parameter (`ReturnType<typeof f>` left at its
+            // `infer R`) was not decided, so there is no argument to judge.
+            Type::GenericParameter(..) if ctx.arena.app_parts(current).is_some() => return false,
             Type::GenericParameter(id, _, _) => {
                 return *id != crate::types::polymorphic_this_id()
                     && !ctx.namespace.is_infer_type_param(*id);
