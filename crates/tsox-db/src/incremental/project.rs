@@ -1380,6 +1380,9 @@ pub struct IncrementalProject {
     // not news; without this a file that stays unreadable would rebuild the graph on every
     // refresh, which a watcher runs twice a second.
     missing: std::collections::HashSet<PathBuf>,
+    // Every `package.json` at or above a file of the graph, present or not. One decides which
+    // file a package name means and how a file is read, so a change rebuilds the graph.
+    manifests: Vec<(PathBuf, Option<FileState>)>,
     // How many inputs had their bytes changed by the last refresh.
     edited: usize,
     // The epoch and the report digest at the last check that returned a report, so the next
@@ -1571,6 +1574,7 @@ impl IncrementalProject {
         let cache_capacity = unit_cache_capacity_for(bundle.sccs.len());
         check_scc::set_lru_capacity(&mut db, cache_capacity);
         set_file_cache_limits(&mut db, bundle.sources.len());
+        let manifests = manifests_of(&*host, &bundle.graph);
         let bundle = Arc::new(bundle);
         db.set_current_project(Arc::clone(&bundle) as Arc<dyn std::any::Any + Send + Sync>);
         let project = ProjectInput::new(&db, bundle, 0);
@@ -1595,6 +1599,7 @@ impl IncrementalProject {
             buffers: BTreeMap::new(),
             dirty: std::collections::BTreeSet::new(),
             missing,
+            manifests,
             edited: 0,
             checked_epoch: 0,
             last_digest: None,
@@ -1753,7 +1758,7 @@ impl IncrementalProject {
     /// existence rebuilds the graph; any other edit is only new text.
     pub fn refresh(&mut self) -> Result<bool, String> {
         let bundle = Arc::clone(self.project.bundle(&self.db));
-        let mut rebuild = bundle.graph.config_changed();
+        let mut rebuild = bundle.graph.config_changed() || self.manifests_changed();
         let mut edits: Vec<(PathBuf, Arc<str>, u64, bool)> = Vec::new();
         // What was seen on disk. Kept apart from `self.states` until the refresh has
         // succeeded: recording a file as seen before its change reached the inputs would, if
@@ -1823,6 +1828,13 @@ impl IncrementalProject {
         Ok(rebuild)
     }
 
+    fn manifests_changed(&self) -> bool {
+        self.manifests.iter().any(|(path, state)| match state {
+            Some(state) => !state.is_unchanged_in(&*self.host, path),
+            None => self.host.is_file(path),
+        })
+    }
+
     /// Whether the files the configuration selects are not the ones the graph was built from: a
     /// file was added or removed. A directory walk, so a watcher calls it on its own schedule
     /// rather than per keystroke; `check` does not.
@@ -1864,7 +1876,7 @@ impl IncrementalProject {
     /// is told to.
     pub fn files_changed(&self) -> bool {
         let bundle = Arc::clone(self.project.bundle(&self.db));
-        if bundle.graph.config_changed() || !self.dirty.is_empty() {
+        if bundle.graph.config_changed() || self.manifests_changed() || !self.dirty.is_empty() {
             return true;
         }
         (0..bundle.graph.len()).any(|index| {
@@ -1942,6 +1954,7 @@ impl IncrementalProject {
             check_scc::set_lru_capacity(&mut self.db, self.cache_capacity);
         }
         set_file_cache_limits(&mut self.db, bundle.sources.len());
+        self.manifests = manifests_of(&*self.host, &bundle.graph);
         let bundle = Arc::new(bundle);
         self.db
             .set_current_project(Arc::clone(&bundle) as Arc<dyn std::any::Any + Send + Sync>);
@@ -2363,6 +2376,37 @@ impl Bundle {
     pub fn module_graph(&self) -> &ModuleGraph {
         &self.graph
     }
+}
+
+/// The state of each `package.json` at or above a file of `graph`.
+fn manifests_of(host: &dyn Host, graph: &ModuleGraph) -> Vec<(PathBuf, Option<FileState>)> {
+    let mut folders = HashSet::new();
+    for index in 0..graph.len() {
+        let Some(path) = graph.files().path(FileId::new(index as u32)) else {
+            continue;
+        };
+        for folder in path.ancestors().skip(1) {
+            // A folder seen before was walked to the top then.
+            if !folders.insert(folder.to_path_buf()) {
+                break;
+            }
+        }
+    }
+    folders
+        .into_iter()
+        .map(|folder| {
+            let path = folder.join("package.json");
+            let state = host.read(&path).ok().and_then(|bytes| {
+                let fingerprint = crate::FileFingerprint::of_in(host, &path).ok()?;
+                Some(FileState::new_in(
+                    host,
+                    fingerprint,
+                    crate::content_hash(&bytes),
+                ))
+            });
+            (path, state)
+        })
+        .collect()
 }
 
 const CANCELLED_CHECK: &str = "the check was cancelled";

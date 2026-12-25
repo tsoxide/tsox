@@ -1810,3 +1810,45 @@ fn every_way_a_unit_depends_on_another_file_is_seen_by_an_edit() {
         let _ = after;
     }
 }
+
+// A package.json decides which file a package name means, so it is configuration.
+#[test]
+fn a_package_manifest_change_rebuilds_the_graph() {
+    let dir = Dir::new(
+        "manifest",
+        &[(
+            "a.ts",
+            "import { v } from 'pkg';\nexport const n: number = v;\n",
+        )],
+    );
+    fs::create_dir_all(dir.0.join("node_modules/pkg")).unwrap();
+    dir.write(
+        "node_modules/pkg/one.d.ts",
+        "export declare const v: number;\n",
+    );
+    dir.write(
+        "node_modules/pkg/two.d.ts",
+        "export declare const w: string;\n",
+    );
+    dir.write(
+        "node_modules/pkg/package.json",
+        r#"{ "name": "pkg", "types": "one.d.ts" }"#,
+    );
+    let mut project = dir.open();
+    let loaded = |project: &IncrementalProject, name: &str| {
+        let graph = project.graph();
+        let graph = graph.module_graph();
+        (0..graph.len() as u32)
+            .filter_map(|index| graph.files().path(tsox::FileId::new(index)))
+            .any(|path| path.ends_with(name))
+    };
+    assert_same_as_cold(&mut project, &dir);
+    assert!(loaded(&project, "one.d.ts") && !loaded(&project, "two.d.ts"));
+    dir.write(
+        "node_modules/pkg/package.json",
+        r#"{ "name": "pkg", "types": "two.d.ts" }"#,
+    );
+    assert!(project.files_changed());
+    assert_same_as_cold(&mut project, &dir);
+    assert!(loaded(&project, "two.d.ts") && !loaded(&project, "one.d.ts"));
+}
