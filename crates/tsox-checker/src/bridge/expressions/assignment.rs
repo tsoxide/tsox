@@ -128,7 +128,7 @@ pub(super) fn infer_assignment_expression_type(
                     declared_type,
                     right_type,
                 );
-                narrow_on_assignment(symbol_id, declared_type, right_type, ctx);
+                ctx.narrow.remove(symbol_id);
             }
             narrow_member_on_assignment(assign, target_type, right_type, scoping, ctx);
             right_type
@@ -187,7 +187,7 @@ pub(super) fn infer_assignment_expression_type(
                             declared_type,
                             result,
                         );
-                        narrow_on_assignment(symbol_id, declared_type, result, ctx);
+                        ctx.narrow.remove(symbol_id);
                     }
                     narrow_member_on_assignment(assign, target_type, result, scoping, ctx);
                 } else {
@@ -260,8 +260,7 @@ pub(super) fn infer_assignment_expression_type(
                             declared,
                             narrowed,
                         );
-                        ctx.narrow.remove_paths_of(symbol_id);
-                        ctx.narrow.insert(symbol_id, narrowed);
+                        ctx.narrow.remove(symbol_id);
                     }
                     narrow_member_on_assignment(assign, target_type, narrowed, scoping, ctx);
                 }
@@ -474,23 +473,6 @@ fn declared_identifier_target(
     Some((symbol_id, declared))
 }
 
-// After `x = value`, x reads as the members of its declared union that the
-// assigned type can be assigned to (tsc's assignment narrowing), or as the declared
-// type when that leaves nothing or the declared type is not a union. Either way
-// this replaces any overlay entry a guard left behind, which would otherwise be
-// stale the moment x holds a new value.
-pub fn narrow_on_assignment(
-    symbol_id: SymbolId,
-    declared: TypeId,
-    assigned: TypeId,
-    ctx: &mut CheckContext<'_, '_>,
-) {
-    // Whatever was known about `x.a`, `x.a.b` described the old value of x.
-    ctx.narrow.remove_paths_of(symbol_id);
-    let narrowed = super::super::narrow::assigned_narrowed_type(ctx, declared, assigned);
-    ctx.narrow.insert(symbol_id, narrowed);
-}
-
 // `[x] = [true]`, `({ y: x } = obj)`: tsc narrows each target by the part of the value it
 // takes, as a plain assignment would. The flow walk is told what that part is.
 fn note_destructured_writes(
@@ -601,7 +583,7 @@ fn note_name(
 
 // `user.address = value`: what was known about `user.address` (and anything under it) ends,
 // and a union-typed property then reads as the members the assigned type fits, the same
-// rule narrow_on_assignment applies to a variable. `declared` is the property's declared
+// rule a write to a variable follows. `declared` is the property's declared
 // type, which resolve_assignment_target_type reads without consulting any path narrowing.
 fn narrow_member_on_assignment(
     assign: &AssignmentExpression,
@@ -642,8 +624,6 @@ fn narrow_member_on_assignment(
         if let Some(shadow) = ctx.shadow.as_mut() {
             shadow.note_member_write(node, narrowed);
         }
-        ctx.narrow
-            .insert_path(reference.symbol_id, reference.path, narrowed);
     }
 }
 

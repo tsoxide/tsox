@@ -22,7 +22,6 @@ pub(in crate::bridge) use objects::contains_bigint_key;
 pub(in crate::bridge) mod spelling;
 mod truthiness;
 
-pub(super) use assignment::narrow_on_assignment;
 pub(crate) use assignment::resolve_assignment_target_type;
 pub(super) use elaborate::report_mismatch;
 pub(super) use excess::check_excess_properties;
