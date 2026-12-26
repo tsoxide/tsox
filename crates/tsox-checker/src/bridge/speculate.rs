@@ -112,7 +112,6 @@ impl CheckContext<'_, '_> {
             call_return_context: _,
             contextual: _,
             const_context: _,
-            jump_frames: _,
             pending_loop_label: _,
             ambient_depth: _,
             shadow: _,

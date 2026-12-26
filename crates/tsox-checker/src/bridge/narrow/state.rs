@@ -163,35 +163,6 @@ impl NarrowState {
     }
 }
 
-// One enclosing construct a `break` or `continue` can jump to. While the walker is inside
-// it, a jump records the narrowing in force at that point here, so the code after the
-// construct (or the next pass of a loop) can join it in. See control_flow.rs.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum FrameKind {
-    Loop,
-    Switch,
-    // `label: { ... }`, a target for `break label` only.
-    Label,
-}
-
-pub struct JumpFrame {
-    pub label: Option<String>,
-    pub kind: FrameKind,
-    pub breaks: Vec<NarrowState>,
-    pub continues: Vec<NarrowState>,
-}
-
-impl JumpFrame {
-    pub fn new(label: Option<String>, kind: FrameKind) -> Self {
-        Self {
-            label,
-            kind,
-            breaks: Vec::new(),
-            continues: Vec::new(),
-        }
-    }
-}
-
 // Where in the source each variable is written, found once per file before checking. Two
 // questions are asked of it: which variables does a loop (or try block) assign, so its
 // head state can be settled, and is a variable assigned after a given point, which decides

@@ -14,7 +14,7 @@ use crate::types::FileId;
 use crate::unit::CancelToken;
 use oxc_semantic::SymbolId;
 
-use super::narrow::{JumpFrame, NarrowState, WriteMap};
+use super::narrow::{NarrowState, WriteMap};
 
 // The shared mutable state for checking one program. Every feature module
 // (expressions, statements, narrowing) takes &mut CheckContext rather than owning
@@ -259,12 +259,6 @@ pub struct CheckContext<'ast, 'src> {
     // the union the whole expression has, and inferring them again would report their
     // own errors twice, so they are kept when they are first inferred.
     pub conditional_arms: super::journal::TrialMap<u32, (TypeId, TypeId)>,
-
-    // The `break` and `continue` targets the walker is currently inside, innermost last.
-    // A jump records the narrowing in force where it happens into its target's frame, so
-    // the code after a loop (and the head of its next pass) can join those states in
-    // instead of only seeing the state at the end of the body. See control_flow.rs.
-    pub jump_frames: Vec<JumpFrame>,
 
     // The label of a `label: while (...)` waiting for its loop, so a `continue label` can
     // find the loop. Set by the labeled statement and consumed by the loop it labels.
@@ -707,7 +701,6 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
             contextual: None,
             const_context: false,
             conditional_arms: Default::default(),
-            jump_frames: Vec::new(),
             pending_loop_label: None,
             writes: WriteMap::default(),
             cancel: None,
