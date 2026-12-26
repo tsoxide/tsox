@@ -66,7 +66,7 @@ pub(super) const EQUALITY_RULES: &[Rule] = &[
     },
 ];
 
-/// The pair of overlays (true edge, false edge) an equality test establishes. Empty when no
+/// The pair of narrowed states (true edge, false edge) an equality test establishes. Empty when no
 /// rule recognises the shape.
 pub(super) fn narrow_equality(
     bin: &BinaryExpression<'_>,

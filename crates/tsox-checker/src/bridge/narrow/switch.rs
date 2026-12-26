@@ -3,7 +3,7 @@
 use super::*;
 
 // The discriminant shapes a `switch` can narrow on: `kind`, `shape.kind` (the
-// discriminated-union form) and `typeof x`. The narrowing overlay is keyed by a
+// discriminated-union form) and `typeof x`. The narrowing state is keyed by a
 // single symbol, so a discriminant that does not resolve to one (a call, an index,
 // a longer chain) has nowhere to record a result and narrows nothing.
 pub enum SwitchDiscriminant {

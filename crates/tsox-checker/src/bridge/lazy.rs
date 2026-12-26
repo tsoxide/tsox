@@ -149,12 +149,12 @@ pub(super) fn resolve<'ast>(
     ctx.lazy.stack.push(symbol);
     let before = ctx.diagnostics.len();
     let outer_narrow = std::mem::take(&mut ctx.narrow);
-    let outer_shadow = ctx.shadow.take();
+    let outer_shadow = ctx.flow_walk.take();
     let outer_contextual = ctx.contextual.take();
     let inferred =
         ctx.settled(|ctx| crate::bridge::expressions::infer_expression_type(init, scoping, ctx));
     ctx.contextual = outer_contextual;
-    ctx.shadow = outer_shadow;
+    ctx.flow_walk = outer_shadow;
     ctx.narrow = outer_narrow;
     ctx.diagnostics.truncate(before);
     ctx.lazy.stack.pop();
@@ -254,7 +254,7 @@ pub(super) fn walk_function_ahead<'ast>(
     ctx.lazy.stack.push(symbol);
     ctx.lazy.silent += 1;
     let before = ctx.diagnostics.len();
-    let outer_shadow = ctx.shadow.take();
+    let outer_shadow = ctx.flow_walk.take();
     let outer_contextual = ctx.contextual.take();
     let outer_owner = ctx.return_reads.owner.take();
     let outer_in_return = std::mem::replace(&mut ctx.return_reads.in_return_expression, false);
@@ -262,7 +262,7 @@ pub(super) fn walk_function_ahead<'ast>(
     ctx.return_reads.owner = outer_owner;
     ctx.return_reads.in_return_expression = outer_in_return;
     ctx.contextual = outer_contextual;
-    ctx.shadow = outer_shadow;
+    ctx.flow_walk = outer_shadow;
     ctx.diagnostics.truncate(before);
     ctx.lazy.silent -= 1;
     ctx.lazy.stack.pop();

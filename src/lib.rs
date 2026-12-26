@@ -38,7 +38,7 @@ pub use stable_hash::Prim;
 pub use stack_guard::with_deep_stack;
 pub use tsox_checker::bridge::TypeAtOffset;
 /// What the last file checked on this thread cost the flow walk, for tests of its complexity.
-pub use tsox_checker::bridge::flow_shadow::walk_steps_for_current_thread;
+pub use tsox_checker::bridge::flow_walk::walk_steps_for_current_thread;
 /// The semantic-intelligence layer: what an item is, what it reads, and what an edit affects.
 #[cfg(feature = "inspect-analysis")]
 pub use tsox_checker::bridge::item_tree as inspect;

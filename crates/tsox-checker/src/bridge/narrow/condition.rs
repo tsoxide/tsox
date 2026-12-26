@@ -154,7 +154,7 @@ pub fn narrowed_member_type(
         return walked;
     }
     // Outside the walk (which seeds its own state) only the walk answers a variable's path.
-    if ctx.shadow.is_some() && root_node(member).is_some() {
+    if ctx.flow_walk.is_some() && root_node(member).is_some() {
         return None;
     }
     if !ctx.narrow.has_paths() {
@@ -190,7 +190,7 @@ fn walked_member_type(
     let Some(root_node) = root_node(member) else {
         return None;
     };
-    if ctx.shadow.is_none() {
+    if ctx.flow_walk.is_none() {
         return None;
     }
     let mark = ctx.diagnostics.len();
@@ -206,7 +206,7 @@ fn walked_member_type(
     );
     ctx.narrow = saved;
     ctx.diagnostics.truncate(mark);
-    let Some(mut flow) = ctx.shadow.take() else {
+    let Some(mut flow) = ctx.flow_walk.take() else {
         return None;
     };
     let walked = flow.on_path_read(
@@ -218,7 +218,7 @@ fn walked_member_type(
         &target.path,
         declared,
     );
-    ctx.shadow = Some(flow);
+    ctx.flow_walk = Some(flow);
     walked.map(|ty| (!ctx.arena.structurally_equal(ty, declared)).then_some(ty))
 }
 

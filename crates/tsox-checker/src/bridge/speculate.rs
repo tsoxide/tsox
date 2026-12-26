@@ -114,7 +114,7 @@ impl CheckContext<'_, '_> {
             const_context: _,
             pending_loop_label: _,
             ambient_depth: _,
-            shadow: _,
+            flow_walk: _,
             // Taken out around a trial, so a trial offers nothing to hover.
             probe: _,
             // Only move on.

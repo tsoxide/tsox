@@ -1,12 +1,11 @@
-//! `cargo xtask flow-stress run|shadow [--seed N] [--files N] [--mode M] ...`
+//! `cargo xtask flow-stress run [--seed N] [--files N] [--mode M] ...`
 //!
 //! Seeded generator of small, valid TypeScript files full of control flow, used to compare tsox
-//! with tsc (`run`) or the backward flow walk with the forward overlay (`shadow`). Every statement
-//! sits on its own line, so a line-by-line compare points at the construct that differs. The files
-//! are valid on purpose, so any diagnostic that differs is about flow, not about the generator.
+//! with tsc. Every statement sits on its own line, so a line-by-line compare points at the
+//! construct that differs. The files are valid on purpose, so any diagnostic that differs is
+//! about flow, not about the generator.
 //!
 //!   run    [--seed N] [--files N] [--mode reach|assign|return] [--codes 7027,7029] [--keep DIR]
-//!   shadow [--seed N] [--files N] [--mode narrow|narrow-try] [--show N]
 //!
 //! Uses `TSOX_BIN` (default: target/release/tsox) and the repository's tsc (node).
 
@@ -986,9 +985,7 @@ pub fn run_command(args: &[String]) -> u8 {
     match args.first().map(String::as_str) {
         Some("run") => run(&args[1..]),
         _ => {
-            eprintln!(
-                "usage: cargo xtask flow-stress run|shadow [--seed N] [--files N] [--mode M] ..."
-            );
+            eprintln!("usage: cargo xtask flow-stress run [--seed N] [--files N] [--mode M] ...");
             2
         }
     }

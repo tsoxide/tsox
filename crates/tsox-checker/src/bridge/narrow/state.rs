@@ -1,11 +1,11 @@
-// Owns: the narrowing overlay (`NarrowState`), jump frames for break/continue, the write map,
-// and the join of two overlays. Does not decide what a test narrows: see `condition.rs`.
+// Owns: the working narrowing state (`NarrowState`) used while a condition is evaluated, the
+// write map, and the join of two states. Does not decide what a test narrows: see `condition.rs`.
 
 use super::*;
 
-// A narrow overlay on top of the declared symbol types in CheckContext.symbols: a
+// A working narrowed state on top of the declared symbol types in CheckContext.symbols: a
 // small association list, not a full map, since only a handful of variables are
-// ever narrowed within one branch. Looked up before falling back to a symbol's
+// narrowed while one condition is evaluated. Looked up before falling back to a symbol's
 // declared type wherever narrowing might apply.
 //
 // Besides the per-symbol entries there are per-property-path entries (`user.address`,

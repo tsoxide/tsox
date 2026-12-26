@@ -50,7 +50,7 @@ pub fn register_destructured_group(
 // members of the source that can still hold that type say what `name` can be. `current` is what
 // the sibling is already narrowed to (`if (payload) { if (kind === "A") ... }`); only the parts
 // that fit it are kept. `None` when the source has no members to read or one lacks the name.
-// Shared by the overlay (`propagate_destructured`) and the flow walk, so both say the same.
+// Shared by the working state (`propagate_destructured`) and the flow walk, so both say the same.
 pub(crate) fn sibling_view(
     arena: &mut TypeArena,
     source: TypeId,

@@ -1,22 +1,23 @@
 // The flow graph of a file: for every function body (and the top level), the sequence of
 // events that decide what a name's type is at a point, as arena-free data.
 //
-// Problem: narrowing is done by a forward walk over the statements that carries an overlay
-// of narrowed types (bridge::narrow). It is eager and depends on checking order, it
-// approximates try/finally, labeled jumps and switch fallthrough, and it cannot answer "what
-// is the type of this reference" without having walked everything before it. oxc already
-// builds a control-flow graph, but it records only block structure: the edges are not
-// labeled true or false, the right operand of `&&` has no instruction, and assignments and
-// switch clauses are not marked.
-// Picked: the hybrid in docs/architecture/flow.md. oxc_cfg supplies the skeleton: blocks,
+// Narrowing is answered by walking this graph backwards from each reference. A forward walk
+// over the statements, carrying a state of narrowed types, depends on checking order,
+// approximates try/finally, labeled jumps and switch fallthrough, and cannot answer what a
+// reference's type is without having walked everything before it. oxc already builds a
+// control-flow graph, but it records only block structure: the edges are not labeled true or
+// false, the right operand of `&&` has no instruction, and assignments and switch clauses are
+// not marked.
+//
+// The design is the hybrid in docs/architecture/flow.md. oxc_cfg supplies the skeleton: blocks,
 // edges, loops (`Backedge`), try/catch/finally (`Finalize`, explicit `Error`), reachability,
 // and the node-to-block map. One pass over the AST supplies what the skeleton lacks: which
 // successor is the true or the false one, assignments, switch clauses. The result is a table
 // of flow nodes in the shape tsc's binder produces (Start, Join, LoopHead, Assign,
 // Condition, Clause), so a reference's type can later be found by walking antecedents
 // backwards and lazily, one reference at a time.
-// Cost: this is a table only; nothing reads it for narrowing yet (F2 of the plan runs the
-// new resolver beside the old overlay before anything is replaced).
+// The backward walk over this table (bridge::flow_walk) is the only answer to a read's
+// narrowed type.
 //
 // Gaps, on purpose, until a phase needs them: optional chains do not split the graph;
 // class property initializers and static blocks have no body of their own; a call is not

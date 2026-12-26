@@ -123,7 +123,7 @@ pub(super) fn infer_assignment_expression_type(
                 );
             }
             if let Some((symbol_id, declared_type)) = declared {
-                ctx.shadow_note_assignment(
+                ctx.flow_note_assignment(
                     assign.node_id.get().index() as u32,
                     declared_type,
                     right_type,
@@ -182,7 +182,7 @@ pub(super) fn infer_assignment_expression_type(
                     if let Some((symbol_id, declared_type)) =
                         declared_identifier_target(&assign.left, scoping, ctx)
                     {
-                        ctx.shadow_note_assignment(
+                        ctx.flow_note_assignment(
                             assign.node_id.get().index() as u32,
                             declared_type,
                             result,
@@ -191,8 +191,8 @@ pub(super) fn infer_assignment_expression_type(
                     }
                     narrow_member_on_assignment(assign, target_type, result, scoping, ctx);
                 } else {
-                    if let Some(shadow) = ctx.shadow.as_mut() {
-                        shadow.note_member_write_rejected(assign.node_id.get().index() as u32);
+                    if let Some(flow_walk) = ctx.flow_walk.as_mut() {
+                        flow_walk.note_member_write_rejected(assign.node_id.get().index() as u32);
                     }
                     let whole = crate::diagnostic_messages::messages::declared_type_mismatch(
                         &ctx.arena, result, current,
@@ -210,7 +210,7 @@ pub(super) fn infer_assignment_expression_type(
                     {
                         // tsc keeps the narrowing after a rejected write, so the
                         // walk is told the target still holds what it read as.
-                        ctx.shadow_note_assignment(
+                        ctx.flow_note_assignment(
                             assign.node_id.get().index() as u32,
                             declared_type,
                             current,
@@ -255,7 +255,7 @@ pub(super) fn infer_assignment_expression_type(
                     if let Some((symbol_id, declared)) =
                         declared_identifier_target(&assign.left, scoping, ctx)
                     {
-                        ctx.shadow_note_assignment(
+                        ctx.flow_note_assignment(
                             assign.node_id.get().index() as u32,
                             declared,
                             narrowed,
@@ -576,8 +576,8 @@ fn note_name(
     let Some(declared) = ctx.symbols.get(symbol_id) else {
         return;
     };
-    if let Some(shadow) = ctx.shadow.as_mut() {
-        shadow.note_destructured(node, symbol_id, declared, assigned);
+    if let Some(flow_walk) = ctx.flow_walk.as_mut() {
+        flow_walk.note_destructured(node, symbol_id, declared, assigned);
     }
 }
 
@@ -603,8 +603,8 @@ fn narrow_member_on_assignment(
 
     let node = assign.node_id.get().index() as u32;
     // Until a narrowing is found below, the write leaves the declared type.
-    if let Some(shadow) = ctx.shadow.as_mut() {
-        shadow.note_member_write(node, declared);
+    if let Some(flow_walk) = ctx.flow_walk.as_mut() {
+        flow_walk.note_member_write(node, declared);
     }
     let Type::Union(members) = ctx.arena.get(declared) else {
         return;
@@ -621,8 +621,8 @@ fn narrow_member_on_assignment(
     }
     let narrowed = ctx.arena.alloc_union(kept);
     if narrowed != declared {
-        if let Some(shadow) = ctx.shadow.as_mut() {
-            shadow.note_member_write(node, narrowed);
+        if let Some(flow_walk) = ctx.flow_walk.as_mut() {
+            flow_walk.note_member_write(node, narrowed);
         }
     }
 }

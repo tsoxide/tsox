@@ -74,7 +74,7 @@ impl Found {
 
 type Key = (usize, FlowId, u32);
 
-pub struct FlowShadow<'ast> {
+pub struct FlowWalk<'ast> {
     graph: FileFlow,
     // Where each body's `ExprRef`s count from: add one to a reference to get a node index.
     roots: Vec<u32>,
@@ -132,7 +132,7 @@ pub struct FlowShadow<'ast> {
     recursion: u32,
 }
 
-impl<'ast> FlowShadow<'ast> {
+impl<'ast> FlowWalk<'ast> {
     /// Builds the shadow for a file, or `None` when it is off or the file has no flow to walk.
     pub fn new(program: &'ast Program<'ast>, semantic: &Semantic<'ast>) -> Option<Self> {
         let (graph, roots) = build_with_roots(semantic, program);

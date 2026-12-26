@@ -330,7 +330,7 @@ fn infer_expression_type_inner(
                 && let Some(symbol_id) = super::narrow::resolve_symbol_id(ident, scoping)
                 && let Some(declared) = ctx.symbols.get(symbol_id)
             {
-                ctx.shadow_note_assignment(update.node_id.get().index() as u32, declared, result);
+                ctx.flow_note_assignment(update.node_id.get().index() as u32, declared, result);
             }
             result
         }

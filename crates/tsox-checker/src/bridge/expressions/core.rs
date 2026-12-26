@@ -7,7 +7,7 @@ use crate::arena::TypeId;
 use super::super::context::CheckContext;
 use super::super::narrow::resolve_symbol_id;
 
-// The narrow overlay is checked before the symbol's own declared type, since a
+// The narrowing state is checked before the symbol's own declared type, since a
 // variable narrowed in the current branch, for example by an earlier if
 // (typeof x === "string"), should read as that narrowed type here, not the wider
 // type it was originally declared with.
@@ -148,7 +148,7 @@ pub fn resolve_identifier_type(
         });
     let root_narrowed = root_property.and_then(|(root, property)| {
         let node = ident.node_id.get().index() as u32;
-        match ctx.shadow.take() {
+        match ctx.flow_walk.take() {
             Some(mut flow) => {
                 let mark = ctx.diagnostics.len();
                 let declared = ctx.symbols.get(root).map(|object| {
@@ -160,11 +160,11 @@ pub fn resolve_identifier_type(
                     flow.on_path_read(ctx, scoping, node, root, symbol_id, path, declared)
                         .filter(|&walked| walked != declared)
                 });
-                ctx.shadow = Some(flow);
+                ctx.flow_walk = Some(flow);
                 walked
             }
-            shadow => {
-                ctx.shadow = shadow;
+            flow_walk => {
+                ctx.flow_walk = flow_walk;
                 ctx.narrow.get_path(root, std::slice::from_ref(&property))
             }
         }
@@ -192,14 +192,14 @@ pub fn resolve_identifier_type(
     };
     let result = result.map(|r| super::super::expando::apply(symbol_id, r, ctx));
     if let Some(result) = result {
-        // The backward flow walk, when it is on, answers the read if it can; otherwise this is
-        // the forward overlay's answer, noted for the comparison in shadow mode.
-        let walk = ctx.shadow.take();
+        // The backward flow walk answers the read. The narrowing state only supplies the
+        // working type of a condition being evaluated, not a read's flow type.
+        let walk = ctx.flow_walk.take();
         if let Some(mut flow) = walk {
             let walked = flow.on_read(ctx, scoping, ident.node_id.get().index() as u32, symbol_id);
-            // A read the walk cannot answer has its declared type; the overlay is not asked.
+            // A read the walk cannot answer has its declared type.
             let walked = walked.or_else(|| ctx.symbols.get(symbol_id));
-            ctx.shadow = Some(flow);
+            ctx.flow_walk = Some(flow);
             if let Some(walked) = walked {
                 // The walk follows the name. The narrowing of its root's property is then
                 // applied to the walk's answer.

@@ -14,7 +14,7 @@ pub mod experiments;
 mod exports;
 mod expressions;
 pub mod flow;
-pub mod flow_shadow;
+pub mod flow_walk;
 mod implicit_any;
 mod imports;
 mod infer_count;
@@ -146,7 +146,7 @@ pub fn check_file(
     arena.clear();
     // The flow settings come from this file's options, so a thread that checks many files never
     // runs one file with another's settings.
-    flow_shadow::configure_for_current_thread(options.flow);
+    flow_walk::configure_for_current_thread(options.flow);
     // A cut recorded by an earlier unit on this thread is not this unit's.
     crate::stack_guard::take_cut();
     if cancel.is_some_and(CancelToken::is_cancelled) {
@@ -358,20 +358,20 @@ fn bodies_phase<'ast>(
     let scoping = semantic.scoping();
     unreachable_code::analyze_flow(program, scoping, ctx);
     // Declaration files hold nothing a read could be narrowed in.
-    ctx.shadow = if ctx.file_name.ends_with(".d.ts")
+    ctx.flow_walk = if ctx.file_name.ends_with(".d.ts")
         || ctx.file_name.ends_with(".d.mts")
         || ctx.file_name.ends_with(".d.cts")
     {
         None
     } else {
-        flow_shadow::FlowShadow::new(program, semantic).map(Box::new)
+        flow_walk::FlowWalk::new(program, semantic).map(Box::new)
     };
     narrow::collect_method_guards(program, ctx);
     narrow::collect_inferred_guards(program, scoping, ctx);
     ctx.lazy.collect(program);
     statements::check_top_level(program, scoping, ctx);
-    if let Some(shadow) = ctx.shadow.take() {
-        shadow.finish();
+    if let Some(flow_walk) = ctx.flow_walk.take() {
+        flow_walk.finish();
     }
     if ctx.cancelled {
         return;

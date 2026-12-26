@@ -109,9 +109,8 @@ pub struct CheckContext<'ast, 'src> {
     // checker collected them. The return-path report pairs these with the flow's facts.
     pub function_returns: super::journal::TrialMap<u32, FunctionReturn>,
 
-    // The backward flow resolver, when it is switched on: it watches every read of a variable
-    // and compares its answer with the overlay's. Off in a normal run.
-    pub shadow: Option<Box<super::flow_shadow::FlowShadow<'ast>>>,
+    // The backward flow walk that answers reads of variables. Set for every checked file.
+    pub flow_walk: Option<Box<super::flow_walk::FlowWalk<'ast>>>,
 
     // Memoizes is_subtype, is_assignable and is_disjoint answers by relation and the
     // exact TypeId pair asked about, for the lifetime of this one file's check. The
@@ -534,9 +533,9 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
 
     /// Tells the flow shadow what was just assigned, so its walk can apply the same narrowing at
     /// the assignment node. Nothing happens when the shadow is off.
-    pub fn shadow_note_assignment(&mut self, node_index: u32, declared: TypeId, assigned: TypeId) {
-        if let Some(shadow) = self.shadow.as_mut() {
-            shadow.note_assignment(node_index, declared, assigned);
+    pub fn flow_note_assignment(&mut self, node_index: u32, declared: TypeId, assigned: TypeId) {
+        if let Some(flow_walk) = self.flow_walk.as_mut() {
+            flow_walk.note_assignment(node_index, declared, assigned);
         }
     }
 
@@ -665,7 +664,7 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
             never_functions: std::collections::HashSet::new(),
             abstract_classes: Default::default(),
             function_returns: Default::default(),
-            shadow: None,
+            flow_walk: None,
             relation_cache: RelationCache::default(),
             probe: None,
             current_return_type: None,
