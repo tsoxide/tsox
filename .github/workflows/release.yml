@@ -66,7 +66,7 @@ jobs:
       binary_matrix: ${{ steps.plan.outputs.binary_matrix }}
       vscode_matrix: ${{ steps.plan.outputs.vscode_matrix }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Decide what to build and check versions
         id: plan
         env:
@@ -198,7 +198,7 @@ jobs:
       BUILD_LSP: ${{ needs.plan.outputs.lsp }}
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -245,7 +245,7 @@ jobs:
           if [ "$ARCHIVE_KIND" = zip ]; then exe_suffix=".exe"; fi
           if [ "$BUILD_CLI" = true ]; then "target/$TARGET/release/tsox$exe_suffix" --version; fi
           if [ "$BUILD_LSP" = true ]; then "target/$TARGET/release/tsox-lsp$exe_suffix" --version; fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: binaries-${{ matrix.target }}
           path: dist/*
@@ -259,7 +259,7 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
       RELEASE: ${{ needs.plan.outputs.release }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
@@ -267,7 +267,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: release-wasm
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: wasm-bindgen-cli at the locked version
@@ -286,7 +286,7 @@ jobs:
           if [ "$pkg_v" != "$VERSION" ]; then
             echo "::error::npm/tsox/package.json is $pkg_v, the release is $VERSION"; exit 1
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: npm-package
           path: npm/tsox/*.tgz
@@ -300,11 +300,11 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.vscode_matrix) }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: binaries-${{ matrix.target }}
           path: dl
@@ -323,7 +323,7 @@ jobs:
           chmod +x server/* || true
           npm ci --no-audit --no-fund || npm install --no-audit --no-fund
           npx vsce package --target ${{ matrix.vsce }} --allow-missing-repository
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: vscode-${{ matrix.vsce }}
           path: editors/vscode/*.vsix
@@ -337,11 +337,11 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: npm-package
           path: pkg
@@ -362,7 +362,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: out
           merge-multiple: true
