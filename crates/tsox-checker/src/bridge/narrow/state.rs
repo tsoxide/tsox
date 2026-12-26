@@ -1,11 +1,11 @@
-// Owns: the narrowing overlay (`NarrowState`), jump frames for break/continue, the write map,
-// and the join of two overlays. Does not decide what a test narrows: see `condition.rs`.
+// Owns: the working narrowing state (`NarrowState`) used while a condition is evaluated, the
+// write map, and the join of two states. Does not decide what a test narrows: see `condition.rs`.
 
 use super::*;
 
-// A narrow overlay on top of the declared symbol types in CheckContext.symbols: a
+// A working narrowed state on top of the declared symbol types in CheckContext.symbols: a
 // small association list, not a full map, since only a handful of variables are
-// ever narrowed within one branch. Looked up before falling back to a symbol's
+// narrowed while one condition is evaluated. Looked up before falling back to a symbol's
 // declared type wherever narrowing might apply.
 //
 // Besides the per-symbol entries there are per-property-path entries (`user.address`,
@@ -39,7 +39,11 @@ impl NarrowState {
         Self(vec![(symbol_id, type_id)], Vec::new())
     }
 
-    pub(super) fn from_path(symbol_id: SymbolId, path: Vec<String>, type_id: TypeId) -> Self {
+    pub(in crate::bridge) fn from_path(
+        symbol_id: SymbolId,
+        path: Vec<String>,
+        type_id: TypeId,
+    ) -> Self {
         Self(
             Vec::new(),
             vec![PathEntry {
@@ -156,35 +160,6 @@ impl NarrowState {
                 .1
                 .iter()
                 .all(|entry| other.get_path(entry.symbol_id, &entry.path) == Some(entry.type_id))
-    }
-}
-
-// One enclosing construct a `break` or `continue` can jump to. While the walker is inside
-// it, a jump records the narrowing in force at that point here, so the code after the
-// construct (or the next pass of a loop) can join it in. See control_flow.rs.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum FrameKind {
-    Loop,
-    Switch,
-    // `label: { ... }`, a target for `break label` only.
-    Label,
-}
-
-pub struct JumpFrame {
-    pub label: Option<String>,
-    pub kind: FrameKind,
-    pub breaks: Vec<NarrowState>,
-    pub continues: Vec<NarrowState>,
-}
-
-impl JumpFrame {
-    pub fn new(label: Option<String>, kind: FrameKind) -> Self {
-        Self {
-            label,
-            kind,
-            breaks: Vec::new(),
-            continues: Vec::new(),
-        }
     }
 }
 
@@ -338,15 +313,38 @@ pub fn assigned_narrowed_type(
     if ctx.loop_probe && matches!(ctx.arena.get(assigned), Type::Any | Type::Error) {
         return ctx.arena.never();
     }
+    // tsc's `getAssignmentReducedType`: a member stays when any part of the assigned value may
+    // be assigned to it, so a `string | number` value keeps both.
+    let parts = match ctx.arena.get(assigned) {
+        // An unmodelled part (`Error`) would keep every member.
+        Type::Union(parts) => parts
+            .iter()
+            .copied()
+            .filter(|&part| !matches!(ctx.arena.get(part), Type::Error))
+            .collect(),
+        _ => vec![assigned],
+    };
     let mut kept = Vec::with_capacity(members.len());
     for member in members {
-        if ctx.semantic().is_assignable(assigned, member) {
+        if parts
+            .iter()
+            .any(|&part| ctx.semantic().is_assignable(part, member))
+        {
             kept.push(member);
         }
     }
     if kept.is_empty() {
-        declared
+        return declared;
+    }
+    // tsc keeps the reduced type only when the whole value fits it (a rejected write does not
+    // narrow).
+    let reduced = ctx.arena.alloc_union(kept);
+    if parts
+        .iter()
+        .all(|&part| ctx.semantic().is_assignable(part, reduced))
+    {
+        reduced
     } else {
-        ctx.arena.alloc_union(kept)
+        declared
     }
 }

@@ -3,7 +3,7 @@
 use super::*;
 
 // What a call to a function that says `x is T` (or `asserts x is T`, or `asserts x`) tells
-// about its argument: the pair of overlays for the call being true or false. The argument
+// about its argument: the pair of narrowed states for the call being true or false. The argument
 // can be a variable, or a property of one (`animal.type`), which narrows the variable by
 // that property like a comparison with a literal does.
 //

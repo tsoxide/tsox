@@ -2036,6 +2036,17 @@ mod tests {
         arena.end_app_instantiation(overflow, &bindings);
     }
 
+    #[test]
+    fn resolving_a_declaration_drops_the_variance_read_before_its_body() {
+        let mut arena = TypeArena::new();
+        let declaration = arena.alloc_ref();
+        arena.variance_store(declaration, None);
+        assert!(arena.variance_cached(declaration).is_some());
+
+        arena.resolve_ref(declaration, arena.number());
+        assert!(arena.variance_cached(declaration).is_none());
+    }
+
     fn property(name: &str, type_id: TypeId, optional: bool) -> PropertyEntry {
         PropertyEntry {
             order: Default::default(),

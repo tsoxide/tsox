@@ -22,7 +22,6 @@ pub(in crate::bridge) use objects::contains_bigint_key;
 pub(in crate::bridge) mod spelling;
 mod truthiness;
 
-pub(super) use assignment::narrow_on_assignment;
 pub(crate) use assignment::resolve_assignment_target_type;
 pub(super) use elaborate::report_mismatch;
 pub(super) use excess::check_excess_properties;
@@ -110,7 +109,23 @@ pub fn infer_expression_type(
     scoping: &Scoping,
     ctx: &mut CheckContext<'_, '_>,
 ) -> TypeId {
+    ctx.inferred.note(expr.span());
+    // What narrowing may ask for again: a member read or a call, inferred with nothing
+    // expected of it.
+    let reusable = (ctx.keeps_results()
+        && ctx.contextual.is_none()
+        && !ctx.const_context
+        && matches!(
+            expr,
+            Expression::StaticMemberExpression(_)
+                | Expression::ComputedMemberExpression(_)
+                | Expression::CallExpression(_)
+        ))
+    .then(|| ctx.narrow.clone());
     let type_id = infer_expression_type_inner(expr, scoping, ctx);
+    if let Some(narrow) = reusable {
+        ctx.keep_result((expr.span().start, expr.span().end), type_id, narrow);
+    }
     // When someone asked what type is at an offset, an expression that holds it says what it
     // has. Inner expressions are typed first, so the innermost is the one kept.
     super::probe::offer(ctx, expr.span(), type_id);
@@ -315,7 +330,7 @@ fn infer_expression_type_inner(
                 && let Some(symbol_id) = super::narrow::resolve_symbol_id(ident, scoping)
                 && let Some(declared) = ctx.symbols.get(symbol_id)
             {
-                ctx.shadow_note_assignment(update.node_id.get().index() as u32, declared, result);
+                ctx.flow_note_assignment(update.node_id.get().index() as u32, declared, result);
             }
             result
         }

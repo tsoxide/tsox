@@ -18,5 +18,10 @@ await init();
 ```
 
 Each diagnostic has `severity`, `message`, `file_name` and one-based line and column
-positions in UTF-16 units. The package checks one source string; it has no module resolution.
-Use the command line or the language server for projects.
+positions in UTF-16 units.
+
+`TsoxChecker` checks one source string on its own, with no module resolution. For several
+files that import each other, use `TsoxProject`: it takes the files in memory (and optionally a
+`tsconfig.json` among them), resolves their imports as the command line does, and checks them
+incrementally. `cold: true` checks from nothing after every change instead, as `--cold` does on the
+command line.

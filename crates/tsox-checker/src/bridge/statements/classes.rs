@@ -48,7 +48,8 @@ pub(in crate::bridge) fn report_class_surface(
     if let Some(id) = &class.id
         && let Some(sym) = id.symbol_id.get()
     {
-        ctx.abstract_classes.entry(sym).or_insert(class.r#abstract);
+        ctx.abstract_classes
+            .get_or_insert_with(sym, || class.r#abstract);
     }
     if !class.r#abstract {
         for element in &class.body.body {

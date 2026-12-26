@@ -1198,11 +1198,10 @@ fn an_augmentation_reaches_a_transitive_importer() {
     }
 }
 
-// A project with more units than the cache's floor. Before the cache followed the project, the
-// units past 4096 were evicted and every check ran them again, so an edit that reaches one
-// unit still cost hundreds.
+// A project with many units. A cache smaller than the project evicted units that every check then
+// ran again, so an edit that reaches one unit still cost hundreds.
 #[test]
-fn a_project_past_the_cache_floor_keeps_every_unit_memoized() {
+fn a_large_project_keeps_every_unit_memoized() {
     const FILES: usize = 4300;
     let texts: Vec<(String, String)> = (0..FILES)
         .map(|n| {
@@ -1216,7 +1215,7 @@ fn a_project_past_the_cache_floor_keeps_every_unit_memoized() {
         .iter()
         .map(|(name, text)| (name.as_str(), text.as_str()))
         .collect();
-    let dir = Dir::new("past-floor", &files);
+    let dir = Dir::new("many-units", &files);
     let mut project = dir.open();
     assert!(project.unit_cache_capacity() >= FILES);
     project.check().unwrap();
@@ -1234,10 +1233,22 @@ fn a_project_past_the_cache_floor_keeps_every_unit_memoized() {
 }
 
 #[test]
-fn a_small_project_keeps_the_default_cache_size() {
+fn the_cache_size_follows_the_project() {
     let dir = chain();
-    let project = dir.open();
-    assert_eq!(project.unit_cache_capacity(), 4096);
+    let mut project = dir.open();
+    let small = project.unit_cache_capacity();
+    project.check().unwrap();
+    assert!(small >= project.stats().units_total * 2, "{small}");
+
+    let larger = Dir::new(
+        "larger",
+        &[
+            ("a.ts", "export const a = 1;\n"),
+            ("b.ts", "export const b = 2;\n"),
+        ],
+    );
+    let one = Dir::new("one", &[("a.ts", "export const a = 1;\n")]);
+    assert!(larger.open().unit_cache_capacity() > one.open().unit_cache_capacity());
 }
 
 // A limit the caller chose is theirs: a rebuilt graph does not size the cache over it.
@@ -1798,4 +1809,46 @@ fn every_way_a_unit_depends_on_another_file_is_seen_by_an_edit() {
         );
         let _ = after;
     }
+}
+
+// A package.json decides which file a package name means, so it is configuration.
+#[test]
+fn a_package_manifest_change_rebuilds_the_graph() {
+    let dir = Dir::new(
+        "manifest",
+        &[(
+            "a.ts",
+            "import { v } from 'pkg';\nexport const n: number = v;\n",
+        )],
+    );
+    fs::create_dir_all(dir.0.join("node_modules/pkg")).unwrap();
+    dir.write(
+        "node_modules/pkg/one.d.ts",
+        "export declare const v: number;\n",
+    );
+    dir.write(
+        "node_modules/pkg/two.d.ts",
+        "export declare const w: string;\n",
+    );
+    dir.write(
+        "node_modules/pkg/package.json",
+        r#"{ "name": "pkg", "types": "one.d.ts" }"#,
+    );
+    let mut project = dir.open();
+    let loaded = |project: &IncrementalProject, name: &str| {
+        let graph = project.graph();
+        let graph = graph.module_graph();
+        (0..graph.len() as u32)
+            .filter_map(|index| graph.files().path(tsox::FileId::new(index)))
+            .any(|path| path.ends_with(name))
+    };
+    assert_same_as_cold(&mut project, &dir);
+    assert!(loaded(&project, "one.d.ts") && !loaded(&project, "two.d.ts"));
+    dir.write(
+        "node_modules/pkg/package.json",
+        r#"{ "name": "pkg", "types": "two.d.ts" }"#,
+    );
+    assert!(project.files_changed());
+    assert_same_as_cold(&mut project, &dir);
+    assert!(loaded(&project, "two.d.ts") && !loaded(&project, "one.d.ts"));
 }

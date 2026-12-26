@@ -277,6 +277,41 @@ fn is_subtype_inner(
     {
         return is_subtype_inner(arena, sub_value, sup_value, seen, binders);
     }
+    // There is no symbol type here, so `keyof any` is `string | number`; an intersection with a
+    // `keyof` is not judged against it, as the symbol keys it may hold cannot be told apart.
+    // A mapped type over `any` likewise stands for keys (symbols among them) that are unknown.
+    if matches!(arena.get(sub), Type::Intersection(members)
+        if members.iter().any(|&member| matches!(arena.get(member), Type::Keyof(_))))
+        && matches!(arena.get(sup), Type::Union(members)
+            if members.iter().any(|&member| matches!(arena.get(member), Type::String))
+                && members.iter().any(|&member| matches!(arena.get(member), Type::Number)))
+    {
+        return true;
+    }
+    if matches!(arena.get(sub), Type::Object(_))
+        && matches!(arena.get(sup), Type::Mapped(mapped)
+            if matches!(arena.get(mapped.constraint), Type::Any))
+    {
+        return true;
+    }
+    // The other way round the empty body would miss every member, so a target that asks only
+    // for members a promise has (`PromiseLike<T>`, `{ then: unknown }`) accepts it.
+    if arena.is_promise(sub)
+        && !arena.is_promise(sup)
+        && let Type::Object(target) = arena.get(sup)
+        && target.properties.iter().any(|property| !property.optional)
+        && target.string_index.is_none()
+        && target.number_index.is_none()
+        && target.properties.iter().all(|property| {
+            property.optional
+                || matches!(
+                    &*property.name,
+                    "then" | "catch" | "finally" | "@@toStringTag"
+                )
+        })
+    {
+        return true;
+    }
     // A promise is an object with `then`: no primitive is one, though the body here is empty.
     if arena.is_promise(sup)
         && matches!(

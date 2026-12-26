@@ -190,9 +190,35 @@ pub(super) fn narrow_by_property_literals(
     arena.alloc_union(kept)
 }
 
+// The false branch of a discriminant test on a union already narrowed to one member: tsc removes
+// that member too, leaving `never`. A type declared as a single object is not narrowed this way.
+pub(super) fn narrow_out_by_property_literals(
+    arena: &mut TypeArena,
+    declared: Option<TypeId>,
+    current: TypeId,
+    property: &str,
+    literals: &[TypeId],
+) -> TypeId {
+    let declared_union = declared.is_some_and(|ty| union_members(arena, ty).is_some());
+    if declared_union
+        && let Type::Object(object) = arena.get(current)
+        && object
+            .properties
+            .iter()
+            .any(|entry| &*entry.name == property && literals.contains(&entry.type_id))
+    {
+        return arena.alloc_union(Vec::new());
+    }
+    narrow_by_property_literals(arena, current, property, literals, false)
+}
+
 pub(super) fn property_may_equal(arena: &TypeArena, candidate: TypeId, literal: TypeId) -> bool {
     if candidate == literal {
         return true;
+    }
+    // `{ type: `${string}_SUCCESS` }` tested against "FOO_SUCCESS": the pattern decides.
+    if matches!(arena.get(candidate), Type::Template(_)) {
+        return crate::subtyping::is_subtype(arena, literal, candidate);
     }
     // matches! rather than a match with `=> true` arms: every arm is a bare bool,
     // which clippy::match_like_matches_macro rejects under -D warnings.

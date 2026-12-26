@@ -649,7 +649,8 @@ fn check_index_signatures<'ast>(
             })
             .collect();
         for property in inherited.properties.iter() {
-            if declared.contains(&*property.name) {
+            // A symbol-named member is not covered by a string or number index.
+            if declared.contains(&*property.name) || property.name.starts_with("@@") {
                 continue;
             }
             let numeric = property.name.parse::<f64>().is_ok();

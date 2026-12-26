@@ -869,15 +869,6 @@ pub fn resolve_named_reference(
         }
         let arguments = bindings.iter().map(|&(_, bound)| bound).collect();
         let application = arena.alloc_app(slot, arguments, result);
-        // Recorded like a deferred application, so a later substitution that binds the
-        // arguments' own parameters (the `Item` of `Flatten<Item>`) re-expands the
-        // declaration rather than reusing this body, which still holds the infer variable.
-        arena.register_app_template(
-            application,
-            base,
-            bindings.iter().map(|(parameter, _)| *parameter).collect(),
-        );
-
         // Stored only here, inside `result != base`: an unchanged result
         // means `base` was still an unresolved Ref (a reference from inside
         // its own declaration), and remembering that would return the empty
@@ -911,13 +902,23 @@ fn parameter_bound_is_opaque(
     arena: &TypeArena,
     argument: TypeId,
 ) -> bool {
-    match arena.get(argument) {
-        Type::Array(element) => parameter_bound_is_opaque(namespace, arena, *element),
-        Type::GenericParameter(id, _, _) => {
-            namespace.has_declared_bound(*id)
-                || namespace.type_param_constraint(arena, *id).is_some()
+    // An alias that names itself through arrays (`type T<X> = T<X>[]`) makes a cycle with no
+    // parameter at its end. Each step is followed once; a repeat ends the walk as not opaque.
+    let mut visited: Vec<TypeId> = Vec::new();
+    let mut current = argument;
+    loop {
+        if visited.contains(&current) {
+            return false;
         }
-        _ => false,
+        visited.push(current);
+        match arena.get(current) {
+            Type::Array(element) => current = *element,
+            Type::GenericParameter(id, _, _) => {
+                return namespace.has_declared_bound(*id)
+                    || namespace.type_param_constraint(arena, *id).is_some();
+            }
+            _ => return false,
+        }
     }
 }
 

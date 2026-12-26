@@ -27,10 +27,10 @@ pub use tsox_base::standard_lib::{
 
 pub use check::{
     FileOutcome, FileReport, ImportReads, ProjectReport, check_project, check_project_bounded,
-    check_project_cancellable,
+    check_project_cancellable, set_worker_limit,
 };
 pub use config::{ConfigError, Json, ProjectConfig, parse_jsonc};
-pub use demand_dom::project_needs_dom_libraries;
+pub use demand_dom::{file_needs_dom_libraries, project_needs_dom_libraries};
 pub use discovery::{ModuleRequest, ModuleRequestKind, ModuleScan, scan_module_requests};
 pub use error::ModuleError;
 pub use graph::{ModuleEdge, ModuleGraph};

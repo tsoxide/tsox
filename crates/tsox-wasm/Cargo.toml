@@ -14,8 +14,7 @@ publish = false
 workspace = true
 
 # Build (see the wasm-release profile in the root Cargo.toml):
-#   cargo build --profile wasm-release -p tsox-wasm --target wasm32-unknown-unknown
-#   wasm-bindgen --target web --out-dir pkg target/wasm32-unknown-unknown/wasm-release/tsox_wasm.wasm
+#   bash scripts/build-wasm.sh   (builds the wasm-release profile and runs wasm-bindgen for Node and the web)
 [lib]
 crate-type = ["cdylib", "rlib"]
 

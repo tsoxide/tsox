@@ -235,12 +235,12 @@ fn logical(
             let (right_true, right_false) = narrow_condition(&logical.right, scoping, ctx);
             ctx.narrow = outer_narrow;
 
-            let mut true_overlay = left_true.clone();
-            true_overlay.extend(right_true);
+            let mut true_state = left_true.clone();
+            true_state.extend(right_true);
             let mut right_false_path = left_true;
             right_false_path.extend(right_false);
-            let false_overlay = join_states(&left_false, &right_false_path, &mut ctx.arena);
-            (true_overlay, false_overlay)
+            let false_state = join_states(&left_false, &right_false_path, &mut ctx.arena);
+            (true_state, false_state)
         }
         LogicalOperator::Or => {
             let (left_true, left_false) = narrow_condition(&logical.left, scoping, ctx);
@@ -249,12 +249,12 @@ fn logical(
             let (right_true, right_false) = narrow_condition(&logical.right, scoping, ctx);
             ctx.narrow = outer_narrow;
 
-            let mut false_overlay = left_false.clone();
-            false_overlay.extend(right_false);
+            let mut false_state = left_false.clone();
+            false_state.extend(right_false);
             let mut right_true_path = left_false;
             right_true_path.extend(right_true);
-            let true_overlay = join_states(&left_true, &right_true_path, &mut ctx.arena);
-            (true_overlay, false_overlay)
+            let true_state = join_states(&left_true, &right_true_path, &mut ctx.arena);
+            (true_state, false_state)
         }
         LogicalOperator::Coalesce => empty_pair(),
     })

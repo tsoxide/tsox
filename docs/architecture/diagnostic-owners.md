@@ -56,6 +56,7 @@ the message function that builds it, and the code areas that call that function 
 | TSR1208 | `ReferencedFileNotFound` | TS6053 | `referenced_file_not_found` | `tsox-checker/bridge/imports` |
 | TSR1209 | `UnresolvedNamespace` | TS2503 | `unresolved_namespace` | `tsox-checker/bridge/unresolved_names` |
 | TSR1210 | `PropertyDoesNotExistSuggestion` | TS2551 | `property_does_not_exist_suggestion` | `tsox-checker/bridge/expressions` |
+| TSR1237 | `UnresolvedNameSuggestion` | TS2552 | `unresolved_identifier_suggestion` | `tsox-checker/bridge/expressions` |
 | TSR1211 | `PropertyFromIndexSignature` | TS4111 | `property_from_index_signature` | `tsox-checker/bridge/expressions` |
 | TSR1212 | `ConversionMayBeMistake` | TS2352 | `conversion_may_be_mistake` | `tsox-checker/bridge/expressions` |
 | TSR1213 | `ComparisonNoOverlap` | TS2367 | `comparison_no_overlap` | `tsox-checker/bridge/expressions` |
@@ -242,11 +243,8 @@ the message function that builds it, and the code areas that call that function 
 | TSR9012 | `UnresolvableTypeAnnotation` | - | `unresolvable_type_annotation` | `tsox-checker/bridge/statements` |
 | TSR9013 | `UnresolvableDestructuringTypeAnnotation` | - | `unresolvable_destructuring_type_annotation` | `tsox-checker/bridge/statements` |
 | TSR9014 | `UnresolvableTypeParameterConstraint` | - | `unresolvable_type_parameter_constraint` | `tsox-checker/bridge/mod` |
-| TSR9015 | `FlowApproximated` | - | `flow_approximated` | `tsox-checker/bridge/statements` |
 | TSR9101 | `InternalCheckerError` | - | `internal_checker_error` | `tsox-checker/unit` |
 | TSR9102 | `NestingTooDeep` | - | `nesting_too_deep` | `tsox-checker/bridge/context`, `tsox-checker/bridge/expressions`, `tsox-checker/bridge/mod`, `tsox-checker/bridge/statements` |
-| TSR9201 | `FlowShadowDisagreement` | - | `flow_shadow_disagreement` | `tsox-checker/bridge/flow_shadow` |
-| TSR9202 | `FlowShadowRead` | - | `flow_shadow_read` | `tsox-checker/bridge/flow_shadow` |
 | TSR9301 | `EffectSummary` | - | `effect_summary` | `tsox-checker/bridge/experiments` |
 
 ## Backlog: conditions not yet checked (9000s)
@@ -269,7 +267,6 @@ Each is a place where tsox gives up with a warning instead of checking. Pick one
 | TSR9012 | `UnresolvableTypeAnnotation` | `tsox-checker/bridge/statements` |
 | TSR9013 | `UnresolvableDestructuringTypeAnnotation` | `tsox-checker/bridge/statements` |
 | TSR9014 | `UnresolvableTypeParameterConstraint` | `tsox-checker/bridge/mod` |
-| TSR9015 | `FlowApproximated` | `tsox-checker/bridge/statements` |
 
 ## Defined but never raised
 

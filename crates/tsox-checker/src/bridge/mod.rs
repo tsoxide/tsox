@@ -14,11 +14,13 @@ pub mod experiments;
 mod exports;
 mod expressions;
 pub mod flow;
-pub mod flow_shadow;
+pub mod flow_walk;
 mod implicit_any;
 mod imports;
+mod infer_count;
 #[cfg(feature = "inspect-analysis")]
 pub mod item_tree;
+mod journal;
 pub(crate) mod lazy;
 mod lib_declarations;
 mod model;
@@ -29,6 +31,7 @@ mod parse;
 mod passes;
 mod probe;
 pub mod reachability;
+mod speculate;
 mod statements;
 mod strict_mode_names;
 mod syntax_errors;
@@ -54,7 +57,8 @@ use crate::unit::CancelToken;
 use context::CheckContext;
 pub use exports::ExportTable;
 pub use exports::IncompleteReason;
-pub use probe::{ProbeRequest, ProbeState, TypeAtOffset};
+pub use infer_count::{InferSite, count_inferences, inference_counts, memo_counts};
+pub use probe::{ProbeRequest, ProbeState, TypeAtOffset, TypeTable};
 
 pub(crate) use parse::analyze;
 pub use parse::parse;
@@ -142,7 +146,7 @@ pub fn check_file(
     arena.clear();
     // The flow settings come from this file's options, so a thread that checks many files never
     // runs one file with another's settings.
-    flow_shadow::configure_for_current_thread(options.flow);
+    flow_walk::configure_for_current_thread(options.flow);
     // A cut recorded by an earlier unit on this thread is not this unit's.
     crate::stack_guard::take_cut();
     if cancel.is_some_and(CancelToken::is_cancelled) {
@@ -174,7 +178,7 @@ pub fn check_file(
     ctx.arena.set_nullish_everywhere(nullish);
     let bivariant = !ctx.option(crate::check_options::OptionField::StrictFunctionTypes);
     ctx.arena.set_bivariant_functions(bivariant);
-    ctx.probe = probe.map(|request| ProbeState::new(request.offset()));
+    ctx.probe = probe.map(ProbeState::new);
 
     declare_phase(&program, semantic.scoping(), &mut ctx);
     // The pass is left out only when asked for and only when nothing in the file can need it.
@@ -207,13 +211,8 @@ pub fn check_file(
         return Ok(None);
     }
     // The question about an offset is answered here, with the arena still holding the types.
-    if let (Some(request), Some(mut state)) = (probe, ctx.probe.take()) {
-        if let Some((span, text)) =
-            probe::declared_name(&semantic, &ctx.symbols, &ctx.arena, request.offset())
-        {
-            state.offer(span, text);
-        }
-        request.answer(state.into_answer());
+    if let (Some(request), Some(state)) = (probe, ctx.probe.take()) {
+        state.finish(request, &semantic, &ctx.symbols, &ctx.arena);
     }
     // Read the exports out before publish and before the arena goes back: they are
     // copied out of it, and it is cleared as soon as the unit ends. A check with no
@@ -288,19 +287,8 @@ pub fn check_file(
         }),
     );
 
-    // tsc lists a file's diagnostics by position, then length, then code, and reports one that
-    // two passes found only once (`sortAndDeduplicateDiagnostics`). The passes here run in their
-    // own order, so the list is put in tsc's.
-    diagnostics.sort_by_key(|d| {
-        (
-            d.start,
-            d.end.saturating_sub(d.start),
-            d.code.tsc_code().unwrap_or(0),
-        )
-    });
-    diagnostics.dedup_by(|b, a| {
-        a.start == b.start && a.end == b.end && a.code == b.code && a.message == b.message
-    });
+    // The passes here run in their own order.
+    tsox_base::diagnostics::sort_and_dedupe(&mut diagnostics);
 
     *arena = ctx.arena;
     exports.options_read = ctx.options_read.get();
@@ -370,20 +358,20 @@ fn bodies_phase<'ast>(
     let scoping = semantic.scoping();
     unreachable_code::analyze_flow(program, scoping, ctx);
     // Declaration files hold nothing a read could be narrowed in.
-    ctx.shadow = if ctx.file_name.ends_with(".d.ts")
+    ctx.flow_walk = if ctx.file_name.ends_with(".d.ts")
         || ctx.file_name.ends_with(".d.mts")
         || ctx.file_name.ends_with(".d.cts")
     {
         None
     } else {
-        flow_shadow::FlowShadow::new(program, semantic).map(Box::new)
+        flow_walk::FlowWalk::new(program, semantic).map(Box::new)
     };
     narrow::collect_method_guards(program, ctx);
     narrow::collect_inferred_guards(program, scoping, ctx);
     ctx.lazy.collect(program);
     statements::check_top_level(program, scoping, ctx);
-    if let Some(shadow) = ctx.shadow.take() {
-        shadow.report(ctx, scoping);
+    if let Some(flow_walk) = ctx.flow_walk.take() {
+        flow_walk.finish();
     }
     if ctx.cancelled {
         return;
@@ -396,18 +384,32 @@ fn bodies_phase<'ast>(
 // Whether a type argument's violation is reported: see the loop above.
 fn type_argument_is_judged(ctx: &CheckContext<'_, '_>, actual: crate::arena::TypeId) -> bool {
     use crate::types::Type;
-    match ctx.arena.get(actual) {
-        Type::Conditional(_)
-        | Type::Mapped(_)
-        | Type::IndexedAccess(..)
-        | Type::Error
-        | Type::Keyof(_)
-        | Type::Variadic(_) => false,
-        Type::GenericParameter(id, _, _) => {
-            *id != crate::types::polymorphic_this_id() && !ctx.namespace.is_infer_type_param(*id)
+    // An alias that names itself through arrays (`type T<X> = T<X>[]`) makes a cycle of
+    // arrays. Each step is followed once; a repeat is not judged, so nothing is reported.
+    let mut visited: Vec<crate::arena::TypeId> = Vec::new();
+    let mut current = actual;
+    loop {
+        if visited.contains(&current) {
+            return false;
         }
-        Type::Array(element) => type_argument_is_judged(ctx, *element),
-        _ => !crate::semantic::GenericSolver::contains_type_param(&ctx.arena, actual),
+        visited.push(current);
+        match ctx.arena.get(current) {
+            Type::Conditional(_)
+            | Type::Mapped(_)
+            | Type::IndexedAccess(..)
+            | Type::Error
+            | Type::Keyof(_)
+            | Type::Variadic(_) => return false,
+            // An application that reads as a bare parameter (`ReturnType<typeof f>` left at its
+            // `infer R`) was not decided, so there is no argument to judge.
+            Type::GenericParameter(..) if ctx.arena.app_parts(current).is_some() => return false,
+            Type::GenericParameter(id, _, _) => {
+                return *id != crate::types::polymorphic_this_id()
+                    && !ctx.namespace.is_infer_type_param(*id);
+            }
+            Type::Array(element) => current = *element,
+            _ => return !crate::semantic::GenericSolver::contains_type_param(&ctx.arena, current),
+        }
     }
 }
 
@@ -562,14 +564,9 @@ fn publish(ctx: &mut CheckContext<'_, '_>) -> (Vec<Diagnostic>, CheckMetrics) {
         "check complete"
     );
 
-    // tsc reports in source order. Checking is not in source order (declarations are
-    // resolved ahead of bodies, and a call reports its own error before its arguments'),
-    // so the list is put in order here: by start, then code, then message (LLD 8.1), so
-    // two diagnostics at one position come out in the same order however they were found.
+    // Checking is not in source order: declarations are resolved ahead of bodies.
     let mut diagnostics = std::mem::take(&mut ctx.diagnostics);
-    diagnostics.sort_by(|a, b| {
-        (a.start, a.code.as_str(), &a.message).cmp(&(b.start, b.code.as_str(), &b.message))
-    });
+    tsox_base::diagnostics::sort_and_dedupe(&mut diagnostics);
     (diagnostics, metrics)
 }
 

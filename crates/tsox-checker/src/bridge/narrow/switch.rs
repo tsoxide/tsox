@@ -3,7 +3,7 @@
 use super::*;
 
 // The discriminant shapes a `switch` can narrow on: `kind`, `shape.kind` (the
-// discriminated-union form) and `typeof x`. The narrowing overlay is keyed by a
+// discriminated-union form) and `typeof x`. The narrowing state is keyed by a
 // single symbol, so a discriminant that does not resolve to one (a call, an index,
 // a longer chain) has nowhere to record a result and narrows nothing.
 pub enum SwitchDiscriminant {
@@ -199,8 +199,14 @@ pub(super) fn narrow_switch_default_inner(
             let Some(current) = current_type(ctx, *symbol_id) else {
                 return NarrowState::new();
             };
-            let narrowed =
-                narrow_by_property_literals(&mut ctx.arena, current, property, &literals, false);
+            let declared = ctx.symbols.get(*symbol_id);
+            let narrowed = narrow_out_by_property_literals(
+                &mut ctx.arena,
+                declared,
+                current,
+                property,
+                &literals,
+            );
             NarrowState::from_single(*symbol_id, narrowed)
         }
         SwitchDiscriminant::Typeof(symbol_id) => {
@@ -350,33 +356,4 @@ pub fn without_repeated_tags<'a, 'ast>(
         }
     }
     kept
-}
-
-// The symbol a switch narrows by whole, when it is a plain variable (`switch (x)`, `switch
-// (typeof x)`). A property discriminant narrows its object and is not carried here.
-pub fn discriminant_symbol(discriminant: &SwitchDiscriminant) -> Option<SymbolId> {
-    match discriminant {
-        SwitchDiscriminant::Identifier(symbol_id) | SwitchDiscriminant::Typeof(symbol_id) => {
-            Some(*symbol_id)
-        }
-        SwitchDiscriminant::Property(..) | SwitchDiscriminant::True => None,
-    }
-}
-
-// The entry state of a clause reached by falling through from the one before it, as the union of
-// what its own labels narrow the symbol to (`direct`) and what the earlier clause carried in
-// (`carried`). `None` when the symbol has no type to union with.
-pub fn carried_entry(
-    ctx: &mut CheckContext<'_, '_>,
-    symbol_id: SymbolId,
-    direct: &NarrowState,
-    carried: &NarrowState,
-) -> Option<NarrowState> {
-    let outer = current_type(ctx, symbol_id)?;
-    let direct_type = direct.get(symbol_id).unwrap_or(outer);
-    let carried_type = carried.get(symbol_id).unwrap_or(outer);
-    let merged = ctx.arena.alloc_union(vec![direct_type, carried_type]);
-    let mut entering = direct.clone();
-    entering.extend(NarrowState::from_single(symbol_id, merged));
-    Some(entering)
 }

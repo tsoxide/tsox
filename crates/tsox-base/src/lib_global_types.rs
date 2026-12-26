@@ -2,6 +2,10 @@
 // library files by `build.rs`. Sorted so lookups can binary-search.
 include!(concat!(env!("OUT_DIR"), "/lib_global_types.rs"));
 
+pub fn lib_global_type_names() -> &'static [&'static str] {
+    LIB_GLOBAL_TYPES
+}
+
 // True when `name` is a type the standard library provides without any declaration in
 // the file. tsox does not model these yet, so a reference to one is an unsupported
 // type, not a missing name.

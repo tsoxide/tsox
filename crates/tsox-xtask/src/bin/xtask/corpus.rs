@@ -650,14 +650,19 @@ impl Counts {
 }
 
 fn status_markdown(tag: &str) -> Result<String, String> {
-    let (mut files, mut matched) = (0u64, 0u64);
+    // One test of TypeScript's suite, however many files it splits into: it agrees only when
+    // all of them do.
+    let mut tests: BTreeMap<String, bool> = BTreeMap::new();
     let (mut exact, mut gap, mut fp, mut other) = (0u64, 0u64, 0u64, 0u64);
     let (mut fp_codes, mut gap_codes) = (Counts::default(), Counts::default());
     let code_of = |d: &String| d.split(' ').next().unwrap_or("").to_string();
     for part in part_names(tag) {
-        for entry in read_part(tag, &part)?.values() {
-            files += 1;
-            matched += (entry.v == "MATCH") as u64;
+        for (name, entry) in &read_part(tag, &part)? {
+            let test = match name.split_once('/') {
+                Some((case, _)) => case,
+                None => name,
+            };
+            *tests.entry(test.to_string()).or_insert(true) &= entry.v == "MATCH";
             for l in &entry.lines {
                 match l.result.as_str() {
                     "exact" => exact += 1,
@@ -674,13 +679,15 @@ fn status_markdown(tag: &str) -> Result<String, String> {
             }
         }
     }
+    let files = tests.len() as u64;
+    let matched = tests.values().filter(|all| **all).count() as u64;
     if files == 0 {
         return Err(format!("no map for {tag}"));
     }
     let total = exact + gap + fp + other;
     Ok(format!(
         "| | |\n| --- | --- |\n\
-         | Files where tsox and tsc agree exactly | **{} of {}** ({:.1}%) |\n\
+         | Tests where tsox and tsc agree exactly | **{} of {}** ({:.1}%) |\n\
          | Lines with a diagnostic from either side | {}, of which {} agree |\n\
          | Gaps (tsc reports, tsox misses) | {} lines; most often {} |\n\
          | False positives (tsox reports, tsc does not) | {} lines; most often {} |\n\

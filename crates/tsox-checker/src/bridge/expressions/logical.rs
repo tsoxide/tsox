@@ -345,5 +345,17 @@ pub(super) fn infer_non_null_expression_type(
         ctx.arena.alloc_union(vec![context, null, undefined])
     });
     let inner = infer_expression_type(&non_null.expression, scoping, ctx);
-    narrow_to_non_nullish(&mut ctx.arena, inner)
+    let result = narrow_to_non_nullish(&mut ctx.arena, inner);
+    // tsc's `getFlowTypeOfReference`: a variable narrowed to only `null` or `undefined` and
+    // then asserted non-null reads as its declared type, not as `never`.
+    let never = ctx.arena.never();
+    if result == never
+        && inner != never
+        && let oxc_ast::ast::Expression::Identifier(ident) = &non_null.expression
+        && let Some(symbol_id) = super::super::narrow::resolve_symbol_id(ident, scoping)
+        && let Some(declared) = ctx.symbols.get(symbol_id)
+    {
+        return narrow_to_non_nullish(&mut ctx.arena, declared);
+    }
+    result
 }

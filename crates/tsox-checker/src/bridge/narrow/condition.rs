@@ -148,13 +148,78 @@ pub(super) fn path_ref(expr: &Expression, scoping: &Scoping) -> Option<PathRef> 
 pub fn narrowed_member_type(
     member: &StaticMemberExpression,
     scoping: &Scoping,
-    ctx: &CheckContext<'_, '_>,
+    ctx: &mut CheckContext<'_, '_>,
 ) -> Option<TypeId> {
+    if let Some(walked) = walked_member_type(member, scoping, ctx) {
+        return walked;
+    }
+    // Outside the walk (which seeds its own state) only the walk answers a variable's path.
+    if ctx.flow_walk.is_some() && root_node(member).is_some() {
+        return None;
+    }
     if !ctx.narrow.has_paths() {
         return None;
     }
     let target = path_of_member(member, scoping)?;
     ctx.narrow.get_path(target.symbol_id, &target.path)
+}
+
+// The node an access chain starts from: a variable or `this`.
+fn root_node(member: &StaticMemberExpression) -> Option<u32> {
+    let mut object = &member.object;
+    loop {
+        match object {
+            Expression::StaticMemberExpression(inner) => object = &inner.object,
+            Expression::ParenthesizedExpression(inner) => object = &inner.expression,
+            Expression::Identifier(ident) => return Some(ident.node_id.get().index() as u32),
+            Expression::ThisExpression(this) => return Some(this.node_id.get().index() as u32),
+            _ => return None,
+        }
+    }
+}
+
+// The flow walk's answer for `a.b`, when it has one and it differs from the declared type.
+fn walked_member_type(
+    member: &StaticMemberExpression,
+    scoping: &Scoping,
+    ctx: &mut CheckContext<'_, '_>,
+) -> Option<Option<TypeId>> {
+    let Some(target) = path_of_member(member, scoping) else {
+        return None;
+    };
+    let Some(root_node) = root_node(member) else {
+        return None;
+    };
+    if ctx.flow_walk.is_none() {
+        return None;
+    }
+    let mark = ctx.diagnostics.len();
+    let mut bare = ctx.narrow.clone();
+    bare.remove_paths_of(target.symbol_id);
+    let saved = std::mem::replace(&mut ctx.narrow, bare);
+    let object = super::super::expressions::infer_expression_type(&member.object, scoping, ctx);
+    let declared = super::super::expressions::infer_member_access_type(
+        object,
+        &member.property.name,
+        member.property.span,
+        ctx,
+    );
+    ctx.narrow = saved;
+    ctx.diagnostics.truncate(mark);
+    let Some(mut flow) = ctx.flow_walk.take() else {
+        return None;
+    };
+    let walked = flow.on_path_read(
+        ctx,
+        scoping,
+        root_node,
+        target.symbol_id,
+        target.symbol_id,
+        &target.path,
+        declared,
+    );
+    ctx.flow_walk = Some(flow);
+    walked.map(|ty| (!ctx.arena.structurally_equal(ty, declared)).then_some(ty))
 }
 
 // `typeof a.b === "string"`, `a.b === null`, `a.b !== undefined`, `a.b === "x"` and the
@@ -261,7 +326,7 @@ pub(super) fn by_path(
     narrow: impl Fn(&mut TypeArena, TypeId, bool) -> TypeId,
 ) -> (NarrowState, NarrowState) {
     let mark = ctx.diagnostics.len();
-    let current = crate::bridge::expressions::infer_expression_type(expr, scoping, ctx);
+    let current = ctx.reread(expr, scoping);
     ctx.diagnostics.truncate(mark);
     // A gap in this checker's model of the property would otherwise turn into errors on
     // the source, as the instanceof comment above describes.

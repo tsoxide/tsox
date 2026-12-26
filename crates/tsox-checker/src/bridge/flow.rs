@@ -1,22 +1,23 @@
 // The flow graph of a file: for every function body (and the top level), the sequence of
 // events that decide what a name's type is at a point, as arena-free data.
 //
-// Problem: narrowing is done by a forward walk over the statements that carries an overlay
-// of narrowed types (bridge::narrow). It is eager and depends on checking order, it
-// approximates try/finally, labeled jumps and switch fallthrough, and it cannot answer "what
-// is the type of this reference" without having walked everything before it. oxc already
-// builds a control-flow graph, but it records only block structure: the edges are not
-// labeled true or false, the right operand of `&&` has no instruction, and assignments and
-// switch clauses are not marked.
-// Picked: the hybrid in docs/architecture/flow.md. oxc_cfg supplies the skeleton: blocks,
+// Narrowing is answered by walking this graph backwards from each reference. A forward walk
+// over the statements, carrying a state of narrowed types, depends on checking order,
+// approximates try/finally, labeled jumps and switch fallthrough, and cannot answer what a
+// reference's type is without having walked everything before it. oxc already builds a
+// control-flow graph, but it records only block structure: the edges are not labeled true or
+// false, the right operand of `&&` has no instruction, and assignments and switch clauses are
+// not marked.
+//
+// The design is the hybrid in docs/architecture/flow.md. oxc_cfg supplies the skeleton: blocks,
 // edges, loops (`Backedge`), try/catch/finally (`Finalize`, explicit `Error`), reachability,
 // and the node-to-block map. One pass over the AST supplies what the skeleton lacks: which
 // successor is the true or the false one, assignments, switch clauses. The result is a table
 // of flow nodes in the shape tsc's binder produces (Start, Join, LoopHead, Assign,
 // Condition, Clause), so a reference's type can later be found by walking antecedents
 // backwards and lazily, one reference at a time.
-// Cost: this is a table only; nothing reads it for narrowing yet (F2 of the plan runs the
-// new resolver beside the old overlay before anything is replaced).
+// The backward walk over this table (bridge::flow_walk) is the only answer to a read's
+// narrowed type.
 //
 // Gaps, on purpose, until a phase needs them: optional chains do not split the graph;
 // class property initializers and static blocks have no body of their own; a call is not
@@ -33,7 +34,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use oxc_ast::{
     AstKind,
-    ast::{AssignmentTarget, ClassType, Expression, FunctionType, LogicalOperator, Program},
+    ast::{
+        AssignmentTarget, ClassType, Expression, FunctionType, LogicalOperator, Program,
+        SimpleAssignmentTarget,
+    },
 };
 use oxc_cfg::{
     BlockNodeId, ControlFlowGraph, EdgeType, ErrorEdgeKind, InstructionKind,
@@ -185,6 +189,10 @@ pub struct Assignment {
     pub at: ExprRef,
 }
 
+/// The number `this` goes by where a symbol's index is expected: one the scope tree never
+/// hands out.
+pub const THIS_SYMBOL: u32 = u32::MAX - 1;
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum AssignTarget {
     Symbol {
@@ -318,6 +326,8 @@ struct ByBlock {
     /// Function-like nodes, under the block of their parent, in node order.
     closures: HashMap<Block, Vec<NodeId>>,
     reads: HashMap<Block, Vec<oxc_semantic::ReferenceId>>,
+    // `this` is no reference, and a narrowed `this.x` is read through it.
+    thises: HashMap<Block, Vec<NodeId>>,
     writes: HashMap<Block, Vec<oxc_semantic::ReferenceId>>,
 }
 
@@ -394,11 +404,15 @@ impl<'s, 'a> Builder<'s, 'a> {
             match node.kind() {
                 AstKind::VariableDeclarator(_)
                 | AstKind::ExpressionStatement(_)
-                | AstKind::AssignmentExpression(_) => {
+                | AstKind::AssignmentExpression(_)
+                | AstKind::UpdateExpression(_) => {
                     by.event_nodes
                         .entry(self.block_of(id))
                         .or_default()
                         .push(id);
+                }
+                AstKind::ThisExpression(_) => {
+                    by.thises.entry(self.block_of(id)).or_default().push(id);
                 }
                 AstKind::ArrowFunctionExpression(_) | AstKind::Function(_) => {
                     let parent = nodes.parent_id(id);
@@ -1175,40 +1189,55 @@ impl<'s, 'a> Builder<'s, 'a> {
                         );
                     }
                 }
-                AstKind::AssignmentExpression(assign) => {
-                    // `a.b.c = v`: the root name is only read, so no write reference says so.
-                    if let AssignmentTarget::StaticMemberExpression(member) = &assign.left {
-                        let mut path = vec![member.property.name.to_string()];
-                        let mut object = &member.object;
-                        let root_ident = loop {
-                            match object {
-                                Expression::StaticMemberExpression(inner) => {
-                                    path.push(inner.property.name.to_string());
-                                    object = &inner.object;
-                                }
-                                Expression::Identifier(id) => break Some(id),
-                                _ => break None,
+                // `a.b.c = v` and `a.b.c++`: the root name is only read, so no write reference
+                // says so.
+                kind @ (AstKind::AssignmentExpression(_) | AstKind::UpdateExpression(_)) => {
+                    let (member, span) = match kind {
+                        AstKind::AssignmentExpression(assign) => match &assign.left {
+                            AssignmentTarget::StaticMemberExpression(member) => {
+                                (member, assign.span)
                             }
-                        };
-                        if let Some(ident) = root_ident
-                            && let Some(symbol) =
-                                scoping.get_reference(ident.reference_id()).symbol_id()
-                        {
-                            path.reverse();
-                            let block = self.end_block(assign.span, start_block, within);
-                            push(
-                                block,
-                                assign.span.end,
-                                Assignment {
-                                    target: AssignTarget::Member {
-                                        symbol: symbol.index() as u32,
-                                        name: ident.name.to_string(),
-                                        path,
-                                    },
-                                    at: self.rel(root, id),
-                                },
-                            );
+                            _ => continue,
+                        },
+                        AstKind::UpdateExpression(update) => match &update.argument {
+                            SimpleAssignmentTarget::StaticMemberExpression(member) => {
+                                (member, update.span)
+                            }
+                            _ => continue,
+                        },
+                        _ => continue,
+                    };
+                    let mut path = vec![member.property.name.to_string()];
+                    let mut object = &member.object;
+                    let base = loop {
+                        match object {
+                            Expression::StaticMemberExpression(inner) => {
+                                path.push(inner.property.name.to_string());
+                                object = &inner.object;
+                            }
+                            Expression::Identifier(id) => {
+                                break scoping
+                                    .get_reference(id.reference_id())
+                                    .symbol_id()
+                                    .map(|s| (s.index() as u32, id.name.to_string()));
+                            }
+                            Expression::ThisExpression(_) => {
+                                break Some((THIS_SYMBOL, "this".to_string()));
+                            }
+                            _ => break None,
                         }
+                    };
+                    if let Some((symbol, name)) = base {
+                        path.reverse();
+                        let block = self.end_block(span, start_block, within);
+                        push(
+                            block,
+                            span.end,
+                            Assignment {
+                                target: AssignTarget::Member { symbol, name, path },
+                                at: self.rel(root, id),
+                            },
+                        );
                     }
                 }
                 _ => {}
@@ -1299,6 +1328,20 @@ impl<'s, 'a> Builder<'s, 'a> {
             out.push(ReferenceFlow {
                 node: self.rel(root, node),
                 symbol: symbol.index() as u32,
+                flow,
+            });
+        }
+        for node in gather(&self.by_block.thises, within, |n| n.index()) {
+            let block = self.block_of(node);
+            let at = self.sem.nodes().kind(node).span().start;
+            let flow = event_nodes
+                .get(&block)
+                .and_then(|list| list.iter().rev().find(|(pos, _)| *pos <= at))
+                .map(|(_, flow)| *flow)
+                .unwrap_or(entry_of[&block]);
+            out.push(ReferenceFlow {
+                node: self.rel(root, node),
+                symbol: THIS_SYMBOL,
                 flow,
             });
         }

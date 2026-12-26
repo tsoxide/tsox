@@ -70,6 +70,7 @@ pub enum DiagnosticCode {
     UnresolvedNamespace,
     PropertyDoesNotExist,
     PropertyDoesNotExistSuggestion,
+    UnresolvedNameSuggestion,
     PropertyNeedsNewerLib,
     PropertyFromIndexSignature,
     ConversionMayBeMistake,
@@ -251,6 +252,8 @@ pub enum DiagnosticCode {
     SideEffectImportNotFound,
     IdentifierOfTypeUnknown,
     FunctionImplementationMissing,
+    OverloadMustBeStatic,
+    OverloadMustNotBeStatic,
     BinaryFile,
     UnicodeEscapeOutOfRange,
     UnicodeEscapeUnterminated,
@@ -294,13 +297,10 @@ pub enum DiagnosticCode {
     UnresolvableTypeAnnotation,
     UnresolvableDestructuringTypeAnnotation,
     UnresolvableTypeParameterConstraint,
-    FlowApproximated,
 
     // 9100s: the checker itself failed (no tsc counterpart)
     InternalCheckerError,
     NestingTooDeep,
-    FlowShadowDisagreement,
-    FlowShadowRead,
     /// Call effects of a function, reported by the effects layer (the `effects` option).
     EffectSummary,
 }
@@ -356,6 +356,7 @@ impl DiagnosticCode {
             UnresolvedNamespace => "TSR1209",
             PropertyDoesNotExist => "TSR1202",
             PropertyDoesNotExistSuggestion => "TSR1210",
+            UnresolvedNameSuggestion => "TSR1237",
             PropertyNeedsNewerLib => "TSR1218",
             PropertyFromIndexSignature => "TSR1211",
             ConversionMayBeMistake => "TSR1212",
@@ -520,6 +521,8 @@ impl DiagnosticCode {
             SideEffectImportNotFound => "TSR3112",
             IdentifierOfTypeUnknown => "TSR3113",
             FunctionImplementationMissing => "TSR3114",
+            OverloadMustBeStatic => "TSR3115",
+            OverloadMustNotBeStatic => "TSR3116",
             BinaryFile => "TSR3101",
             UnicodeEscapeOutOfRange => "TSR3097",
             UnicodeEscapeUnterminated => "TSR3098",
@@ -556,11 +559,8 @@ impl DiagnosticCode {
             UnresolvableTypeAnnotation => "TSR9012",
             UnresolvableDestructuringTypeAnnotation => "TSR9013",
             UnresolvableTypeParameterConstraint => "TSR9014",
-            FlowApproximated => "TSR9015",
             InternalCheckerError => "TSR9101",
             NestingTooDeep => "TSR9102",
-            FlowShadowDisagreement => "TSR9201",
-            FlowShadowRead => "TSR9202",
             EffectSummary => "TSR9301",
         }
     }
@@ -623,6 +623,7 @@ impl DiagnosticCode {
             UnresolvedNamespace => 2503,
             PropertyDoesNotExist => 2339,
             PropertyDoesNotExistSuggestion => 2551,
+            UnresolvedNameSuggestion => 2552,
             PropertyNeedsNewerLib => 2550,
             PropertyFromIndexSignature => 4111,
             ConversionMayBeMistake => 2352,
@@ -749,6 +750,8 @@ impl DiagnosticCode {
             SideEffectImportNotFound => 2882,
             IdentifierOfTypeUnknown => 18046,
             FunctionImplementationMissing => 2391,
+            OverloadMustBeStatic => 2387,
+            OverloadMustNotBeStatic => 2388,
             BinaryFile => 1490,
             UnicodeEscapeOutOfRange => 1198,
             UnicodeEscapeUnterminated => 1199,
@@ -822,11 +825,8 @@ impl DiagnosticCode {
             | UnresolvableTypeAnnotation
             | UnresolvableDestructuringTypeAnnotation
             | UnresolvableTypeParameterConstraint
-            | FlowApproximated
             | InternalCheckerError
             | NestingTooDeep
-            | FlowShadowDisagreement
-            | FlowShadowRead
             | EffectSummary => return None,
         })
     }

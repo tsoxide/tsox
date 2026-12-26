@@ -33,7 +33,7 @@ fn the_partially_bound_library_names_are_the_listed_ones() {
         .arg("--no-lib-cache")
         // The listed names are what the batch driver binds on demand; the query layer binds every
         // selected library eagerly and lists more.
-        .arg("--no-incremental")
+        .arg("--cold")
         .env("TSOX_DUMP_GLOBALS", "1")
         .output()
         .unwrap();

@@ -275,3 +275,18 @@ fn type_allows_unassigned_read(
 fn is_declaration_file(file_name: &str) -> bool {
     file_name.ends_with(".d.ts") || file_name.ends_with(".d.mts") || file_name.ends_with(".d.cts")
 }
+
+impl CheckContext<'_, '_> {
+    // Whether the read at `span` is one TS2454 will be reported for.
+    pub(super) fn used_before_assigned(&self, symbol: oxc_semantic::SymbolId, span: oxc_span::Span) -> bool {
+        self.option(crate::check_options::OptionField::StrictNullChecks)
+            && self.flow.unassigned.iter().any(|read| {
+                read.span == span
+                    && read.symbol == symbol
+                    && self
+                        .symbols
+                        .get(symbol)
+                        .is_some_and(|declared| !type_allows_unassigned_read(&self.arena, declared))
+            })
+    }
+}

@@ -1,9 +1,10 @@
 # The corpus map
 
 tsox is measured against TypeScript's own test suite: every case of
-`tests/cases/compiler` and `tests/cases/conformance` at the release tag **v6.0.3**. That is 10,083
-single-file cases in 21 parts of 500 (`part-01` … `part-21`), and 2,313 multi-file or `.tsx` cases in 10
-project parts of 250 (`part-p01` … `part-p10`), 14,274 checked files in all. The suite is not stored in this repository. It is fetched by tag, and what tsc and
+`tests/cases/compiler` and `tests/cases/conformance` at the release tag **v6.0.3**: 12,404 test files. The 8 in
+`tests/corpus/known-crashers.txt` are left out, leaving 10,083 single-file tests in 21 parts of 500
+(`part-01` … `part-21`) and 2,313 multi-file or `.tsx` tests in 10 project parts of 250 (`part-p01` …
+`part-p10`). 257 of those hold no TypeScript file, so 12,139 tests are compared. The suite is not stored in this repository. It is fetched by tag, and what tsc and
 tsox say about every file is recorded as data, so a change is checked in seconds instead of by running
 tsc over 10,000 files again.
 

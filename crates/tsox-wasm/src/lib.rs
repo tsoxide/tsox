@@ -2,7 +2,7 @@ use wasm_bindgen::prelude::*;
 
 mod project;
 
-use tsox::{CheckOptions, Diagnostic, LineIndex, Severity, TypeChecker as CoreChecker};
+use tsox::{Diagnostic, LineIndex, Severity};
 
 // Positions here are converted with line_col_utf16, not the utf8 variant used for
 // CLI output, since this struct is serialized to JavaScript, and JS strings (and
@@ -29,6 +29,15 @@ pub struct WasmDiagnostic {
 }
 
 impl WasmDiagnostic {
+    fn rename(&mut self, from: &str, to: &str) {
+        if let Some(rest) = self.text.strip_prefix(from) {
+            self.text = format!("{to}{rest}");
+        }
+        if self.file_name == from {
+            self.file_name = to.to_string();
+        }
+    }
+
     #[cfg(test)]
     fn message(&self) -> &str {
         &self.message
@@ -71,29 +80,9 @@ pub fn init_panic_hook() {
     console_error_panic_hook::set_once();
 }
 
-// The compiler options a browser caller may set, with tsconfig's names. Each field is optional,
-// and an unset one follows what tsconfig does: a `strict` flag turns on the strict family unless
-// that family member is set explicitly, and the flags that `strict` does not imply stay off
-// unless set. A key that is not one of these, or a value that is not a boolean, is an error, so a
-// typo does not silently check under other options.
-#[derive(Default)]
-pub struct WasmCompilerOptions {
-    strict: Option<bool>,
-    no_implicit_any: Option<bool>,
-    strict_null_checks: Option<bool>,
-    strict_function_types: Option<bool>,
-    strict_bind_call_apply: Option<bool>,
-    strict_property_initialization: Option<bool>,
-    use_unknown_in_catch_variables: Option<bool>,
-    no_unchecked_indexed_access: Option<bool>,
-    exact_optional_property_types: Option<bool>,
-    no_implicit_override: Option<bool>,
-    no_implicit_returns: Option<bool>,
-    no_fallthrough_cases_in_switch: Option<bool>,
-    no_property_access_from_index_signature: Option<bool>,
-    experimental_decorators: Option<bool>,
-}
-
+// The compiler options a browser caller of `checkSource` may set, with tsconfig's names. They are
+// handed to the project as a `compilerOptions` object, so they mean what they mean there. A key
+// that is not one of these is an error, so a typo does not silently check under other options.
 const OPTION_NAMES: &[&str] = &[
     "strict",
     "noImplicitAny",
@@ -111,66 +100,19 @@ const OPTION_NAMES: &[&str] = &[
     "experimentalDecorators",
 ];
 
-impl WasmCompilerOptions {
-    fn from_map(map: &std::collections::BTreeMap<String, bool>) -> Result<Self, String> {
-        if let Some(unknown) = map.keys().find(|key| !OPTION_NAMES.contains(&key.as_str())) {
-            return Err(format!(
-                "unknown compiler option `{unknown}`; known options: {}",
-                OPTION_NAMES.join(", ")
-            ));
-        }
-        let get = |name: &str| map.get(name).copied();
-        Ok(Self {
-            strict: get("strict"),
-            no_implicit_any: get("noImplicitAny"),
-            strict_null_checks: get("strictNullChecks"),
-            strict_function_types: get("strictFunctionTypes"),
-            strict_bind_call_apply: get("strictBindCallApply"),
-            strict_property_initialization: get("strictPropertyInitialization"),
-            use_unknown_in_catch_variables: get("useUnknownInCatchVariables"),
-            no_unchecked_indexed_access: get("noUncheckedIndexedAccess"),
-            exact_optional_property_types: get("exactOptionalPropertyTypes"),
-            no_implicit_override: get("noImplicitOverride"),
-            no_implicit_returns: get("noImplicitReturns"),
-            no_fallthrough_cases_in_switch: get("noFallthroughCasesInSwitch"),
-            no_property_access_from_index_signature: get("noPropertyAccessFromIndexSignature"),
-            experimental_decorators: get("experimentalDecorators"),
-        })
-    }
-
-    fn to_check_options(&self) -> CheckOptions {
-        let strict = self.strict.unwrap_or(false);
-        let family = |set: Option<bool>| set.unwrap_or(strict);
-        CheckOptions {
-            strict,
-            no_implicit_any: family(self.no_implicit_any),
-            no_implicit_this: strict,
-            strict_null_checks: family(self.strict_null_checks),
-            strict_function_types: family(self.strict_function_types),
-            strict_bind_call_apply: family(self.strict_bind_call_apply),
-            strict_property_initialization: family(self.strict_property_initialization),
-            always_strict: strict,
-            strict_builtin_iterator_return: strict,
-            use_unknown_in_catch_variables: family(self.use_unknown_in_catch_variables),
-            no_unchecked_indexed_access: self.no_unchecked_indexed_access.unwrap_or(false),
-            exact_optional_property_types: self.exact_optional_property_types.unwrap_or(false),
-            no_implicit_override: self.no_implicit_override.unwrap_or(false),
-            no_implicit_returns: self.no_implicit_returns.unwrap_or(false),
-            no_fallthrough_cases_in_switch: self.no_fallthrough_cases_in_switch.unwrap_or(false),
-            no_property_access_from_index_signature: self
-                .no_property_access_from_index_signature
-                .unwrap_or(false),
-            experimental_decorators: self.experimental_decorators.unwrap_or(false),
-            ..CheckOptions::typescript_defaults()
-        }
+fn check_option_names(map: &std::collections::BTreeMap<String, bool>) -> Result<(), String> {
+    match map.keys().find(|key| !OPTION_NAMES.contains(&key.as_str())) {
+        Some(unknown) => Err(format!(
+            "unknown compiler option `{unknown}`; known options: {}",
+            OPTION_NAMES.join(", ")
+        )),
+        None => Ok(()),
     }
 }
 
 #[wasm_bindgen]
 pub struct TsoxChecker {
-    inner: CoreChecker,
-    // `None` keeps the historical default options, so existing callers see no change.
-    options: Option<CheckOptions>,
+    single: std::cell::RefCell<project::SingleFile>,
 }
 
 #[wasm_bindgen]
@@ -179,73 +121,70 @@ impl TsoxChecker {
     // ... })` checks under the given compiler options, as tsconfig would set them.
     #[wasm_bindgen(constructor)]
     pub fn new(options: JsValue) -> Result<TsoxChecker, JsValue> {
-        let options = if options.is_undefined() || options.is_null() {
+        let map = if options.is_undefined() || options.is_null() {
             None
         } else {
             // Every value must be a boolean, so the map is read as one; a key outside the known
-            // set is refused by `from_map`.
+            // set is refused by `check_option_names`.
             let map: std::collections::BTreeMap<String, bool> =
                 serde_wasm_bindgen::from_value(options).map_err(|e| {
                     JsValue::from_str(&format!(
                         "invalid compiler options (an object of booleans): {e}"
                     ))
                 })?;
-            let parsed = WasmCompilerOptions::from_map(&map)
+            check_option_names(&map)
                 .map_err(|e| JsValue::from_str(&format!("invalid compiler options: {e}")))?;
-            Some(parsed.to_check_options())
+            Some(map)
         };
         Ok(Self {
-            inner: CoreChecker::new(),
-            options,
+            single: std::cell::RefCell::new(project::SingleFile::new(map.as_ref())),
         })
     }
 
     #[wasm_bindgen(js_name = checkSource)]
     pub fn check_source(&self, source: &str, file_name: &str) -> Result<JsValue, JsValue> {
-        let result = match self.options {
-            Some(options) => self
-                .inner
-                .check_source_with_options(source, file_name, options),
-            None => self.inner.check_source(source, file_name),
-        }
-        .map_err(|e| JsValue::from_str(&e.to_string()))?;
-
-        let line_index = LineIndex::new(source);
-        let wasm_diagnostics: Vec<WasmDiagnostic> = result
-            .diagnostics
-            .iter()
-            .map(|diagnostic| WasmDiagnostic::from_diagnostic(diagnostic, &line_index, source))
-            .collect();
-
-        serde_wasm_bindgen::to_value(&wasm_diagnostics)
-            .map_err(|e| JsValue::from_str(&e.to_string()))
+        let list = self
+            .single
+            .borrow_mut()
+            .check(source, file_name)
+            .map_err(|e| JsValue::from_str(&e))?;
+        serde_wasm_bindgen::to_value(&list).map_err(|e| JsValue::from_str(&e.to_string()))
     }
 }
 
 impl Default for TsoxChecker {
     fn default() -> Self {
         Self {
-            inner: CoreChecker::new(),
-            options: None,
+            single: std::cell::RefCell::new(project::SingleFile::new(None)),
         }
     }
 }
 
-// A project of files held in memory, checked on demand. `files` maps absolute paths to text;
+// A project of files held in memory, checked incrementally. `files` maps absolute paths to text;
 // `options` may hold `root` (default `/project`), `tsconfig` (the path of a config file in
 // `files`) and `compilerOptions` (an object, tsconfig's names and values). With no `tsconfig`,
-// one is made from `compilerOptions`.
+// one is made from `compilerOptions`. `availableMemory` (bytes) bounds the reported memory
+// budget (`stats().budget_bytes`).
 //
-// Nothing is read or checked until `diagnostics` asks for a file, and then only that file's
-// imports are followed. `setFile` and `removeFile` record a change and do no work; the next
-// `diagnostics` call applies the batch. After any call throws a `RuntimeError` or a `RangeError`
-// (the host's stack ran out), discard the module instance: a trap leaves its stack unusable.
+// The first `diagnostics` call opens the project and checks what it needs. `setFile` and
+// `removeFile` record a change and do no work; the next `diagnostics` call applies the batch,
+// rechecks only the units the change reaches, and rebuilds the graph only when a file is added
+// or removed. With `cold: true` a change drops everything, and the next call checks from nothing.
+//
+// After any call throws a `RuntimeError` or a `RangeError` (the host's stack ran out), discard
+// the module instance: a trap leaves its stack unusable.
 #[wasm_bindgen]
 pub struct TsoxProject {
     engine: project::Engine,
 }
 
-const PROJECT_OPTION_NAMES: &[&str] = &["root", "tsconfig", "compilerOptions"];
+const PROJECT_OPTION_NAMES: &[&str] = &[
+    "root",
+    "tsconfig",
+    "compilerOptions",
+    "cold",
+    "availableMemory",
+];
 
 #[wasm_bindgen]
 impl TsoxProject {
@@ -258,6 +197,8 @@ impl TsoxProject {
         let mut root = "/project".to_string();
         let mut tsconfig: Option<String> = None;
         let mut compiler_options = "{}".to_string();
+        let mut cold = false;
+        let mut available_memory = None;
         if !options.is_undefined() && !options.is_null() {
             let object: &js_sys::Object = options
                 .dyn_ref()
@@ -286,6 +227,19 @@ impl TsoxProject {
                 root = value;
             }
             tsconfig = text("tsconfig")?;
+            let value = get("cold")?;
+            if !value.is_undefined() && !value.is_null() {
+                cold = value
+                    .as_bool()
+                    .ok_or_else(|| JsValue::from_str("`cold` must be true or false"))?;
+            }
+            let value = get("availableMemory")?;
+            if !value.is_undefined() && !value.is_null() {
+                let bytes = value.as_f64().filter(|n| n.is_finite() && *n >= 0.0);
+                available_memory = Some(bytes.ok_or_else(|| {
+                    JsValue::from_str("`availableMemory` must be a number of bytes")
+                })? as u64);
+            }
             let value = get("compilerOptions")?;
             if !value.is_undefined() && !value.is_null() {
                 compiler_options = js_sys::JSON::stringify(&value)
@@ -293,8 +247,12 @@ impl TsoxProject {
                     .into();
             }
         }
-        let engine = project::Engine::new(files, &root, tsconfig.as_deref(), &compiler_options)
-            .map_err(|e| JsValue::from_str(&e))?;
+        let mut engine =
+            project::Engine::new(files, &root, tsconfig.as_deref(), &compiler_options, cold)
+                .map_err(|e| JsValue::from_str(&e))?;
+        if let Some(bytes) = available_memory {
+            engine.set_available_memory(bytes);
+        }
         Ok(Self { engine })
     }
 
@@ -324,37 +282,16 @@ impl TsoxProject {
 
 #[cfg(test)]
 mod tests {
-    use super::WasmCompilerOptions;
-
-    // These run natively: they touch only the option mapping, not the JavaScript boundary.
-    #[test]
-    fn strict_turns_on_the_family_and_explicit_flags_win() {
-        let options = WasmCompilerOptions {
-            strict: Some(true),
-            strict_null_checks: Some(false),
-            ..Default::default()
-        }
-        .to_check_options();
-        assert!(options.strict && options.no_implicit_any);
-        assert!(!options.strict_null_checks);
-        assert!(!options.no_unchecked_indexed_access);
-    }
-
     #[test]
     fn an_unknown_key_is_refused_and_a_known_one_is_read() {
         let mut map = std::collections::BTreeMap::new();
         map.insert("strcit".to_string(), true);
-        let error = WasmCompilerOptions::from_map(&map)
-            .err()
-            .expect("a typo is refused");
+        let error = super::check_option_names(&map).expect_err("a typo is refused");
         assert!(error.contains("strcit") && error.contains("noUncheckedIndexedAccess"));
 
         map.clear();
         map.insert("noUncheckedIndexedAccess".to_string(), true);
-        let options = WasmCompilerOptions::from_map(&map)
-            .unwrap()
-            .to_check_options();
-        assert!(options.no_unchecked_indexed_access);
+        assert!(super::check_option_names(&map).is_ok());
     }
 
     #[test]
@@ -375,12 +312,5 @@ mod tests {
             wasm.text,
             "a.ts:1:5: error: TS2322 Type 'number' is not assignable to type 'string'."
         );
-    }
-
-    #[test]
-    fn unset_options_follow_typescript_defaults() {
-        let options = WasmCompilerOptions::default().to_check_options();
-        assert!(!options.strict && !options.no_implicit_any);
-        assert!(!options.no_unchecked_indexed_access);
     }
 }

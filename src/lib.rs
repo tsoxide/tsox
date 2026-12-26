@@ -16,8 +16,8 @@ pub use diagnostic_view::{DiagnosticView, Position, Range};
 pub use diagnostics::{Diagnostic, Severity};
 pub use error::CheckerError;
 pub use tsox_base::check_options::CheckOptions;
+pub use tsox_base::check_options::FlowOptions;
 pub use tsox_base::check_options::OptionField;
-pub use tsox_base::check_options::{FlowMode, FlowOptions};
 pub use tsox_base::compiler_options::{EffectiveCompilerOptions, ScriptTarget};
 #[cfg(feature = "embedded-libs")]
 pub use tsox_base::embedded_libs::EmbeddedLibraries;
@@ -37,13 +37,12 @@ pub use portable::{
 pub use stable_hash::Prim;
 pub use stack_guard::with_deep_stack;
 pub use tsox_checker::bridge::TypeAtOffset;
-/// The flow comparison totals, as text, for a front end to print when it has finished.
-pub use tsox_checker::bridge::flow_shadow::take_summary as take_flow_shadow_summary;
 /// What the last file checked on this thread cost the flow walk, for tests of its complexity.
-pub use tsox_checker::bridge::flow_shadow::walk_steps_for_current_thread;
+pub use tsox_checker::bridge::flow_walk::walk_steps_for_current_thread;
 /// The semantic-intelligence layer: what an item is, what it reads, and what an edit affects.
 #[cfg(feature = "inspect-analysis")]
 pub use tsox_checker::bridge::item_tree as inspect;
+pub use tsox_checker::bridge::{count_inferences, inference_counts, memo_counts};
 pub use unit::{
     AmbientExports, CancelToken, ReturnRead, UnitContext, UnitError, UnitOutput, Worker,
 };
@@ -52,7 +51,10 @@ pub use unit::{
 pub use tsox_checker::unit_snapshot::{SNAPSHOT_FORMAT, SnapshotError, UnitSnapshot};
 
 #[cfg(feature = "incremental")]
-pub use incremental::{CheckStats, IncrementalProject, ModuleHeader, SecondPass};
+pub use incremental::{
+    CheckStats, Completion, IncrementalProject, MemoryReport, ModuleHeader, QueryMetric,
+    SecondPass, host_available_memory,
+};
 #[cfg(feature = "incremental")]
 pub use incremental::{
     Database as IncrementalDatabase, IncrementalDb, SourceFile, SourceKind, source_len,

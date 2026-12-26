@@ -66,7 +66,7 @@ pub(super) const EQUALITY_RULES: &[Rule] = &[
     },
 ];
 
-/// The pair of overlays (true edge, false edge) an equality test establishes. Empty when no
+/// The pair of narrowed states (true edge, false edge) an equality test establishes. Empty when no
 /// rule recognises the shape.
 pub(super) fn narrow_equality(
     bin: &BinaryExpression<'_>,
@@ -137,7 +137,7 @@ fn optional_chain_equality<'a, 'b>(
         Some(false)
     } else {
         let before = ctx.diagnostics.len();
-        let other_type = crate::bridge::expressions::infer_expression_type(other, scoping, ctx);
+        let other_type = ctx.reread(other, scoping);
         ctx.diagnostics.truncate(before);
         // `===` with `null` still means the chain produced a value; only `undefined`
         // (or a type that might be it) can equal a chain that stopped early.
@@ -255,11 +255,16 @@ fn discriminant<'a, 'b>(
     let (symbol_id, property, literal) =
         member_literal_check(&bin.left, &bin.right, scoping, &mut ctx.arena)
             .or_else(|| member_literal_check(&bin.right, &bin.left, scoping, &mut ctx.arena))?;
+    let declared = ctx.symbols.get(symbol_id);
     Some(by_symbol(
         ctx,
         symbol_id,
         move |arena, current, want_true| {
-            narrow_by_property_literals(arena, current, &property, &[literal], want_true != negated)
+            if want_true != negated {
+                narrow_by_property_literals(arena, current, &property, &[literal], true)
+            } else {
+                narrow_out_by_property_literals(arena, declared, current, &property, &[literal])
+            }
         },
     ))
 }

@@ -7,7 +7,7 @@ use crate::arena::TypeId;
 use super::super::context::CheckContext;
 use super::super::narrow::resolve_symbol_id;
 
-// The narrow overlay is checked before the symbol's own declared type, since a
+// The narrowing state is checked before the symbol's own declared type, since a
 // variable narrowed in the current branch, for example by an earlier if
 // (typeof x === "string"), should read as that narrowed type here, not the wider
 // type it was originally declared with.
@@ -98,7 +98,7 @@ pub fn resolve_identifier_type(
         } else {
             crate::diagnostic_messages::messages::unresolved_identifier_hint(&ident.name)
                 .unwrap_or_else(|| {
-                    crate::diagnostic_messages::messages::unresolved_identifier(&ident.name)
+                    super::spelling::cannot_find_name(ident, scoping, false, false, &mut ctx.unresolved_name_sites)
                 })
         };
         ctx.error(message, ident.span());
@@ -139,13 +139,45 @@ pub fn resolve_identifier_type(
 
     // A destructured binding reads its root's property: a narrowing of `root.prop` holds for it
     // too, as tsc treats a destructured name as a read of its parent's property.
-    let root_narrowed = ctx
+    let root_property = ctx
         .destructured_index
         .get(&symbol_id)
         .and_then(|(group, property)| {
             let root = ctx.destructured_groups.get(*group)?.root?;
-            ctx.narrow.get_path(root, std::slice::from_ref(property))
+            Some((root, property.clone()))
         });
+    let root_narrowed = root_property.and_then(|(root, property)| {
+        let node = ident.node_id.get().index() as u32;
+        match ctx.flow_walk.take() {
+            Some(mut flow) => {
+                let mark = ctx.diagnostics.len();
+                let declared = ctx.symbols.get(root).map(|object| {
+                    super::infer_member_access_type(object, &property, ident.span, ctx)
+                });
+                ctx.diagnostics.truncate(mark);
+                let walked = declared.and_then(|declared| {
+                    let path = std::slice::from_ref(&property);
+                    flow.on_path_read(ctx, scoping, node, root, symbol_id, path, declared)
+                        .filter(|&walked| walked != declared)
+                });
+                ctx.flow_walk = Some(flow);
+                walked
+            }
+            flow_walk => {
+                ctx.flow_walk = flow_walk;
+                ctx.narrow.get_path(root, std::slice::from_ref(&property))
+            }
+        }
+    });
+    // A plain write (`[x] = v`, `for (x of v)`) is not a read: tsc gives it the declared type.
+    if let Some(reference) = ident.reference_id.get() {
+        let flags = scoping.get_reference(reference).flags();
+        if flags.is_write() && !flags.is_read() {
+            if let Some(declared) = ctx.symbols.get(symbol_id) {
+                return declared;
+            }
+        }
+    }
     let result = match ctx.narrow.get(symbol_id) {
         Some(narrowed) => Some(match root_narrowed {
             Some(root) => narrow_to_root(ctx, narrowed, root),
@@ -160,27 +192,29 @@ pub fn resolve_identifier_type(
     };
     let result = result.map(|r| super::super::expando::apply(symbol_id, r, ctx));
     if let Some(result) = result {
-        // The backward flow walk, when it is on, answers the read if it can; otherwise this is
-        // the forward overlay's answer, noted for the comparison in shadow mode.
-        // A read whose root property narrowing applies is answered here: the walk does not follow
-        // a destructured name back to its root's property, so it would give the declared type.
-        let walk = if root_narrowed.is_none() {
-            ctx.shadow.take()
-        } else {
-            None
-        };
+        // The backward flow walk answers the read. The narrowing state only supplies the
+        // working type of a condition being evaluated, not a read's flow type.
+        let walk = ctx.flow_walk.take();
         if let Some(mut flow) = walk {
-            let walked = flow.on_read(
-                ctx,
-                scoping,
-                ident.node_id.get().index() as u32,
-                symbol_id,
-                &ident.name,
-                ident.span(),
-                result,
-            );
-            ctx.shadow = Some(flow);
+            let walked = flow.on_read(ctx, scoping, ident.node_id.get().index() as u32, symbol_id);
+            // A read the walk cannot answer has its declared type.
+            let walked = walked.or_else(|| ctx.symbols.get(symbol_id));
+            ctx.flow_walk = Some(flow);
+            // A read reported as used before assigned (TS2454) has its declared type, as in
+            // tsc: a guard does not narrow a variable that may hold nothing yet.
+            let walked = if ctx.used_before_assigned(symbol_id, ident.span) {
+                ctx.symbols.get(symbol_id).or(walked)
+            } else {
+                walked
+            };
             if let Some(walked) = walked {
+                // The walk follows the name. The narrowing of its root's property is then
+                // applied to the walk's answer.
+                let walked = match root_narrowed {
+                    Some(root) => narrow_to_root(ctx, walked, root),
+                    None => walked,
+                };
+                let walked = super::super::expando::apply(symbol_id, walked, ctx);
                 ctx.flow_reads.push((ident.name.as_str().into(), walked));
                 return walked;
             }

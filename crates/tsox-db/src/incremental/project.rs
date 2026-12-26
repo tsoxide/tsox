@@ -42,19 +42,23 @@ use tsox_base::check_options::FlowOptions;
 use tsox_base::host::Host;
 use tsox_project::host::FsHost;
 
-use super::{Database, IncrementalDb, SourceFile, SourceKind};
+use super::metrics::Stopwatch;
+use super::{
+    Completion, Database, IncrementalDb, MemoryReport, QueryMetric, SourceFile, SourceKind,
+};
 use crate::keys::DeclKey;
 use crate::module_resolution::check::{
     Checked, ImportReads, KeptUnit, ProviderBase, RunOptions, UnitCache, UnitExports, UnitMemo,
     UnitResult, UnitWork, check_provider_isolated, check_unit_isolated, check_unit_rechecking,
-    exports_digest, probe_unit_isolated, provider_ids, run_project, unit_environment,
+    exports_digest, provider_ids, run_project, unit_environment,
 };
 use crate::module_resolution::{
     FileState, ModuleGraph, ModuleRequestKind, ModuleResolver, ProjectConfig, ProjectReport,
-    scan_module_requests, unit_dependencies,
+    file_needs_dom_libraries, project_needs_dom_libraries, scan_module_requests, unit_dependencies,
 };
 use crate::portable::PortableDecl;
 use crate::types::FileId;
+use tsox_checker::bridge::ProbeRequest;
 
 // ---------------------------------------------------------------------------------------
 // Values the queries return. Each is compared by a digest of what a reader can see, so a
@@ -76,6 +80,8 @@ pub struct SccOutput {
     // 128 bits: equality of two outputs is decided by this alone, and a collision would keep
     // a stale result, so it is not left at the width a hash map would be content with.
     digest: u128,
+    // An estimate of what this output takes, for the memory report.
+    bytes: u64,
 }
 
 impl PartialEq for SccOutput {
@@ -88,10 +94,13 @@ impl Eq for SccOutput {}
 impl SccOutput {
     fn new(result: UnitResult) -> Self {
         let mut text = String::new();
+        let mut export_bytes = 0;
         for (report, exports) in &result.files {
             text.push_str(&format!("{report:?}"));
             if let Some(exports) = exports {
-                text.push_str(&export_signature(exports));
+                let signature = export_signature(exports);
+                export_bytes += signature.len();
+                text.push_str(&signature);
             }
         }
         text.push_str(&format!("{:?}", result.unsettled));
@@ -105,7 +114,10 @@ impl SccOutput {
                     .map(|exports| (report.file_id, Arc::new(exports.clone())))
             })
             .collect();
+        // The exports are held twice: in the result and in `shared`.
+        let bytes = (text.len() + export_bytes) as u64;
         Self {
+            bytes,
             result,
             shared,
             digest,
@@ -180,6 +192,8 @@ struct SccInfo {
     direct: Vec<usize>,
 }
 
+type PinnedExports = Vec<(FileId, Arc<UnitExports>)>;
+
 /// The module graph of one epoch with the lookup tables the queries need. Replaced as a
 /// whole when the epoch moves.
 pub struct Bundle {
@@ -200,6 +214,9 @@ pub struct Bundle {
     environment: String,
     // The latest output of each unit, for the units that read from it.
     outputs: Vec<RwLock<Weak<SccOutput>>>,
+    // What each unit last exported, held strongly: importers and hover need it after the
+    // output it came from has been evicted.
+    pinned: Vec<RwLock<Arc<PinnedExports>>>,
     // The unit a declaration is exported from, filled as units are checked.
     owners: RwLock<HashMap<DeclKey, usize>>,
     // The generation of `check` in which each unit was last brought up to date.
@@ -276,6 +293,7 @@ impl Bundle {
             file_by_key,
             environment,
             outputs: (0..count).map(|_| RwLock::new(Weak::new())).collect(),
+            pinned: (0..count).map(|_| RwLock::default()).collect(),
             verified: (0..count).map(|_| AtomicU64::new(0)).collect(),
             generation: AtomicU64::new(0),
             owners: RwLock::new(HashMap::new()),
@@ -328,6 +346,28 @@ pub struct FileRef<'db> {
     pub env: u64,
 }
 
+fn text_hash(text: &str) -> u128 {
+    xxhash_rust::xxh3::xxh3_128(text.as_bytes())
+}
+
+// Keeps what a check of a unit recorded for its watched files.
+fn keep_types(
+    db: &dyn IncrementalDb,
+    bundle: &Bundle,
+    output: &Arc<SccOutput>,
+    watched: Vec<(FileId, ProbeRequest)>,
+) {
+    for (id, request) in watched {
+        if let Some(table) = request.take_table()
+            && let Some(key) = bundle.file_key.get(id.index() as usize)
+            && let Some(text) = bundle.text(db, id)
+        {
+            db.hover()
+                .keep(*key, output, text_hash(&text), Arc::new(table));
+        }
+    }
+}
+
 fn path_key(path: Option<&Path>) -> u64 {
     xxhash_rust::xxh3::xxh3_64(
         path.map(|p| p.to_string_lossy().into_owned())
@@ -357,6 +397,7 @@ pub fn scc_plan<'db>(
     project: ProjectInput,
     scc: SccKey<'db>,
 ) -> Arc<SccPlan> {
+    let _timer = db.metrics().time("scc_plan");
     db.note("scc_plan");
     let bundle = Arc::clone(project.bundle(db));
     let Some(&unit) = bundle.scc_by_key.get(&scc.id(db)) else {
@@ -431,6 +472,7 @@ pub struct DeclRef<'db> {
 
 #[salsa::tracked(returns(clone))]
 pub fn module_header(db: &dyn IncrementalDb, file: SourceFile) -> Arc<ModuleHeader> {
+    let _timer = db.metrics().time("module_header");
     db.note("module_header");
     let path = file.path(db).to_string_lossy().into_owned();
     let scan = scan_module_requests(file.text(db), &path);
@@ -454,6 +496,7 @@ pub fn check_scc<'db>(
     project: ProjectInput,
     scc: SccKey<'db>,
 ) -> Arc<SccOutput> {
+    let _timer = db.metrics().time("check_scc");
     // The one tracked read of the graph: the unit's plan. Everything else is taken from the
     // epoch's data untracked, and the plan says when that data matters.
     let _plan = scc_plan(db, project, SccKey::new(db, scc.id(db), 0));
@@ -534,12 +577,18 @@ pub fn check_scc<'db>(
     let texts_now: Vec<u128> = if cyclic {
         members
             .iter()
-            .map(|id| lookup(*id).map_or(0, |text| xxhash_rust::xxh3::xxh3_128(text.as_bytes())))
+            .map(|id| lookup(*id).map_or(0, |text| text_hash(&text)))
             .collect()
     } else {
         Vec::new()
     };
     let dependencies_now = if cyclic { dependency_digest(&refs) } else { 0 };
+    let watched = db.hover().requests(
+        &members
+            .iter()
+            .filter_map(|id| Some((*bundle.file_key.get(id.index() as usize)?, *id)))
+            .collect(),
+    );
     let mut rechecked = None;
     if cyclic
         && let Some(held) = db
@@ -565,6 +614,7 @@ pub fn check_scc<'db>(
                 cancel.as_ref(),
                 &held.output.result,
                 &changed,
+                &watched,
             );
             if rechecked.is_some() {
                 db.note(&format!("cycle_rechecked:{}", changed.len()));
@@ -582,6 +632,7 @@ pub fn check_scc<'db>(
             cancel.as_ref(),
             &providers.units,
             providers.base(&bundle.graph),
+            &watched,
         ),
     };
     // A unit stopped by the caller has a partial answer. Unwind with Salsa's own cancellation
@@ -593,6 +644,7 @@ pub fn check_scc<'db>(
         std::panic::resume_unwind(Box::new(salsa::Cancelled::Local));
     }
     let output = Arc::new(SccOutput::new(result));
+    keep_types(db, &bundle, &output, watched);
     if cyclic {
         let settled = output.result.unsettled.is_empty().then(|| {
             Arc::new(SettledCycle {
@@ -807,6 +859,7 @@ pub fn check_provider<'db>(
     project: ProjectInput,
     file: FileRef<'db>,
 ) -> Option<Arc<ProviderOutput>> {
+    let _timer = db.metrics().time("check_provider");
     let bundle = current_bundle(db);
     let index = bundle.file_by_key.get(&file.key(db)).copied()?;
     let id = FileId::new(index);
@@ -862,6 +915,7 @@ pub fn option_value<'db>(
     project: ProjectInput,
     option: OptionRef<'db>,
 ) -> bool {
+    let _timer = db.metrics().time("option_value");
     db.note("option_value");
     let bundle = Arc::clone(project.bundle(db));
     let field = tsox_base::check_options::OptionField::ALL[option.field(db) as usize];
@@ -874,6 +928,7 @@ pub fn decl_shape<'db>(
     project: ProjectInput,
     decl: DeclRef<'db>,
 ) -> DeclShape {
+    let _timer = db.metrics().time("decl_shape");
     db.note("decl_shape");
     let bundle = Arc::clone(project.bundle(db));
     let key = decl.key(db);
@@ -908,6 +963,7 @@ pub fn export_names<'db>(
     project: ProjectInput,
     file: FileRef<'db>,
 ) -> Arc<NamesEntry> {
+    let _timer = db.metrics().time("export_names");
     db.note("export_names");
     let bundle = Arc::clone(project.bundle(db));
     let index = bundle.file_by_key.get(&file.key(db)).copied();
@@ -960,6 +1016,7 @@ pub fn export_lookup<'db>(
     project: ProjectInput,
     name: NameRef<'db>,
 ) -> Arc<Vec<DeclKey>> {
+    let _timer = db.metrics().time("export_lookup");
     db.note("export_lookup");
     let entry = export_names(db, project, FileRef::new(db, name.key(db), name.env(db)));
     let wanted = name.name(db);
@@ -981,6 +1038,7 @@ pub fn export_prefix<'db>(
     project: ProjectInput,
     prefix: NameRef<'db>,
 ) -> Arc<Vec<(String, DeclKey)>> {
+    let _timer = db.metrics().time("export_prefix");
     db.note("export_prefix");
     let entry = export_names(
         db,
@@ -1005,6 +1063,7 @@ pub fn export_complete<'db>(
     project: ProjectInput,
     file: FileRef<'db>,
 ) -> bool {
+    let _timer = db.metrics().time("export_complete");
     db.note("export_complete");
     export_names(db, project, file).complete
 }
@@ -1015,6 +1074,7 @@ pub fn file_report<'db>(
     project: ProjectInput,
     file: FileRef<'db>,
 ) -> Option<Arc<FileReportView>> {
+    let _timer = db.metrics().time("file_report");
     db.note("file_report");
     let bundle = Arc::clone(project.bundle(db));
     let index = bundle.file_by_key.get(&file.key(db)).copied()?;
@@ -1173,6 +1233,9 @@ fn publish(bundle: &Bundle, unit: usize, output: &Arc<SccOutput>) {
     *bundle.outputs[unit]
         .write()
         .unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(output);
+    *bundle.pinned[unit]
+        .write()
+        .unwrap_or_else(|e| e.into_inner()) = Arc::new(output.shared.clone());
     let mut owners = bundle.owners.write().unwrap_or_else(|e| e.into_inner());
     for (_, exports) in &output.result.files {
         if let Some(exports) = exports {
@@ -1307,12 +1370,19 @@ pub struct IncrementalProject {
     env: u64,
     // Text the editor holds that is not on disk. It wins over the file, for discovery and checking.
     buffers: BTreeMap<PathBuf, Arc<str>>,
+    // Set when the graph was built without the DOM libraries the configuration selects.
+    dom_deferred: bool,
+    // Load every library the configuration selects, even one nothing can observe.
+    eager_libs: bool,
     // Paths whose buffer was set or closed since the last refresh: read them again.
     dirty: std::collections::BTreeSet<PathBuf>,
     // Paths of the graph that could not be read when the graph was built. Still unreadable is
     // not news; without this a file that stays unreadable would rebuild the graph on every
     // refresh, which a watcher runs twice a second.
     missing: std::collections::HashSet<PathBuf>,
+    // Every `package.json` at or above a file of the graph, present or not. One decides which
+    // file a package name means and how a file is read, so a change rebuilds the graph.
+    manifests: Vec<(PathBuf, Option<FileState>)>,
     // How many inputs had their bytes changed by the last refresh.
     edited: usize,
     // The epoch and the report digest at the last check that returned a report, so the next
@@ -1326,6 +1396,9 @@ pub struct IncrementalProject {
     // across a rebuild; otherwise each graph sets its own.
     cache_capacity: usize,
     cache_pinned: bool,
+    host_memory: Option<u64>,
+    peak_result_bytes: u64,
+    last_complete: Option<(ProjectReport, bool)>,
     // The directories the file set was walked from, for `entries_changed`.
     walk: Mutex<WalkWatch>,
 }
@@ -1338,40 +1411,6 @@ pub struct IncrementalProject {
 // is repeated when one of them moved, and in any case every `BACKSTOP`.
 // Cost: a directory that changes without moving its time, or a file selected from outside the
 // project's directory, is seen after the backstop instead of at once.
-// Elapsed time, for the walk's backstop and what a walk cost. `Instant::now` panics on
-// wasm32-unknown-unknown, which has no clock, so there it reads zero: the backstop never fires
-// and a directory whose time the host cannot give is walked again on every question, which is
-// cheap for the file map such a host serves.
-#[cfg(not(target_family = "wasm"))]
-#[derive(Clone, Copy)]
-struct Stopwatch(std::time::Instant);
-
-#[cfg(not(target_family = "wasm"))]
-impl Stopwatch {
-    fn start() -> Self {
-        Self(std::time::Instant::now())
-    }
-
-    fn elapsed(&self) -> std::time::Duration {
-        self.0.elapsed()
-    }
-}
-
-#[cfg(target_family = "wasm")]
-#[derive(Clone, Copy)]
-struct Stopwatch;
-
-#[cfg(target_family = "wasm")]
-impl Stopwatch {
-    fn start() -> Self {
-        Self
-    }
-
-    fn elapsed(&self) -> std::time::Duration {
-        std::time::Duration::ZERO
-    }
-}
-
 struct WalkWatch {
     root: Option<PathBuf>,
     dirs: Vec<(PathBuf, Option<std::time::SystemTime>)>,
@@ -1451,15 +1490,11 @@ fn scan_directories(host: &dyn Host, root: &Path) -> Vec<(PathBuf, Option<std::t
     found
 }
 
-// The least a unit cache holds. It is the capacity `check_scc` is declared with, and a small
-// project never needs more.
-const UNIT_CACHE_FLOOR: usize = 4096;
-
-// How many unit results to keep for a project of `units` units. Every unit must stay memoized,
-// or each check re-runs the evicted ones and a watcher pays for the whole project twice a second.
-// A quarter more covers a unit that runs under two provider keys.
-fn unit_cache_capacity_for(units: usize) -> usize {
-    units.saturating_add(units / 4).max(UNIT_CACHE_FLOOR)
+// How many results to keep for `count` units or files. Every one must stay memoized, or each
+// check re-runs the evicted ones, and a unit runs under at most two provider keys. Zero would
+// mean no limit.
+fn unit_cache_capacity_for(count: usize) -> usize {
+    count.saturating_mul(2).max(1)
 }
 
 // The per-file queries hold a result for every file, so their limit follows the file count and
@@ -1490,12 +1525,22 @@ impl IncrementalProject {
         }
         let config =
             ProjectConfig::load_with_host(&*host, tsconfig).map_err(|error| error.to_string())?;
-        Self::build(host, Some(config), Vec::new())
+        Self::build(host, Some(config), Vec::new(), false)
+    }
+
+    /// `open`, loading the DOM libraries even when no file can observe them.
+    pub fn open_eager(tsconfig: &Path) -> Result<Self, String> {
+        let absolute = std::fs::canonicalize(tsconfig)
+            .map_err(|error| format!("could not resolve {}: {error}", tsconfig.display()))?;
+        let host: Arc<dyn Host> = Arc::new(FsHost);
+        let config =
+            ProjectConfig::load_with_host(&*host, &absolute).map_err(|error| error.to_string())?;
+        Self::build(host, Some(config), Vec::new(), true)
     }
 
     /// Opens a project from entry files alone: no tsconfig, no root.
     pub fn open_entries(entries: Vec<PathBuf>) -> Result<Self, String> {
-        Self::build(Arc::new(FsHost), None, entries)
+        Self::build(Arc::new(FsHost), None, entries, false)
     }
 
     /// `open_entries`, with every file read through `host`.
@@ -1503,30 +1548,33 @@ impl IncrementalProject {
         host: Arc<dyn Host>,
         entries: Vec<PathBuf>,
     ) -> Result<Self, String> {
-        Self::build(host, None, entries)
+        Self::build(host, None, entries, false)
     }
 
     fn build(
         host: Arc<dyn Host>,
         config: Option<ProjectConfig>,
         entries: Vec<PathBuf>,
+        eager_libs: bool,
     ) -> Result<Self, String> {
         let mut db = Database::new();
         let no_buffers = BTreeMap::new();
         let walk = WalkWatch::new(&*host, config.as_ref());
-        let (graph, entries) = Self::graph_for(
+        let (graph, entries, dom_deferred) = Self::graph_for(
             &host,
             config.as_ref(),
             &entries,
             &no_buffers,
             FlowOptions::DEFAULT,
             false,
+            eager_libs,
         )?;
         let (bundle, states, headers, unreadable, missing) =
             Self::bundle_for(&host, &mut db, graph, &no_buffers)?;
         let cache_capacity = unit_cache_capacity_for(bundle.sccs.len());
         check_scc::set_lru_capacity(&mut db, cache_capacity);
         set_file_cache_limits(&mut db, bundle.sources.len());
+        let manifests = manifests_of(&*host, &bundle.graph);
         let bundle = Arc::new(bundle);
         db.set_current_project(Arc::clone(&bundle) as Arc<dyn std::any::Any + Send + Sync>);
         let project = ProjectInput::new(&db, bundle, 0);
@@ -1546,9 +1594,12 @@ impl IncrementalProject {
             last: CheckStats::default(),
             last_log: Vec::new(),
             env: 0,
+            dom_deferred,
+            eager_libs,
             buffers: BTreeMap::new(),
             dirty: std::collections::BTreeSet::new(),
             missing,
+            manifests,
             edited: 0,
             checked_epoch: 0,
             last_digest: None,
@@ -1556,6 +1607,9 @@ impl IncrementalProject {
             second_units: SecondUnits::default(),
             cache_capacity,
             cache_pinned: false,
+            host_memory: None,
+            peak_result_bytes: 0,
+            last_complete: None,
             walk: Mutex::new(walk),
         })
     }
@@ -1567,7 +1621,8 @@ impl IncrementalProject {
         buffers: &BTreeMap<PathBuf, Arc<str>>,
         flow: FlowOptions,
         effects: bool,
-    ) -> Result<(ModuleGraph, Vec<PathBuf>), String> {
+        eager_libs: bool,
+    ) -> Result<(ModuleGraph, Vec<PathBuf>, bool), String> {
         let (resolver, root) = match config {
             Some(config) => (
                 ModuleResolver::with_tsconfig(config.config_file())
@@ -1589,8 +1644,31 @@ impl IncrementalProject {
             .map(|path| host.real_path(&path))
             .collect();
         let overlay = |path: &Path| buffers.get(path).cloned();
-        let mut graph = ModuleGraph::build_with_overlay(&entries, &resolver, &overlay)
-            .map_err(|e| e.to_string())?
+        let build = |entries: &[PathBuf]| {
+            ModuleGraph::build_with_overlay(entries, &resolver, &overlay).map_err(|e| e.to_string())
+        };
+        // As in the batch check: the DOM libraries are left out unless some file can observe
+        // them. `entries` stays the full list, which is what the watcher compares against.
+        let mut dom_deferred = false;
+        let graph = match config {
+            Some(config) if !eager_libs && config.selects_dom_libraries() => {
+                let lean: Vec<PathBuf> = config
+                    .project_entries_deferring_dom(&resolver)
+                    .map_err(|error| error.to_string())?
+                    .into_iter()
+                    .map(|path| host.real_path(&path))
+                    .collect();
+                let lean = build(&lean)?;
+                if project_needs_dom_libraries(&lean) {
+                    build(&entries)?
+                } else {
+                    dom_deferred = true;
+                    lean
+                }
+            }
+            _ => build(&entries)?,
+        };
+        let mut graph = graph
             .with_host(Arc::clone(host))
             .with_flow(flow)
             .with_effects(effects);
@@ -1600,7 +1678,7 @@ impl IncrementalProject {
                 .with_config(config)
                 .with_type_entries_loaded();
         }
-        Ok((graph, entries))
+        Ok((graph, entries, dom_deferred))
     }
 
     #[allow(clippy::type_complexity)]
@@ -1680,7 +1758,7 @@ impl IncrementalProject {
     /// existence rebuilds the graph; any other edit is only new text.
     pub fn refresh(&mut self) -> Result<bool, String> {
         let bundle = Arc::clone(self.project.bundle(&self.db));
-        let mut rebuild = bundle.graph.config_changed();
+        let mut rebuild = bundle.graph.config_changed() || self.manifests_changed();
         let mut edits: Vec<(PathBuf, Arc<str>, u64, bool)> = Vec::new();
         // What was seen on disk. Kept apart from `self.states` until the refresh has
         // succeeded: recording a file as seen before its change reached the inputs would, if
@@ -1724,6 +1802,9 @@ impl IncrementalProject {
                 if before != Some(*hash) {
                     edited += 1;
                 }
+                if self.dom_deferred && file_needs_dom_libraries(text, path) {
+                    rebuild = true;
+                }
                 if self.unreadable.get(path) != Some(&!*valid) {
                     rebuild = true;
                 }
@@ -1745,6 +1826,13 @@ impl IncrementalProject {
         }
         self.edited = edited;
         Ok(rebuild)
+    }
+
+    fn manifests_changed(&self) -> bool {
+        self.manifests.iter().any(|(path, state)| match state {
+            Some(state) => !state.is_unchanged_in(&*self.host, path),
+            None => self.host.is_file(path),
+        })
     }
 
     /// Whether the files the configuration selects are not the ones the graph was built from: a
@@ -1788,7 +1876,7 @@ impl IncrementalProject {
     /// is told to.
     pub fn files_changed(&self) -> bool {
         let bundle = Arc::clone(self.project.bundle(&self.db));
-        if bundle.graph.config_changed() || !self.dirty.is_empty() {
+        if bundle.graph.config_changed() || self.manifests_changed() || !self.dirty.is_empty() {
             return true;
         }
         (0..bundle.graph.len()).any(|index| {
@@ -1834,15 +1922,17 @@ impl IncrementalProject {
                 .map_err(|e| e.to_string())?;
             self.config = Some(reloaded);
         }
-        let (graph, entries) = Self::graph_for(
+        let (graph, entries, dom_deferred) = Self::graph_for(
             &self.host,
             self.config.as_ref(),
             &self.entries,
             &self.buffers,
             self.flow,
             self.effects,
+            self.eager_libs,
         )?;
         self.entries = entries;
+        self.dom_deferred = dom_deferred;
         self.walk = Mutex::new(WalkWatch::new(&*self.host, self.config.as_ref()));
         let (bundle, states, headers, unreadable, missing) =
             Self::bundle_for(&self.host, &mut self.db, graph, &self.buffers)?;
@@ -1864,6 +1954,7 @@ impl IncrementalProject {
             check_scc::set_lru_capacity(&mut self.db, self.cache_capacity);
         }
         set_file_cache_limits(&mut self.db, bundle.sources.len());
+        self.manifests = manifests_of(&*self.host, &bundle.graph);
         let bundle = Arc::new(bundle);
         self.db
             .set_current_project(Arc::clone(&bundle) as Arc<dyn std::any::Any + Send + Sync>);
@@ -1992,6 +2083,7 @@ impl IncrementalProject {
         self.checked_epoch = self.epoch;
         self.last_digest = Some(digest);
         self.last_log = log;
+        self.peak_result_bytes = self.memory().budget(None);
         Ok(report)
     }
 
@@ -2002,6 +2094,9 @@ impl IncrementalProject {
     /// because resolution looks at the disk.
     pub fn set_buffer(&mut self, path: &Path, text: &str) {
         let path = canonical(&*self.host, path);
+        // A file an editor holds is one it will ask about: its types are kept by the
+        // check that reads this text, so the first question costs no check of its own.
+        self.db.hover().watch(path_key(Some(&path)));
         self.buffers.insert(path.clone(), Arc::from(text));
         self.dirty.insert(path);
     }
@@ -2012,6 +2107,86 @@ impl IncrementalProject {
         if self.buffers.remove(&path).is_some() {
             self.dirty.insert(path);
         }
+    }
+
+    /// What the results held now take, by estimate. Counted when asked, so it costs a
+    /// check nothing.
+    pub fn memory(&self) -> MemoryReport {
+        let mut report = MemoryReport {
+            type_table_bytes: self.db.hover().bytes(),
+            peak_result_bytes: self.peak_result_bytes,
+            ..MemoryReport::default()
+        };
+        let Some(bundle) = self
+            .db
+            .current_project()
+            .and_then(|data| data.downcast::<Bundle>().ok())
+        else {
+            return report;
+        };
+        for index in 0..bundle.sources.len() {
+            if let Some(text) = bundle.text(&self.db, FileId::new(index as u32)) {
+                report.source_bytes += text.len() as u64;
+            }
+        }
+        for output in &bundle.outputs {
+            let held = output.read().unwrap_or_else(|e| e.into_inner()).upgrade();
+            if let Some(output) = held {
+                report.units += 1;
+                report.unit_bytes += output.bytes;
+                report.largest_unit_bytes = report.largest_unit_bytes.max(output.bytes);
+            }
+        }
+        report.provider_bytes = current_providers(&self.db)
+            .units
+            .iter()
+            .map(|(_, unit)| export_signature(unit).len() as u64)
+            .sum();
+        report
+    }
+
+    /// What the host has free, when the front end knows. It lowers the budget's ceiling.
+    pub fn set_host_memory(&mut self, available: Option<u64>) {
+        self.host_memory = available;
+        if let Some(free) = available {
+            if let Some(resident) = super::memory::resident_memory() {
+                let workers = super::memory::workers_for(free, resident);
+                tsox_project::module_resolution::set_worker_limit(workers);
+            }
+        }
+    }
+
+    /// `check_cancellable`, saying how far the check got.
+    pub fn check_completion(&mut self, token: &crate::CancelToken) -> Completion<ProjectReport> {
+        let completion = match self.check_cancellable(token) {
+            Ok(report) => Completion::of(report),
+            Err(_) if token.is_cancelled() => Completion::Cancelled,
+            Err(error) => Completion::Failed(error),
+        };
+        match &completion {
+            Completion::Complete(report) => {
+                self.last_complete = Some((report.clone(), false));
+            }
+            _ => {
+                if let Some((_, stale)) = &mut self.last_complete {
+                    *stale = true;
+                }
+            }
+        }
+        completion
+    }
+
+    /// The last complete report `check_completion` gave, and whether a later check has
+    /// failed to replace it. A stale report is of an earlier revision: for display only.
+    pub fn last_complete(&self) -> Option<(&ProjectReport, bool)> {
+        self.last_complete
+            .as_ref()
+            .map(|(report, stale)| (report, *stale))
+    }
+
+    /// Runs and time per query since the last call, `type_at` included.
+    pub fn take_query_metrics(&self) -> Vec<QueryMetric> {
+        self.db.metrics().take()
     }
 
     /// What the last `check` did.
@@ -2049,13 +2224,12 @@ impl IncrementalProject {
         Some(view.report.clone())
     }
 
-    /// The type at `offset` of the file at `path`: the type of the innermost expression that
-    /// holds it, or of the name declared there, written as the checker writes types in its
-    /// messages. The file is checked once more to find out, against what the last `check`
-    /// left its dependencies exporting; nothing is memoized, so this costs one file. `None`
-    /// when nothing typed holds the offset, the file is not in the project, or the last
-    /// `check` did not finish (a dependency not brought up to date, so there is nothing sound
-    /// to check against).
+    /// The type at `offset` (bytes) of `path`, as the checker would write it in its
+    /// messages. A file asked about before is answered from the types its last check kept.
+    /// Otherwise the file is checked once more, against what the last `check` left its
+    /// dependencies exporting, and its types are kept from then on. `None` when nothing typed
+    /// holds the offset, the file is not in the project, or the last `check` did not finish
+    /// (a dependency not brought up to date, so there is nothing sound to check against).
     pub fn type_at(&self, path: &Path, offset: u32) -> Option<tsox_checker::bridge::TypeAtOffset> {
         let bundle = self
             .db
@@ -2067,17 +2241,37 @@ impl IncrementalProject {
         let id = FileId::new(index);
         let unit = *bundle.file_scc.get(index as usize)?;
         let generation = bundle.generation.load(Ordering::SeqCst);
+        let current = |unit: usize| {
+            (bundle.verified[unit].load(Ordering::SeqCst) == generation)
+                .then(|| {
+                    bundle.outputs[unit]
+                        .read()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .upgrade()
+                })
+                .flatten()
+        };
         let mut dependency_exports: Vec<(FileId, Arc<UnitExports>)> = Vec::new();
         for &dependency in &bundle.sccs[unit].dependencies {
             if bundle.verified[dependency].load(Ordering::SeqCst) != generation {
                 return None;
             }
-            let output = bundle.outputs[dependency]
+            let held = bundle.pinned[dependency]
                 .read()
-                .unwrap_or_else(|e| e.into_inner())
-                .upgrade()?;
-            dependency_exports.extend(output.shared.iter().cloned());
+                .unwrap_or_else(|e| e.into_inner());
+            dependency_exports.extend(held.iter().cloned());
         }
+
+        let key = *bundle.file_key.get(index as usize)?;
+        self.db.hover().watch(key);
+        let text = bundle.text(&self.db, id)?;
+        let output = current(unit);
+        if let Some(output) = &output
+            && let Some(table) = self.db.hover().table(key, output, text_hash(&text))
+        {
+            return table.at(offset);
+        }
+
         let refs: Vec<(FileId, &UnitExports)> = dependency_exports
             .iter()
             .map(|(id, exports)| (*id, exports.as_ref()))
@@ -2090,7 +2284,9 @@ impl IncrementalProject {
         }
         let lookup = move |id: FileId| texts.get(&id).cloned();
         let providers = current_providers(&self.db);
-        probe_unit_isolated(
+        let _timer = self.db.metrics().time("type_at");
+        let requests = [(id, ProbeRequest::whole_file())];
+        check_unit_isolated(
             &bundle.graph,
             unit,
             &bundle.in_cycle,
@@ -2098,9 +2294,16 @@ impl IncrementalProject {
             &lookup,
             None,
             &providers.units,
-            id,
-            offset,
-        )
+            providers.base(&bundle.graph),
+            &requests,
+        );
+        let table = Arc::new(requests[0].1.take_table()?);
+        if let Some(output) = &output {
+            self.db
+                .hover()
+                .keep(key, output, text_hash(&text), Arc::clone(&table));
+        }
+        table.at(offset)
     }
 
     /// The effect record of each named function in `path`, as the project's last finished check of
@@ -2173,6 +2376,37 @@ impl Bundle {
     pub fn module_graph(&self) -> &ModuleGraph {
         &self.graph
     }
+}
+
+/// The state of each `package.json` at or above a file of `graph`.
+fn manifests_of(host: &dyn Host, graph: &ModuleGraph) -> Vec<(PathBuf, Option<FileState>)> {
+    let mut folders = HashSet::new();
+    for index in 0..graph.len() {
+        let Some(path) = graph.files().path(FileId::new(index as u32)) else {
+            continue;
+        };
+        for folder in path.ancestors().skip(1) {
+            // A folder seen before was walked to the top then.
+            if !folders.insert(folder.to_path_buf()) {
+                break;
+            }
+        }
+    }
+    folders
+        .into_iter()
+        .map(|folder| {
+            let path = folder.join("package.json");
+            let state = host.read(&path).ok().and_then(|bytes| {
+                let fingerprint = crate::FileFingerprint::of_in(host, &path).ok()?;
+                Some(FileState::new_in(
+                    host,
+                    fingerprint,
+                    crate::content_hash(&bytes),
+                ))
+            });
+            (path, state)
+        })
+        .collect()
 }
 
 const CANCELLED_CHECK: &str = "the check was cancelled";
@@ -2273,6 +2507,146 @@ mod source_reuse_tests {
         assert!(!missing.contains(&path));
 
         drop(bundle);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod hover_tests {
+    use super::IncrementalProject;
+
+    fn type_at_runs(project: &IncrementalProject) -> u64 {
+        project
+            .take_query_metrics()
+            .iter()
+            .filter(|row| row.name == "type_at")
+            .map(|row| row.runs)
+            .sum()
+    }
+
+    #[test]
+    fn a_file_is_checked_for_a_type_at_most_once_and_not_at_all_when_an_editor_holds_it() {
+        let directory = std::env::temp_dir().join(format!("tsox-hover-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("a.ts");
+        let other = directory.join("b.ts");
+        std::fs::write(&path, "export const n = 1;").unwrap();
+        std::fs::write(&other, "import { n } from './a'; export const m = n;").unwrap();
+        std::fs::write(directory.join("tsconfig.json"), "{}").unwrap();
+        let mut project = IncrementalProject::open(&directory.join("tsconfig.json")).unwrap();
+        project.check().unwrap();
+        type_at_runs(&project);
+
+        // The first question about a file read from disk checks it; later ones do not.
+        assert_eq!(project.type_at(&path, 13).unwrap().text, "1");
+        assert_eq!(project.type_at(&path, 17).unwrap().text, "1");
+        assert_eq!(type_at_runs(&project), 1);
+
+        // From then on each check keeps the types, so an edit costs no second check.
+        for (text, expected) in [("'x'", "\"x\""), ("true", "true")] {
+            project.set_buffer(&path, &format!("export const n = {text};"));
+            project.check().unwrap();
+            assert_eq!(project.type_at(&path, 13).unwrap().text, expected);
+        }
+        assert_eq!(type_at_runs(&project), 0);
+
+        // A file an editor holds is recorded by its first check.
+        project.set_buffer(&other, "import { n } from './a'; export const k = n;");
+        project.check().unwrap();
+        assert!(project.type_at(&other, 38).is_some());
+        assert_eq!(type_at_runs(&project), 0);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod status_tests {
+    use super::IncrementalProject;
+
+    #[test]
+    fn a_check_says_how_far_it_got_and_what_its_results_take() {
+        let directory = std::env::temp_dir().join(format!("tsox-status-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("a.ts"), "export const n: string = 1;").unwrap();
+        std::fs::write(directory.join("tsconfig.json"), "{}").unwrap();
+        let mut project = IncrementalProject::open(&directory.join("tsconfig.json")).unwrap();
+
+        let stopped = crate::CancelToken::new();
+        stopped.cancel();
+        assert_eq!(project.check_completion(&stopped).name(), "cancelled");
+
+        let done = project.check_completion(&crate::CancelToken::new());
+        assert_eq!(done.name(), "complete");
+        assert_eq!(done.value().unwrap().diagnostic_count(), 1);
+
+        let memory = project.memory();
+        assert!(memory.source_bytes >= 27);
+        assert!(memory.units >= 1 && memory.largest_unit_bytes > 0);
+        assert!(memory.budget(None) >= memory.largest_unit_bytes);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod eviction_tests {
+    use super::IncrementalProject;
+
+    fn diagnostics(project: &mut IncrementalProject) -> String {
+        let done = project.check_completion(&crate::CancelToken::new());
+        format!("{:?}", done.value().unwrap().files)
+    }
+
+    #[test]
+    fn eviction_changes_no_answer_and_a_cancelled_check_leaves_the_last_one_marked_stale() {
+        let directory = std::env::temp_dir().join(format!("tsox-evict-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("tsconfig.json"), "{}").unwrap();
+        std::fs::write(directory.join("a.ts"), "export const n: number = 1;").unwrap();
+        for name in ["b", "c", "d"] {
+            std::fs::write(
+                directory.join(format!("{name}.ts")),
+                "import { n } from './a'; export const s: string = n;",
+            )
+            .unwrap();
+        }
+        let config = directory.join("tsconfig.json");
+        let mut kept = IncrementalProject::open(&config).unwrap();
+        let mut evicting = IncrementalProject::open(&config).unwrap();
+        evicting.set_unit_cache_capacity(1);
+        assert_eq!(diagnostics(&mut kept), diagnostics(&mut evicting));
+        let runs = |project: &IncrementalProject| {
+            project
+                .take_query_metrics()
+                .iter()
+                .filter(|row| row.name == "check_scc")
+                .map(|row| row.runs)
+                .sum::<u64>()
+        };
+        runs(&kept);
+        runs(&evicting);
+        let b = directory.join("b.ts");
+        for text in [
+            "import { n } from './a'; export const s: number = n;",
+            "import { n } from './a'; export const s: boolean = n;",
+        ] {
+            kept.set_buffer(&b, text);
+            evicting.set_buffer(&b, text);
+            assert_eq!(diagnostics(&mut kept), diagnostics(&mut evicting));
+            let at = text.find("n;").unwrap() as u32;
+            assert_eq!(kept.type_at(&b, at), evicting.type_at(&b, at));
+        }
+
+        assert!(runs(&evicting) > runs(&kept), "nothing was evicted");
+
+        let before = diagnostics(&mut kept);
+        let stopped = crate::CancelToken::new();
+        stopped.cancel();
+        assert_eq!(kept.check_completion(&stopped).name(), "cancelled");
+        let (report, stale) = kept.last_complete().unwrap();
+        assert!(stale);
+        assert_eq!(format!("{:?}", report.files), before);
+        assert_eq!(diagnostics(&mut kept), before);
+        assert!(!kept.last_complete().unwrap().1);
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

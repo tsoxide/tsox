@@ -1,6 +1,7 @@
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fs;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use rayon::prelude::*;
 
@@ -204,7 +205,7 @@ pub struct FileReport {
     pub incomplete_reasons: Vec<IncompleteReason>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct ProjectReport {
     pub files: Vec<FileReport>,
     /// Members of import cycles whose exports were still changing when the recheck bound
@@ -285,8 +286,8 @@ struct Project<'a> {
     #[cfg(feature = "snapshot")]
     fingerprints: tsox_checker::probe_log::FingerprintMemo,
     // A question about the type at an offset of one file, answered when that file is checked
-    // (see `probe_unit_isolated`). Never set by a project check.
-    probe: Option<(FileId, &'a crate::bridge::ProbeRequest)>,
+    // (see `check_unit_isolated`). Never set by a project check.
+    probe: &'a [(FileId, crate::bridge::ProbeRequest)],
 }
 
 impl Project<'_> {
@@ -724,7 +725,7 @@ pub fn run_project(
             registry_applies: Default::default(),
             #[cfg(feature = "snapshot")]
             fingerprints: Default::default(),
-            probe: None,
+            probe: &[],
         };
         let remembered: Option<Vec<Checked>> = options.memo.and_then(|memo| {
             let ask = || {
@@ -733,7 +734,7 @@ pub fn run_project(
                     .map(|id| memo.provider(*id))
                     .collect::<Option<Vec<Checked>>>()
             };
-            match worker_pool() {
+            match check_pool() {
                 Some(pool) => pool.install(ask),
                 None => ask(),
             }
@@ -796,7 +797,7 @@ pub fn run_project(
                     registry_applies: Default::default(),
                     #[cfg(feature = "snapshot")]
                     fingerprints: Default::default(),
-                    probe: None,
+                    probe: &[],
                 };
                 provider_units.retain(|(id, _)| !nested.contains(id));
                 reports.retain(|report| !nested.contains(&report.file_id));
@@ -845,7 +846,7 @@ pub fn run_project(
                     registry_applies: Default::default(),
                     #[cfg(feature = "snapshot")]
                     fingerprints: Default::default(),
-                    probe: None,
+                    probe: &[],
                 };
                 provider_units.retain(|(id, _)| !dom.contains(id));
                 reports.retain(|report| !dom.contains(&report.file_id));
@@ -879,7 +880,7 @@ pub fn run_project(
                     registry_applies: Default::default(),
                     #[cfg(feature = "snapshot")]
                     fingerprints: Default::default(),
-                    probe: None,
+                    probe: &[],
                 };
                 provider_units.retain(|(id, _)| is_library(*id));
                 reports.retain(|report| is_library(report.file_id));
@@ -1119,7 +1120,7 @@ pub fn run_project(
                 registry_applies: Default::default(),
                 #[cfg(feature = "snapshot")]
                 fingerprints: Default::default(),
-                probe: None,
+                probe: &[],
             };
             for (report, unit_exports) in check_files(&scripts, &script_sources) {
                 if let Some(unit_exports) = unit_exports {
@@ -1358,7 +1359,7 @@ fn report_cross_file_returns(
                 start: read.start,
                 end: read.end,
             });
-            diagnostics.sort_by_key(|diagnostic| diagnostic.start);
+            tsox_base::diagnostics::sort_and_dedupe(diagnostics);
         }
     }
 }
@@ -1444,13 +1445,13 @@ fn run_pass(setup: &PassSetup<'_>, globals: Globals) -> UnitResult {
         registry_applies: Default::default(),
         #[cfg(feature = "snapshot")]
         fingerprints: Default::default(),
-        probe: None,
+        probe: &[],
     };
     for (id, unit) in setup.provider_units {
         project.publish(*id, unit.clone());
     }
     let waits = unit_dependencies(setup.graph);
-    let outcomes = run_units(worker_pool(), &waits, setup.cancel, |unit, _| {
+    let outcomes = run_units(check_pool(), &waits, setup.cancel, |unit, _| {
         run_unit_kept(&project, setup, unit)
     })
     .expect("the components of a graph never wait on each other");
@@ -1927,8 +1928,9 @@ pub fn check_unit_isolated(
     cancel: Option<&CancelToken>,
     provider_units: &[(FileId, UnitExports)],
     base: &ProviderBase,
+    probe: &[(FileId, crate::bridge::ProbeRequest)],
 ) -> UnitResult {
-    let project = isolated_project(graph, base, dependencies, texts, cancel);
+    let project = isolated_project(graph, base, dependencies, texts, cancel, probe);
     let providers: std::collections::HashSet<FileId> =
         provider_units.iter().map(|(id, _)| *id).collect();
     let setup = PassSetup {
@@ -1958,8 +1960,9 @@ pub fn check_unit_rechecking(
     cancel: Option<&CancelToken>,
     previous: &UnitResult,
     changed: &[FileId],
+    probe: &[(FileId, crate::bridge::ProbeRequest)],
 ) -> Option<UnitResult> {
-    let project = isolated_project(graph, base, dependencies, texts, cancel);
+    let project = isolated_project(graph, base, dependencies, texts, cancel, probe);
     recheck_members(&project, previous, changed)
 }
 
@@ -2007,6 +2010,7 @@ fn isolated_project<'a>(
     dependencies: &[(FileId, &UnitExports)],
     texts: &'a TextFn,
     cancel: Option<&'a CancelToken>,
+    probe: &'a [(FileId, crate::bridge::ProbeRequest)],
 ) -> Project<'a> {
     let project = Project {
         graph,
@@ -2022,76 +2026,12 @@ fn isolated_project<'a>(
         registry_applies: Arc::clone(&base.registry_applies),
         #[cfg(feature = "snapshot")]
         fingerprints: Default::default(),
-        probe: None,
+        probe,
     };
     for (id, exports) in dependencies {
         project.publish_ref(*id, exports);
     }
     project
-}
-
-/// Checks the component that holds `file` as `check_unit_isolated` does, and says what type is
-/// at `offset` of that file: the type of the innermost expression that holds it, or of the name
-/// declared there. The file is checked again to find out, since types do not outlive a check;
-/// what its dependencies exported is taken as given, so this costs one file. `None` when
-/// nothing typed holds the offset, or the file could not be checked.
-#[cfg(feature = "incremental")]
-#[allow(clippy::too_many_arguments)]
-pub fn probe_unit_isolated(
-    graph: &ModuleGraph,
-    unit: usize,
-    in_cycle: &std::collections::HashSet<FileId>,
-    dependencies: &[(FileId, &UnitExports)],
-    texts: &TextFn,
-    cancel: Option<&CancelToken>,
-    provider_units: &[(FileId, UnitExports)],
-    file: FileId,
-    offset: u32,
-) -> Option<crate::bridge::TypeAtOffset> {
-    let provider_refs: Vec<(FileId, &UnitExports)> =
-        provider_units.iter().map(|(id, u)| (*id, u)).collect();
-    let mut globals = Globals::build(graph, &provider_refs);
-    let wildcard_declared = provider_refs
-        .iter()
-        .flat_map(|(_, unit)| unit.ambient.iter())
-        .any(|module| module.specifier.contains('*'));
-    globals.bare_reportable = bare_specifiers_are_reportable(graph, wildcard_declared);
-    let request = crate::bridge::ProbeRequest::new(offset);
-    let project = Project {
-        graph,
-        tables: RwLock::new(Tables::default()),
-        globals: Arc::new(globals),
-        cancel,
-        collect_global_decls: false,
-        texts: Some(texts),
-        sequential: true,
-        registry_applies: Default::default(),
-        #[cfg(feature = "snapshot")]
-        fingerprints: Default::default(),
-        probe: Some((file, &request)),
-    };
-    for (id, unit) in provider_units {
-        project.publish(*id, unit.clone());
-    }
-    for (id, exports) in dependencies {
-        project.publish_ref(*id, exports);
-    }
-    let providers: std::collections::HashSet<FileId> =
-        provider_units.iter().map(|(id, _)| *id).collect();
-    let setup = PassSetup {
-        graph,
-        providers: &providers,
-        provider_units,
-        in_cycle,
-        max_cycle_rounds: None,
-        cancel,
-        texts: Some(texts),
-        memo: None,
-        unit_cache: None,
-        inputs_base: 0,
-    };
-    run_unit(&project, &setup, unit);
-    request.take()
 }
 
 /// Everything a unit reads from the graph besides its own edges and its dependencies' exports:
@@ -2138,7 +2078,7 @@ pub fn check_provider_isolated(
         registry_applies: Default::default(),
         #[cfg(feature = "snapshot")]
         fingerprints: Default::default(),
-        probe: None,
+        probe: &[],
     };
     with_worker(|worker| check_file(&project, worker, id))
 }
@@ -2345,16 +2285,54 @@ static TEST_DELAY_SALT: std::sync::atomic::AtomicUsize = std::sync::atomic::Atom
 // The pool is built once and kept, since each worker owns an arena that is reused
 // from file to file. If the threads cannot be created, None sends the caller to
 // rayon's global pool, which works but has the small default stack.
+// The most workers the pool may have; zero leaves it to rayon.
+static WORKER_LIMIT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Caps the checking workers, for a host short of memory: each one holds its own arenas, so peak
+/// memory grows with their number. Read by the next check. The report does not depend on the
+/// number of workers.
+pub fn set_worker_limit(limit: usize) {
+    WORKER_LIMIT.store(limit, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn build_pool(threads: Option<usize>) -> Option<rayon::ThreadPool> {
+    let mut builder = rayon::ThreadPoolBuilder::new();
+    if let Some(threads) = threads {
+        builder = builder.num_threads(threads);
+    }
+    builder
+        .stack_size(WORKER_STACK_BYTES)
+        .start_handler(|_| crate::stack_guard::set_thread_stack(WORKER_STACK_BYTES))
+        .build()
+        .ok()
+}
+
+/// The pool for work that is not capped: loading the graph, which happens before there is a
+/// project to size the cap from.
 pub(super) fn worker_pool() -> Option<&'static rayon::ThreadPool> {
     static POOL: OnceLock<Option<rayon::ThreadPool>> = OnceLock::new();
-    POOL.get_or_init(|| {
-        rayon::ThreadPoolBuilder::new()
-            .stack_size(WORKER_STACK_BYTES)
-            .start_handler(|_| crate::stack_guard::set_thread_stack(WORKER_STACK_BYTES))
-            .build()
-            .ok()
-    })
-    .as_ref()
+    POOL.get_or_init(|| build_pool(None)).as_ref()
+}
+
+// The pool checking runs on: the shared one, or a smaller one when the limit asks for it. A
+// smaller pool is kept for the life of the process, one for each size asked for.
+fn check_pool() -> Option<&'static rayon::ThreadPool> {
+    static CAPPED: Mutex<BTreeMap<usize, &'static rayon::ThreadPool>> = Mutex::new(BTreeMap::new());
+    let shared = worker_pool()?;
+    let limit = WORKER_LIMIT.load(std::sync::atomic::Ordering::Relaxed);
+    if limit == 0 || limit >= shared.current_num_threads() {
+        return Some(shared);
+    }
+    let mut capped = CAPPED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(pool) = capped.get(&limit) {
+        return Some(pool);
+    }
+    let Some(pool) = build_pool(Some(limit)) else {
+        return Some(shared);
+    };
+    let pool: &'static rayon::ThreadPool = Box::leak(Box::new(pool));
+    capped.insert(limit, pool);
+    Some(pool)
 }
 
 // Checks `ids` in parallel, against the tables as they stand. Used for the providers, which
@@ -2374,7 +2352,7 @@ fn check_files(project: &Project<'_>, ids: &[FileId]) -> Vec<Checked> {
             .map_init(Worker::new, |worker, id| check_file(project, worker, *id))
             .collect()
     };
-    match worker_pool() {
+    match check_pool() {
         Some(pool) => pool.install(check_layer),
         None => check_layer(),
     }
@@ -2897,8 +2875,7 @@ fn dependency_cache_key(
         (Some(_), Some((_, inside))) => inside,
         _ => normalized.as_str(),
     };
-    let flow = project.graph.check_options().flow;
-    let key = super::library_cache::key(cache, stable_name, source, module, flow);
+    let key = super::library_cache::key(cache, stable_name, source, module);
     Some((cache, key))
 }
 
@@ -2999,9 +2976,7 @@ fn check_file(project: &Project<'_>, worker: &mut Worker, id: FileId) -> Checked
                 if let Some(cancel) = project.cancel {
                     ctx = ctx.with_cancel(cancel.clone());
                 }
-                if let Some((target, request)) = project.probe
-                    && target == id
-                {
+                if let Some((_, request)) = project.probe.iter().find(|(target, _)| *target == id) {
                     ctx = ctx.with_probe(request);
                 }
                 let (checked, from_cache_reads) = match hit {

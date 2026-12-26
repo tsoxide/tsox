@@ -56,6 +56,13 @@ pub trait IncrementalDb: SalsaDatabase {
     /// Records that a query body ran, so a test can say which queries executed.
     fn note(&self, query: &str);
 
+    /// Where query bodies count their runs and time.
+    fn metrics(&self) -> &Metrics;
+
+    /// The types kept for the files someone has asked about. Not a tracked input: it changes
+    /// what a query records on the side, never what it returns.
+    fn hover(&self) -> &hover::Hover;
+
     /// The token of the check in progress, if the caller gave one. Read by a query that does
     /// long work, so the work can stop; it is not a tracked input.
     fn cancel_token(&self) -> Option<crate::CancelToken>;
@@ -83,8 +90,15 @@ pub trait IncrementalDb: SalsaDatabase {
     fn cycle_recheck_off(&self) -> bool;
 }
 
+mod hover;
+mod memory;
+mod metrics;
 mod project;
+mod status;
+pub use memory::{MemoryReport, host_available_memory};
+pub use metrics::{Metrics, QueryMetric, QueryTimer};
 pub use project::{CheckStats, IncrementalProject, ModuleHeader, SecondPass};
+pub use status::Completion;
 
 // The database the project drives. `files` maps the checker's FileId to its input, so a
 // file is updated in place and never gets a second input for the same id.
@@ -100,6 +114,10 @@ pub struct Database {
     by_path: Arc<BTreeMap<PathBuf, SourceFile>>,
     // The queries that ran, in order; shared by every handle of the database.
     log: Arc<std::sync::Mutex<Vec<String>>>,
+    // Runs and time per query; shared by every handle.
+    metrics: Arc<Metrics>,
+    // The types of the files asked about; shared by every handle.
+    hover: Arc<hover::Hover>,
     // The caller's cancel token for the check in progress; shared by every handle.
     cancel: Arc<std::sync::Mutex<Option<crate::CancelToken>>>,
     // The project data of the epoch in force, for queries that read it untracked.
@@ -122,6 +140,14 @@ impl IncrementalDb for Database {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(query.to_owned());
+    }
+
+    fn metrics(&self) -> &Metrics {
+        &self.metrics
+    }
+
+    fn hover(&self) -> &hover::Hover {
+        &self.hover
     }
 
     fn cancel_token(&self) -> Option<crate::CancelToken> {
@@ -316,6 +342,8 @@ mod tests {
             files: Arc::default(),
             by_path: Arc::default(),
             log: Arc::default(),
+            metrics: Arc::default(),
+            hover: Arc::default(),
             cancel: Arc::default(),
             current: Arc::default(),
             providers: Arc::default(),

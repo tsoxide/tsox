@@ -887,6 +887,13 @@ pub mod messages {
     }
 
     // tsc points a few well-known global names at the package that declares them.
+    pub fn unresolved_identifier_suggestion(name: &str, suggestion: &str) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::UnresolvedNameSuggestion,
+            format!("Cannot find name '{name}'. Did you mean '{suggestion}'?"),
+        )
+    }
+
     pub fn unresolved_identifier_hint(name: &str) -> Option<DiagnosticMessage> {
         // The names tsc hints for (checked against it: `exports`, `path`, `assert` and the module
         // names are plain "Cannot find name").
@@ -1273,17 +1280,6 @@ pub mod messages {
         )
     }
 
-    /// A control-flow rule that this checker takes in a simpler form than `tsc` does. What
-    /// is narrowed or reported after it can differ from `tsc`.
-    pub fn flow_approximated(what: &str) -> DiagnosticMessage {
-        DiagnosticMessage::new(
-            DiagnosticCode::FlowApproximated,
-            format!(
-                "{what} is not modelled exactly by tsox; narrowing after it may differ from tsc."
-            ),
-        )
-    }
-
     pub fn unimplemented_statement_kind(kind: &str) -> DiagnosticMessage {
         DiagnosticMessage::new(
             DiagnosticCode::UnimplementedStatementKind,
@@ -1551,6 +1547,20 @@ pub mod messages {
         )
     }
 
+    pub fn function_overload_static(must_be: bool) -> DiagnosticMessage {
+        if must_be {
+            DiagnosticMessage::new(
+                DiagnosticCode::OverloadMustBeStatic,
+                "Function overload must be static.".to_string(),
+            )
+        } else {
+            DiagnosticMessage::new(
+                DiagnosticCode::OverloadMustNotBeStatic,
+                "Function overload must not be static.".to_string(),
+            )
+        }
+    }
+
     pub fn constructor_implementation_missing() -> DiagnosticMessage {
         DiagnosticMessage::new(
             DiagnosticCode::ConstructorImplementationMissing,
@@ -1728,22 +1738,6 @@ pub mod messages {
             format!(
                 "effects: '{name}' is {verdict}; {findings}; {unknown_calls} call(s) not classified."
             ),
-        )
-    }
-
-    pub fn flow_shadow_disagreement(name: &str, overlay: &str, flow: &str) -> DiagnosticMessage {
-        DiagnosticMessage::new(
-            DiagnosticCode::FlowShadowDisagreement,
-            format!(
-                "flow shadow: '{name}' is '{overlay}' by the forward pass and '{flow}' by the flow walk."
-            ),
-        )
-    }
-
-    pub fn flow_shadow_read(name: &str, ty: &str) -> DiagnosticMessage {
-        DiagnosticMessage::new(
-            DiagnosticCode::FlowShadowRead,
-            format!("flow shadow: '{name}' is '{ty}' by both."),
         )
     }
 

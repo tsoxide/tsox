@@ -50,6 +50,12 @@ fn project_needs_dom_libraries_inner(graph: &ModuleGraph) -> bool {
         })
 }
 
+/// The same question for one project file, for a caller that built the graph without the DOM
+/// libraries and then saw this file change.
+pub fn file_needs_dom_libraries(source: &str, path: &Path) -> bool {
+    tsox_base::stack_guard::on_big_stack(|| source_needs_dom_libraries(source, path))
+}
+
 fn source_needs_dom_libraries(source: &str, path: &Path) -> bool {
     if source.contains("declare global") {
         return true;

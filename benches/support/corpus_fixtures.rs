@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 //   - a whole part (TSOX_CORPUS_PART, default part-01), the unit the map and CI work in.
 // Settings: TSOX_CORPUS_DIR (environment or .tsox-paths; default <repo>/.corpus), TSOX_CORPUS_TAG (default v6.0.3),
 // TSOX_CORPUS_LIMIT (files in a class, default per caller), TSOX_CORPUS_FETCH=1 fetches when the corpus is missing.
-// Cost: files are checked one at a time on their own (the flat mode of the binary), and a
+// Cost: files are checked one at a time on their own (the cold mode of the binary), and a
 // file that does not read as UTF-8 is skipped.
 
 pub struct CorpusFile {
