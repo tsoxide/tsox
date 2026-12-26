@@ -214,10 +214,11 @@ fn infer_expression_type_inner(
         // `user.address` narrowed by an earlier `user.address !== null` reads as that
         // narrowed type; every other access is typed from its object as before.
         Expression::StaticMemberExpression(member) => {
-            match super::narrow::narrowed_member_type(member, scoping, ctx) {
-                Some(narrowed) => narrowed,
-                None => {
-                    let object_type = infer_expression_type(&member.object, scoping, ctx);
+            match super::narrow::read_member(member, scoping, ctx) {
+                super::narrow::MemberRead::Narrowed(narrowed) => narrowed,
+                super::narrow::MemberRead::Unnarrowed {
+                    object: object_type,
+                } => {
                     let (object_type, short_circuits) = members::strip_nullish_object(
                         &member.object,
                         object_type,
