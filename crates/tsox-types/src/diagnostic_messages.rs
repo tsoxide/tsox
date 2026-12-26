@@ -887,6 +887,13 @@ pub mod messages {
     }
 
     // tsc points a few well-known global names at the package that declares them.
+    pub fn unresolved_identifier_suggestion(name: &str, suggestion: &str) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::UnresolvedNameSuggestion,
+            format!("Cannot find name '{name}'. Did you mean '{suggestion}'?"),
+        )
+    }
+
     pub fn unresolved_identifier_hint(name: &str) -> Option<DiagnosticMessage> {
         // The names tsc hints for (checked against it: `exports`, `path`, `assert` and the module
         // names are plain "Cannot find name").

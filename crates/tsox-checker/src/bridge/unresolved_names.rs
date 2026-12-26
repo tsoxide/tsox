@@ -157,7 +157,7 @@ impl Walker<'_, '_, '_, '_> {
             self.member_hint(name).unwrap_or_else(|| {
                 crate::diagnostic_messages::messages::unresolved_identifier_hint(name)
                     .unwrap_or_else(|| {
-                        crate::diagnostic_messages::messages::unresolved_identifier(name)
+                        super::expressions::spelling::cannot_find_name(id, self.scoping, false, &mut self.ctx.unresolved_name_sites)
                     })
             })
         };
@@ -559,8 +559,14 @@ impl<'a> Visit<'a> for Walker<'_, '_, '_, '_> {
                 allow_legacy_library_fallback,
             )
         {
+            let message = super::expressions::spelling::cannot_find_name(
+                id,
+                self.scoping,
+                true,
+                &mut self.ctx.unresolved_name_sites,
+            );
             self.ctx.error(
-                crate::diagnostic_messages::messages::unresolved_identifier(&id.name),
+                message,
                 id.span,
             );
         }

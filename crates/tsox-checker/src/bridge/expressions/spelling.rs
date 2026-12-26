@@ -120,3 +120,47 @@ pub fn member_names(
     names.extend(interface_member_names(ctx, "Object"));
     names
 }
+
+/// TS2304, or TS2552 when a name in reach is close to the one written: a binding of the right
+/// meaning in this scope or an enclosing one, or, for a type, a library global type.
+pub fn cannot_find_name(
+    ident: &oxc_ast::ast::IdentifierReference,
+    scoping: &oxc_semantic::Scoping,
+    wants_type: bool,
+    sites: &mut std::collections::HashSet<u32>,
+) -> crate::diagnostic_messages::DiagnosticMessage {
+    use crate::diagnostic_messages::messages;
+    let name = ident.name.as_str();
+    if !sites.contains(&ident.span.start) {
+        if sites.len() >= 10 {
+            return messages::unresolved_identifier(name);
+        }
+        sites.insert(ident.span.start);
+    }
+    let mut candidates: Vec<&str> = Vec::new();
+    if let Some(reference) = ident.reference_id.get() {
+        let scope = scoping.get_reference(reference).scope_id();
+        for scope in scoping.scope_ancestors(scope) {
+            let start = candidates.len();
+            for (binding, &symbol) in scoping.get_bindings(scope) {
+                let flags = scoping.symbol_flags(symbol);
+                let fits = if wants_type {
+                    flags.can_be_referenced_by_type()
+                } else {
+                    flags.can_be_referenced_by_value()
+                };
+                if fits {
+                    candidates.push(binding.as_str());
+                }
+            }
+            candidates[start..].sort_unstable();
+        }
+    }
+    if wants_type {
+        candidates.extend(crate::lib_global_types::lib_global_type_names().iter().copied());
+    }
+    match suggest(name, candidates) {
+        Some(found) => messages::unresolved_identifier_suggestion(name, &found),
+        None => messages::unresolved_identifier(name),
+    }
+}

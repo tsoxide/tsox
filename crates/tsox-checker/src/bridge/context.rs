@@ -339,6 +339,10 @@ pub struct CheckContext<'ast, 'src> {
     /// local declaration still shadows a UMD global normally.
     pub global_values: FxHashMap<String, TypeId>,
 
+    // Where a missing name has been reported so far: tsc looks for a spelling suggestion only
+    // for the first ten of them.
+    pub unresolved_name_sites: std::collections::HashSet<u32>,
+
     /// Separate type/value-space capabilities for lexical symbols, both local and
     /// imported. Kept by SymbolId rather than spelling so shadowing and aliases stay correct.
     pub symbol_capabilities: FxHashMap<SymbolId, SymbolCapabilities>,
@@ -721,6 +725,7 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
             imported_function_symbols: FxHashMap::default(),
             ambient_depth: 0,
             global_values: FxHashMap::default(),
+            unresolved_name_sites: Default::default(),
             symbol_capabilities: FxHashMap::default(),
             type_only_value_names: std::collections::HashSet::new(),
         }
