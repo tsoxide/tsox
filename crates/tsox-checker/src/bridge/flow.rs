@@ -188,6 +188,10 @@ pub struct Assignment {
     pub at: ExprRef,
 }
 
+/// The number `this` goes by where a symbol's index is expected: one the scope tree never
+/// hands out.
+pub const THIS_SYMBOL: u32 = u32::MAX - 1;
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum AssignTarget {
     Symbol {
@@ -321,6 +325,8 @@ struct ByBlock {
     /// Function-like nodes, under the block of their parent, in node order.
     closures: HashMap<Block, Vec<NodeId>>,
     reads: HashMap<Block, Vec<oxc_semantic::ReferenceId>>,
+    // `this` is no reference, and a narrowed `this.x` is read through it.
+    thises: HashMap<Block, Vec<NodeId>>,
     writes: HashMap<Block, Vec<oxc_semantic::ReferenceId>>,
 }
 
@@ -403,6 +409,9 @@ impl<'s, 'a> Builder<'s, 'a> {
                         .entry(self.block_of(id))
                         .or_default()
                         .push(id);
+                }
+                AstKind::ThisExpression(_) => {
+                    by.thises.entry(self.block_of(id)).or_default().push(id);
                 }
                 AstKind::ArrowFunctionExpression(_) | AstKind::Function(_) => {
                     let parent = nodes.parent_id(id);
@@ -1199,31 +1208,32 @@ impl<'s, 'a> Builder<'s, 'a> {
                     };
                     let mut path = vec![member.property.name.to_string()];
                     let mut object = &member.object;
-                    let root_ident = loop {
+                    let base = loop {
                         match object {
                             Expression::StaticMemberExpression(inner) => {
                                 path.push(inner.property.name.to_string());
                                 object = &inner.object;
                             }
-                            Expression::Identifier(id) => break Some(id),
+                            Expression::Identifier(id) => {
+                                break scoping
+                                    .get_reference(id.reference_id())
+                                    .symbol_id()
+                                    .map(|s| (s.index() as u32, id.name.to_string()));
+                            }
+                            Expression::ThisExpression(_) => {
+                                break Some((THIS_SYMBOL, "this".to_string()));
+                            }
                             _ => break None,
                         }
                     };
-                    if let Some(ident) = root_ident
-                        && let Some(symbol) =
-                            scoping.get_reference(ident.reference_id()).symbol_id()
-                    {
+                    if let Some((symbol, name)) = base {
                         path.reverse();
                         let block = self.end_block(span, start_block, within);
                         push(
                             block,
                             span.end,
                             Assignment {
-                                target: AssignTarget::Member {
-                                    symbol: symbol.index() as u32,
-                                    name: ident.name.to_string(),
-                                    path,
-                                },
+                                target: AssignTarget::Member { symbol, name, path },
                                 at: self.rel(root, id),
                             },
                         );
@@ -1317,6 +1327,20 @@ impl<'s, 'a> Builder<'s, 'a> {
             out.push(ReferenceFlow {
                 node: self.rel(root, node),
                 symbol: symbol.index() as u32,
+                flow,
+            });
+        }
+        for node in gather(&self.by_block.thises, within, |n| n.index()) {
+            let block = self.block_of(node);
+            let at = self.sem.nodes().kind(node).span().start;
+            let flow = event_nodes
+                .get(&block)
+                .and_then(|list| list.iter().rev().find(|(pos, _)| *pos <= at))
+                .map(|(_, flow)| *flow)
+                .unwrap_or(entry_of[&block]);
+            out.push(ReferenceFlow {
+                node: self.rel(root, node),
+                symbol: THIS_SYMBOL,
                 flow,
             });
         }

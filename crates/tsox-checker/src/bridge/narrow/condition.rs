@@ -154,7 +154,7 @@ pub fn narrowed_member_type(
         return walked;
     }
     // Outside the walk (which seeds its own state) only the walk answers a variable's path.
-    if ctx.shadow.as_ref().is_some_and(|f| f.is_active()) && root_identifier(member).is_some() {
+    if ctx.shadow.as_ref().is_some_and(|f| f.is_active()) && root_node(member).is_some() {
         return None;
     }
     if !ctx.narrow.has_paths() {
@@ -164,16 +164,15 @@ pub fn narrowed_member_type(
     ctx.narrow.get_path(target.symbol_id, &target.path)
 }
 
-// The variable an access chain starts from, with its node.
-fn root_identifier<'a, 'b>(
-    member: &'b StaticMemberExpression<'a>,
-) -> Option<&'b IdentifierReference<'a>> {
+// The node an access chain starts from: a variable or `this`.
+fn root_node(member: &StaticMemberExpression) -> Option<u32> {
     let mut object = &member.object;
     loop {
         match object {
             Expression::StaticMemberExpression(inner) => object = &inner.object,
             Expression::ParenthesizedExpression(inner) => object = &inner.expression,
-            Expression::Identifier(ident) => return Some(ident),
+            Expression::Identifier(ident) => return Some(ident.node_id.get().index() as u32),
+            Expression::ThisExpression(this) => return Some(this.node_id.get().index() as u32),
             _ => return None,
         }
     }
@@ -188,7 +187,7 @@ fn walked_member_type(
     let Some(target) = path_of_member(member, scoping) else {
         return None;
     };
-    let Some(ident) = root_identifier(member) else {
+    let Some(root_node) = root_node(member) else {
         return None;
     };
     if ctx.shadow.is_none() {
@@ -213,7 +212,7 @@ fn walked_member_type(
     let walked = flow.on_path_read(
         ctx,
         scoping,
-        ident.node_id.get().index() as u32,
+        root_node,
         target.symbol_id,
         &target.path,
         declared,
