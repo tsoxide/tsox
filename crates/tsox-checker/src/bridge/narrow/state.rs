@@ -342,9 +342,23 @@ pub fn assigned_narrowed_type(
     if ctx.loop_probe && matches!(ctx.arena.get(assigned), Type::Any | Type::Error) {
         return ctx.arena.never();
     }
+    // tsc's `getAssignmentReducedType`: a member stays when any part of the assigned value may
+    // be assigned to it, so a `string | number` value keeps both.
+    let parts = match ctx.arena.get(assigned) {
+        // An unmodelled part (`Error`) would keep every member.
+        Type::Union(parts) => parts
+            .iter()
+            .copied()
+            .filter(|&part| !matches!(ctx.arena.get(part), Type::Error))
+            .collect(),
+        _ => vec![assigned],
+    };
     let mut kept = Vec::with_capacity(members.len());
     for member in members {
-        if ctx.semantic().is_assignable(assigned, member) {
+        if parts
+            .iter()
+            .any(|&part| ctx.semantic().is_assignable(part, member))
+        {
             kept.push(member);
         }
     }

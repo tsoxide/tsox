@@ -317,6 +317,8 @@ pub struct FlowShadow<'ast> {
     // What the forward pass assigned at each assignment or declarator, by node index: the
     // variable's declared type and the assigned type.
     assigned: HashMap<u32, (TypeId, TypeId)>,
+    // A destructuring writes several variables at one node, so these are kept per symbol.
+    destructured: HashMap<(u32, u32), (TypeId, TypeId)>,
     // Results that do not depend on a loop assumption.
     // Each answer with the declared type it started from: an overload trial gives a
     // parameter another one, and an answer from a rejected trial must not survive it.
@@ -521,6 +523,7 @@ impl<'ast> FlowShadow<'ast> {
             expressions,
             switches,
             assigned: HashMap::default(),
+            destructured: HashMap::default(),
             cache: HashMap::default(),
             paths: Vec::new(),
             member_writes: HashMap::default(),
@@ -555,6 +558,17 @@ impl<'ast> FlowShadow<'ast> {
 
     pub fn note_assignment(&mut self, node_index: u32, declared: TypeId, assigned: TypeId) {
         self.assigned.insert(node_index, (declared, assigned));
+    }
+
+    pub fn note_destructured(
+        &mut self,
+        node_index: u32,
+        symbol: SymbolId,
+        declared: TypeId,
+        assigned: TypeId,
+    ) {
+        self.destructured
+            .insert((node_index, symbol.index() as u32), (declared, assigned));
     }
 
     /// A read of a variable, with the type the overlay gave it. In Active mode this answers with
@@ -1036,7 +1050,8 @@ impl<'ast> FlowShadow<'ast> {
                     return self.before(ctx, scoping, body, &node, symbol, declared);
                 }
                 let at = root + assignment.at.0;
-                match self.assigned.get(&at).copied() {
+                let recorded = self.destructured.get(&(at, symbol)).copied();
+                match recorded.or_else(|| self.assigned.get(&at).copied()) {
                     Some((declared_here, assigned)) => {
                         Found::Ty(assigned_narrowed_type(ctx, declared_here, assigned))
                     }

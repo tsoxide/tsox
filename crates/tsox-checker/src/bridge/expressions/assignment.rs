@@ -1,4 +1,7 @@
-use oxc_ast::ast::{AssignmentExpression, AssignmentOperator, AssignmentTarget, BinaryOperator};
+use oxc_ast::ast::{
+    AssignmentExpression, AssignmentOperator, AssignmentTarget, AssignmentTargetMaybeDefault,
+    AssignmentTargetProperty, BinaryOperator,
+};
 use oxc_semantic::{Scoping, SymbolId};
 use oxc_span::GetSpan;
 
@@ -71,7 +74,9 @@ pub(super) fn infer_assignment_expression_type(
                 rest: false,
             });
         }
-        return ctx.arena.alloc_tuple(types);
+        let source = ctx.arena.alloc_tuple(types);
+        note_destructured_writes(assign, source, scoping, ctx);
+        return source;
     }
     // The target is the contextual type of the right-hand side. It is read first, which
     // reports nothing the right side's own inference would not (the target is only looked
@@ -87,6 +92,9 @@ pub(super) fn infer_assignment_expression_type(
         // wrapped in `as`/`!`/a type assertion, not modeled. Skips the
         // assignability check rather than guessing; the right-hand side's own
         // errors above still stand.
+        if matches!(assign.operator, AssignmentOperator::Assign) {
+            note_destructured_writes(assign, right_type, scoping, ctx);
+        }
         return right_type;
     };
 
@@ -275,10 +283,15 @@ fn logical_narrowed_type(
     declared: TypeId,
     right_type: TypeId,
 ) -> Option<TypeId> {
-    let kept = if matches!(operator, AssignmentOperator::LogicalAnd) {
-        super::super::narrow::narrow_to_falsy(&mut ctx.arena, declared)
-    } else {
-        super::super::narrow::narrow_to_truthy(&mut ctx.arena, declared)
+    let kept = match operator {
+        AssignmentOperator::LogicalAnd => {
+            super::super::narrow::narrow_to_falsy(&mut ctx.arena, declared)
+        }
+        // `??=` writes over a nullish value only, so `0` and `""` stay.
+        AssignmentOperator::LogicalNullish => {
+            super::super::narrow::narrow_to_non_nullish(&mut ctx.arena, declared)
+        }
+        _ => super::super::narrow::narrow_to_truthy(&mut ctx.arena, declared),
     };
     let narrowed = ctx.arena.alloc_union(vec![kept, right_type]);
     (narrowed != declared).then_some(narrowed)
@@ -476,6 +489,114 @@ pub fn narrow_on_assignment(
     ctx.narrow.remove_paths_of(symbol_id);
     let narrowed = super::super::narrow::assigned_narrowed_type(ctx, declared, assigned);
     ctx.narrow.insert(symbol_id, narrowed);
+}
+
+// `[x] = [true]`, `({ y: x } = obj)`: tsc narrows each target by the part of the value it
+// takes, as a plain assignment would. The flow walk is told what that part is.
+fn note_destructured_writes(
+    assign: &AssignmentExpression,
+    source: TypeId,
+    scoping: &Scoping,
+    ctx: &mut CheckContext<'_, '_>,
+) {
+    let node = assign.node_id.get().index() as u32;
+    let mark = ctx.diagnostics.len();
+    note_target(&assign.left, source, node, scoping, ctx);
+    ctx.diagnostics.truncate(mark);
+}
+
+fn note_target(
+    target: &AssignmentTarget,
+    source: TypeId,
+    node: u32,
+    scoping: &Scoping,
+    ctx: &mut CheckContext<'_, '_>,
+) {
+    match target {
+        AssignmentTarget::AssignmentTargetIdentifier(ident) => {
+            note_name(ident, source, node, scoping, ctx);
+        }
+        AssignmentTarget::ArrayAssignmentTarget(pattern) => {
+            for (index, element) in pattern.elements.iter().enumerate() {
+                let Some(element) = element else { continue };
+                let part = match ctx.arena.get(source) {
+                    Type::Tuple(elements) => elements.get(index).map(|e| e.type_id),
+                    Type::Array(element) => Some(*element),
+                    _ => None,
+                };
+                let Some(part) = part else { continue };
+                note_maybe_default(element, part, node, scoping, ctx);
+            }
+        }
+        AssignmentTarget::ObjectAssignmentTarget(pattern) => {
+            for property in &pattern.properties {
+                match property {
+                    AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(p) => {
+                        let name = &p.binding.name;
+                        let mut part = infer_member_access_type(source, name, p.binding.span, ctx);
+                        if let Some(init) = &p.init {
+                            part = with_default(part, init, scoping, ctx);
+                        }
+                        note_name(&p.binding, part, node, scoping, ctx);
+                    }
+                    AssignmentTargetProperty::AssignmentTargetPropertyProperty(p) => {
+                        let Some(name) = p.name.static_name() else {
+                            continue;
+                        };
+                        let part = infer_member_access_type(source, &name, p.name.span(), ctx);
+                        note_maybe_default(&p.binding, part, node, scoping, ctx);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn note_maybe_default(
+    target: &AssignmentTargetMaybeDefault,
+    part: TypeId,
+    node: u32,
+    scoping: &Scoping,
+    ctx: &mut CheckContext<'_, '_>,
+) {
+    if let AssignmentTargetMaybeDefault::AssignmentTargetWithDefault(with) = target {
+        let part = with_default(part, &with.init, scoping, ctx);
+        note_target(&with.binding, part, node, scoping, ctx);
+    } else if let Some(target) = target.as_assignment_target() {
+        note_target(target, part, node, scoping, ctx);
+    }
+}
+
+// A default joins the value's own type. tsc drops `undefined` from the latter; here the two
+// are only joined, which leaves the wider answer.
+fn with_default(
+    part: TypeId,
+    init: &oxc_ast::ast::Expression,
+    scoping: &Scoping,
+    ctx: &mut CheckContext<'_, '_>,
+) -> TypeId {
+    let default = infer_expression_type(init, scoping, ctx);
+    let default = crate::types::widen(&ctx.arena, default);
+    ctx.arena.alloc_union(vec![part, default])
+}
+
+fn note_name(
+    ident: &oxc_ast::ast::IdentifierReference,
+    assigned: TypeId,
+    node: u32,
+    scoping: &Scoping,
+    ctx: &mut CheckContext<'_, '_>,
+) {
+    let Some(symbol_id) = resolve_symbol_id(ident, scoping) else {
+        return;
+    };
+    let Some(declared) = ctx.symbols.get(symbol_id) else {
+        return;
+    };
+    if let Some(shadow) = ctx.shadow.as_mut() {
+        shadow.note_destructured(node, symbol_id, declared, assigned);
+    }
 }
 
 // `user.address = value`: what was known about `user.address` (and anything under it) ends,
