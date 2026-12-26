@@ -1855,7 +1855,7 @@ mod tests {
 
     /// Prints the graph of one file: `TSOX_FLOW_FILE=x.ts cargo test ... flow::tests::show`.
     #[test]
-    #[ignore]
+    #[ignore = "prints the flow graph of the file TSOX_FLOW_FILE names"]
     fn show() {
         let path = std::env::var("TSOX_FLOW_FILE").expect("set TSOX_FLOW_FILE");
         let f = build(&std::fs::read_to_string(path).unwrap());
@@ -1865,7 +1865,7 @@ mod tests {
     /// Run by hand against a larger corpus: `TSOX_FLOW_CORPUS=/path cargo test -p
     /// tsox-checker --lib flow::tests::corpus -- --ignored --nocapture`.
     #[test]
-    #[ignore]
+    #[ignore = "checks every flow graph under the directory TSOX_FLOW_CORPUS names"]
     fn corpus() {
         let dir = std::env::var("TSOX_FLOW_CORPUS").expect("set TSOX_FLOW_CORPUS");
         let built = invariants_over(std::path::Path::new(&dir));
