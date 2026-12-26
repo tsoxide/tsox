@@ -200,6 +200,13 @@ pub fn resolve_identifier_type(
             // A read the walk cannot answer has its declared type.
             let walked = walked.or_else(|| ctx.symbols.get(symbol_id));
             ctx.flow_walk = Some(flow);
+            // A read reported as used before assigned (TS2454) has its declared type, as in
+            // tsc: a guard does not narrow a variable that may hold nothing yet.
+            let walked = if ctx.used_before_assigned(symbol_id, ident.span) {
+                ctx.symbols.get(symbol_id).or(walked)
+            } else {
+                walked
+            };
             if let Some(walked) = walked {
                 // The walk follows the name. The narrowing of its root's property is then
                 // applied to the walk's answer.
