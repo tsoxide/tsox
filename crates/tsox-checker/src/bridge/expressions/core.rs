@@ -98,7 +98,15 @@ pub fn resolve_identifier_type(
         } else {
             crate::diagnostic_messages::messages::unresolved_identifier_hint(&ident.name)
                 .unwrap_or_else(|| {
-                    super::spelling::cannot_find_name(ident, scoping, false, false, &mut ctx.unresolved_name_sites)
+                    let globals = super::spelling::value_global_names(ctx);
+                    super::spelling::cannot_find_name(
+                        ident,
+                        scoping,
+                        false,
+                        false,
+                        &globals,
+                        &mut ctx.unresolved_name_sites,
+                    )
                 })
         };
         ctx.error(message, ident.span());
@@ -281,101 +289,102 @@ pub(in crate::bridge) fn is_library_type_only(name: &str) -> bool {
 // configured project must resolve these names from the selected `.d.ts` declarations or
 // report them as unresolved; otherwise an unselected DOM/runtime global would silently be
 // accepted as `any`.
+pub(in crate::bridge) const AMBIENT_GLOBALS: &[&str] = &[
+    "Error",
+    "TypeError",
+    "RangeError",
+    "SyntaxError",
+    "ReferenceError",
+    "EvalError",
+    "URIError",
+    "AggregateError",
+    "console",
+    "Math",
+    "JSON",
+    "Object",
+    "Array",
+    "Promise",
+    "Date",
+    "Map",
+    "Set",
+    "WeakMap",
+    "WeakSet",
+    "RegExp",
+    "Number",
+    "String",
+    "Boolean",
+    "Symbol",
+    "BigInt",
+    "Reflect",
+    "Proxy",
+    "globalThis",
+    "Intl",
+    "Atomics",
+    "WebAssembly",
+    "arguments",
+    "Int8Array",
+    "Uint8Array",
+    "Uint8ClampedArray",
+    "Int16Array",
+    "Uint16Array",
+    "Int32Array",
+    "Uint32Array",
+    "Float32Array",
+    "Float64Array",
+    "BigInt64Array",
+    "BigUint64Array",
+    "ArrayBuffer",
+    "SharedArrayBuffer",
+    "DataView",
+    "WeakRef",
+    "FinalizationRegistry",
+    "Function",
+    "encodeURIComponent",
+    "decodeURIComponent",
+    "encodeURI",
+    "decodeURI",
+    "escape",
+    "unescape",
+    "eval",
+    "queueMicrotask",
+    "structuredClone",
+    "atob",
+    "btoa",
+    "URL",
+    "URLSearchParams",
+    "TextEncoder",
+    "TextDecoder",
+    "AbortController",
+    "AbortSignal",
+    "Event",
+    "EventTarget",
+    "Blob",
+    "FormData",
+    "Headers",
+    "Request",
+    "Response",
+    "fetch",
+    "performance",
+    "window",
+    "document",
+    "navigator",
+    "location",
+    "localStorage",
+    "sessionStorage",
+    "NaN",
+    "Infinity",
+    "parseInt",
+    "parseFloat",
+    "isNaN",
+    "isFinite",
+    "setTimeout",
+    "clearTimeout",
+    "setInterval",
+    "clearInterval",
+];
+
 pub(in crate::bridge) fn is_ambient_global(name: &str) -> bool {
-    matches!(
-        name,
-        "Error"
-            | "TypeError"
-            | "RangeError"
-            | "SyntaxError"
-            | "ReferenceError"
-            | "EvalError"
-            | "URIError"
-            | "AggregateError"
-            | "console"
-            | "Math"
-            | "JSON"
-            | "Object"
-            | "Array"
-            | "Promise"
-            | "Date"
-            | "Map"
-            | "Set"
-            | "WeakMap"
-            | "WeakSet"
-            | "RegExp"
-            | "Number"
-            | "String"
-            | "Boolean"
-            | "Symbol"
-            | "BigInt"
-            | "Reflect"
-            | "Proxy"
-            | "globalThis"
-            | "Intl"
-            | "Atomics"
-            | "WebAssembly"
-            | "arguments"
-            | "Int8Array"
-            | "Uint8Array"
-            | "Uint8ClampedArray"
-            | "Int16Array"
-            | "Uint16Array"
-            | "Int32Array"
-            | "Uint32Array"
-            | "Float32Array"
-            | "Float64Array"
-            | "BigInt64Array"
-            | "BigUint64Array"
-            | "ArrayBuffer"
-            | "SharedArrayBuffer"
-            | "DataView"
-            | "WeakRef"
-            | "FinalizationRegistry"
-            | "Function"
-            | "encodeURIComponent"
-            | "decodeURIComponent"
-            | "encodeURI"
-            | "decodeURI"
-            | "escape"
-            | "unescape"
-            | "eval"
-            | "queueMicrotask"
-            | "structuredClone"
-            | "atob"
-            | "btoa"
-            | "URL"
-            | "URLSearchParams"
-            | "TextEncoder"
-            | "TextDecoder"
-            | "AbortController"
-            | "AbortSignal"
-            | "Event"
-            | "EventTarget"
-            | "Blob"
-            | "FormData"
-            | "Headers"
-            | "Request"
-            | "Response"
-            | "fetch"
-            | "performance"
-            | "window"
-            | "document"
-            | "navigator"
-            | "location"
-            | "localStorage"
-            | "sessionStorage"
-            | "NaN"
-            | "Infinity"
-            | "parseInt"
-            | "parseFloat"
-            | "isNaN"
-            | "isFinite"
-            | "setTimeout"
-            | "clearTimeout"
-            | "setInterval"
-            | "clearInterval"
-    )
+    AMBIENT_GLOBALS.contains(&name)
 }
 
 // A destructured binding's own narrowing, kept to the members the root's property narrowing also

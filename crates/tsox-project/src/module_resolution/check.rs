@@ -2808,6 +2808,42 @@ impl ImportSource for ImportsOf<'_> {
             .unwrap_or_default()
     }
 
+    fn global_value_names(&self) -> Vec<String> {
+        // A namespace that holds values (`console`) is listed under its members' qualified
+        // names, so a value among them also names the root.
+        let mut names: Vec<String> = self
+            .project
+            .globals
+            .global_names
+            .iter()
+            .filter(|(_, keys)| {
+                keys.iter().any(|&key| {
+                    self.decl(key).is_some_and(|d| {
+                        d.kind
+                            .symbol_spaces()
+                            .contains(tsox_base::keys::SymbolSpaces::VALUE)
+                    })
+                })
+            })
+            .map(|(name, _)| name.split('.').next().unwrap_or(name).to_string())
+            .collect();
+        // The DOM files are only loaded for a program that names something in them, so a
+        // misspelled DOM name finds nothing loaded to point at.
+        let options = self.project.graph.compiler_options();
+        if tsox_base::standard_lib::StandardLibrarySet::for_options(&options)
+            .is_ok_and(|set| set.has_dom_family())
+        {
+            names.extend(
+                tsox_base::standard_lib::dom_value_names()
+                    .iter()
+                    .map(|name| name.to_string()),
+            );
+        }
+        names.sort();
+        names.dedup();
+        names
+    }
+
     fn requires_registered_global_types(&self) -> bool {
         self.standard_library_registry_applies()
     }

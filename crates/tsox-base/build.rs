@@ -49,6 +49,21 @@ fn names(text: &str, types_only: bool) -> BTreeSet<String> {
         .collect()
 }
 
+// The names a top-level declaration gives a value: what an expression can refer to.
+fn value_names(text: &str) -> impl Iterator<Item = String> + '_ {
+    text.lines()
+        .filter(|l| !l.starts_with(char::is_whitespace))
+        .filter_map(|l| {
+            let rest = l.strip_prefix("declare ").unwrap_or(l);
+            let kind = rest.split_whitespace().next()?;
+            matches!(
+                kind,
+                "var" | "let" | "const" | "function" | "class" | "namespace"
+            )
+            .then(|| declared(l, false).map(str::to_owned))?
+        })
+}
+
 fn emit(out: &Path, file: &str, ident: &str, set: &BTreeSet<String>) {
     let mut s = format!("pub(crate) static {ident}: &[&str] = &[\n");
     for n in set {
@@ -62,6 +77,8 @@ fn main() {
     println!("cargo:rerun-if-changed=lib");
     let dir = Path::new("lib/typescript-6.0.3");
     let (mut es_all, mut dom_all, mut types) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+    let mut dom_values = BTreeSet::new();
+    let mut later = BTreeSet::new();
     for entry in fs::read_dir(dir).unwrap() {
         let file = entry.unwrap().file_name().into_string().unwrap();
         let Some(stem) = file
@@ -70,6 +87,11 @@ fn main() {
         else {
             continue;
         };
+        // Names only a library after ES2020 declares: known names, not misspellings.
+        if stem.starts_with("es") && !is_es(stem) && !stem.ends_with(".full") {
+            let text = fs::read_to_string(dir.join(&file)).unwrap();
+            later.extend(names(&text, false));
+        }
         let dom = DOM_FAMILY.contains(&stem);
         if !(dom || is_es(stem) || stem == "decorators" || stem == "decorators.legacy") {
             continue;
@@ -78,6 +100,10 @@ fn main() {
         types.extend(names(&text, true));
         if dom {
             dom_all.extend(names(&text, false));
+            // The worker and script-host files are not part of the default libraries.
+            if stem.starts_with("dom") {
+                dom_values.extend(value_names(&text));
+            }
         } else if is_es(stem) {
             es_all.extend(names(&text, false));
         }
@@ -86,4 +112,12 @@ fn main() {
     let out = std::path::PathBuf::from(env::var("OUT_DIR").unwrap());
     emit(&out, "lib_global_types.rs", "LIB_GLOBAL_TYPES", &types);
     emit(&out, "dom_only_globals.rs", "DOM_ONLY_GLOBALS", &dom_only);
+    emit(
+        &out,
+        "dom_value_globals.rs",
+        "DOM_VALUE_GLOBALS",
+        &dom_values,
+    );
+    let later: BTreeSet<String> = later.difference(&es_all).cloned().collect();
+    emit(&out, "later_es_globals.rs", "LATER_ES_GLOBALS", &later);
 }
