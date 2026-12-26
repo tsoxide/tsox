@@ -149,7 +149,7 @@ pub fn resolve_identifier_type(
     let root_narrowed = root_property.and_then(|(root, property)| {
         let node = ident.node_id.get().index() as u32;
         match ctx.shadow.take() {
-            Some(mut flow) if flow.is_active() => {
+            Some(mut flow) => {
                 let mark = ctx.diagnostics.len();
                 let declared = ctx.symbols.get(root).map(|object| {
                     super::infer_member_access_type(object, &property, ident.span, ctx)
@@ -196,17 +196,9 @@ pub fn resolve_identifier_type(
         // the forward overlay's answer, noted for the comparison in shadow mode.
         let walk = ctx.shadow.take();
         if let Some(mut flow) = walk {
-            let walked = flow.on_read(
-                ctx,
-                scoping,
-                ident.node_id.get().index() as u32,
-                symbol_id,
-                &ident.name,
-                ident.span(),
-                result,
-            );
+            let walked = flow.on_read(ctx, scoping, ident.node_id.get().index() as u32, symbol_id);
             // A read the walk cannot answer has its declared type; the overlay is not asked.
-            let walked = walked.or_else(|| flow.is_active().then(|| ctx.symbols.get(symbol_id))?);
+            let walked = walked.or_else(|| ctx.symbols.get(symbol_id));
             ctx.shadow = Some(flow);
             if let Some(walked) = walked {
                 // The walk follows the name. The narrowing of its root's property is then

@@ -154,7 +154,7 @@ pub fn narrowed_member_type(
         return walked;
     }
     // Outside the walk (which seeds its own state) only the walk answers a variable's path.
-    if ctx.shadow.as_ref().is_some_and(|f| f.is_active()) && root_node(member).is_some() {
+    if ctx.shadow.is_some() && root_node(member).is_some() {
         return None;
     }
     if !ctx.narrow.has_paths() {

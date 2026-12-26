@@ -14,7 +14,6 @@ mod support;
 mod variables;
 
 pub(super) use patterns::{bind_params, bind_pattern};
-pub(super) use support::statement_leaves_flow;
 pub(super) use support::statement_leaves_flow_with;
 pub(in crate::bridge) use support::{
     implicit_any_bindings, is_javascript_file_name, report_implicit_any_params,
@@ -25,7 +24,7 @@ pub(in crate::bridge) use classes::report_class_surface;
 use control_flow::{
     check_do_while_statement, check_for_in_statement, check_for_of_statement, check_for_statement,
     check_if_statement, check_labeled_statement, check_switch_statement, check_try_statement,
-    check_while_statement, record_break, record_continue,
+    check_while_statement,
 };
 pub(crate) use functions::check_function_ahead;
 use functions::{check_function_declaration, hoist_function_declarations};
@@ -183,16 +182,8 @@ pub fn check_statement(stmt: &Statement, scoping: &Scoping, ctx: &mut CheckConte
                 ctx.namespace.pop_scope();
             }
         }
-        // Neither has a type of its own to check, but each one carries the narrowing in
-        // force where it happens to the loop, switch or label it jumps to, so the code
-        // after that construct (or the next pass of the loop) can join it in. A labelled
-        // `break outer;` is still just this variant with a label attached.
-        Statement::BreakStatement(jump) => {
-            record_break(jump.label.as_ref().map(|label| label.name.as_str()), ctx)
-        }
-        Statement::ContinueStatement(jump) => {
-            record_continue(jump.label.as_ref().map(|label| label.name.as_str()), ctx)
-        }
+        // Nothing to check: where they jump to is in the flow graph.
+        Statement::BreakStatement(_) | Statement::ContinueStatement(_) => {}
         // The thrown value is an expression like any other; what a throw does to the
         // code after it is statement_always_exits' and statement_leaves_flow's business.
         Statement::ThrowStatement(throw) => {

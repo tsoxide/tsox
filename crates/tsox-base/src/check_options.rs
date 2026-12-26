@@ -352,44 +352,15 @@ mod read_tests {
     }
 }
 
-/// How the backward flow resolver takes part in a check. Set by the caller (the CLI reads
-/// `TSOX_FLOW` and `TSOX_FLOW_SHADOW` once and passes the result down); the checker never reads
-/// the environment.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FlowMode {
-    /// The forward overlay alone (`TSOX_FLOW=overlay`).
-    Overlay,
-    /// The resolver answers where it can and the overlay answers where it cannot.
-    Active,
-    /// The resolver is compared with the overlay, reporting only the reads they disagree on.
-    Disagreements,
-    /// The resolver is compared with the overlay at every read it can answer.
-    All,
-}
-
-/// The flow settings of a check. Both feature switches default on, which is the behaviour the
-/// checker has always had.
+/// The flow settings of a check. Set by the caller; the checker never reads the environment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FlowOptions {
-    pub mode: FlowMode,
-    /// The resolver answers for `switch` statements.
-    pub switch: bool,
-    /// The resolver answers for loops.
-    pub loops: bool,
-    /// Adds the active mode's fallbacks (the reads the overlay answers, by reason) to the totals.
-    pub fallbacks: bool,
-    /// Prints each unrecorded write the comparison could not explain, to stderr.
+    /// Prints each write the flow walk could not explain, to stderr.
     pub trace: bool,
 }
 
 impl FlowOptions {
-    pub const DEFAULT: Self = Self {
-        mode: FlowMode::Active,
-        switch: true,
-        loops: true,
-        fallbacks: false,
-        trace: false,
-    };
+    pub const DEFAULT: Self = Self { trace: false };
 }
 
 impl Default for FlowOptions {

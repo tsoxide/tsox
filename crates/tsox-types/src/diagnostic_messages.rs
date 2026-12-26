@@ -1273,17 +1273,6 @@ pub mod messages {
         )
     }
 
-    /// A control-flow rule that this checker takes in a simpler form than `tsc` does. What
-    /// is narrowed or reported after it can differ from `tsc`.
-    pub fn flow_approximated(what: &str) -> DiagnosticMessage {
-        DiagnosticMessage::new(
-            DiagnosticCode::FlowApproximated,
-            format!(
-                "{what} is not modelled exactly by tsox; narrowing after it may differ from tsc."
-            ),
-        )
-    }
-
     pub fn unimplemented_statement_kind(kind: &str) -> DiagnosticMessage {
         DiagnosticMessage::new(
             DiagnosticCode::UnimplementedStatementKind,
@@ -1742,22 +1731,6 @@ pub mod messages {
             format!(
                 "effects: '{name}' is {verdict}; {findings}; {unknown_calls} call(s) not classified."
             ),
-        )
-    }
-
-    pub fn flow_shadow_disagreement(name: &str, overlay: &str, flow: &str) -> DiagnosticMessage {
-        DiagnosticMessage::new(
-            DiagnosticCode::FlowShadowDisagreement,
-            format!(
-                "flow shadow: '{name}' is '{overlay}' by the forward pass and '{flow}' by the flow walk."
-            ),
-        )
-    }
-
-    pub fn flow_shadow_read(name: &str, ty: &str) -> DiagnosticMessage {
-        DiagnosticMessage::new(
-            DiagnosticCode::FlowShadowRead,
-            format!("flow shadow: '{name}' is '{ty}' by both."),
         )
     }
 

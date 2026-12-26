@@ -14,15 +14,7 @@ fn check(fixture_source: &str, file_name: &str) -> Vec<tsox::Diagnostic> {
     let result = common::check_source(fixture_source, file_name);
     assert!(result.is_ok(), "fixture should at least parse: {result:?}");
     result
-        .map(|checked| {
-            // A FlowApproximated warning says what was simplified, not what the source means;
-            // these tests are about the errors.
-            checked
-                .diagnostics
-                .into_iter()
-                .filter(|d| d.code != DiagnosticCode::FlowApproximated)
-                .collect()
-        })
+        .map(|checked| checked.diagnostics.into_iter().collect())
         .unwrap_or_default()
 }
 
@@ -216,7 +208,6 @@ fn narrowing_does_not_leak_between_switch_cases() {
 #[test]
 fn narrowing_does_not_leak_past_switch() {
     let source = include_str!("fixtures/narrowing-scopes/narrowing_does_not_leak_past_switch.ts");
-    // The fallthrough warning (TSR9015) is not what this test is about; count errors only.
     let diagnostics: Vec<_> = check(source, "narrowing_does_not_leak_past_switch.ts")
         .into_iter()
         .filter(|d| d.severity == tsox::Severity::Error)
@@ -345,7 +336,6 @@ fn switch_case_narrowing_does_not_leak_to_the_next_case() {
     let source = include_str!(
         "fixtures/control-flow-narrowing/switch_case_narrowing_does_not_leak_to_the_next_case.ts"
     );
-    // The fallthrough warning (TSR9015) is not what this test is about; count errors only.
     let diagnostics: Vec<_> = check(
         source,
         "switch_case_narrowing_does_not_leak_to_the_next_case.ts",

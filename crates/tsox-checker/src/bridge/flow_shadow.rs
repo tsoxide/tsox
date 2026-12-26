@@ -1,37 +1,14 @@
-// The backward flow resolver (F2).
+// The backward flow resolver: the one place narrowing across statements is answered.
 //
-// The overlay in `narrow/` threads a "what is known about each variable" state forward through
-// the statements. The flow table (`crate::flow`) is the same program as a graph, and the question
-// "what is the type of this read" is answered on it by walking antecedents backwards from the
-// read: an assignment gives the assigned type, a condition narrows the type before it, a join
-// unions its paths, a loop head iterates to a fixpoint. This module does that walk, and it has two
-// roles.
+// The flow table (`crate::flow`) is the program as a graph, and "what is the type of this read"
+// is answered on it by walking antecedents backwards from the read: an assignment gives the
+// assigned type, a condition narrows the type before it, a join unions its paths, a loop head
+// iterates to a fixpoint. A read the walk cannot answer has its declared type.
 //
-// Active (the default): the walk answers each read of a variable whose declared type narrowing
-// changes (a union, or `unknown`), and the overlay answers whenever the walk cannot. The walk
-// says it cannot, and the overlay keeps the read, for:
-//   * code that can be reached through an exception edge (`try`/`catch`/`finally`): the graph
-//     enters a `catch` from the end of its `try`, where tsc enters it from the start and from after
-//     every assignment, so the overlay stays in charge there until the graph is fixed;
-//   * an `a ?? b` edge, and an assignment whose type the forward pass has not recorded: an
-//     `x += 1`, a destructuring, or a write later in a loop's body than the read at its top;
-//   * a variable declared in an outer function (the overlay carries narrowing of a `const` into a
-//     closure; the walk starts a function from the declared type);
-//   * a variable in a destructuring group, and every variable in a file that declares an
-//     assertion function: the overlay narrows through those at places the graph has no node for;
-//   * a read nothing reaches.
-// `TSOX_FLOW=overlay` turns the walk off and leaves the overlay alone.
-//
-// Shadow (`TSOX_FLOW_SHADOW=1`): the overlay answers and the walk is compared with it at every read,
-// each difference reported as a warning (TSR9201). `=all` also reports every read the walk answered
-// (TSR9202), for joining both sides with tsc's types. This is how the cutover was measured.
-//
-// What is reused rather than rewritten: a condition narrows a type by the overlay's own
-// `narrow_condition` (a scratch overlay holding just the one variable at the type being
-// narrowed), a `switch` clause by `narrow_switch_case` / `narrow_switch_default`, and an
-// assignment by `assigned_narrowed_type`, fed the assigned type the forward pass recorded at the
-// assignment. So a disagreement is about the graph walk (which paths meet, in what order, what a
-// loop settles to), not about how one test narrows one type.
+// What is reused: a condition narrows a type by `narrow_condition` (a scratch state holding
+// just the one variable at the type being narrowed), a `switch` clause by `narrow_switch_case`
+// / `narrow_switch_default`, and an assignment by `assigned_narrowed_type`, fed the assigned
+// type the checking pass recorded at the assignment.
 
 use crate::fxhash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::cell::Cell;
@@ -47,7 +24,7 @@ use super::narrow::{
     narrow_switch_default, switch_discriminant, without_repeated_tags,
 };
 use crate::arena::TypeId;
-use crate::check_options::{FlowMode, FlowOptions};
+use crate::check_options::FlowOptions;
 use crate::flow::{
     Assignment, Assume, EdgeKind, FileFlow, FlowId, FlowKind, FlowNode, build_with_roots,
 };
@@ -55,9 +32,6 @@ use crate::types::Type;
 
 thread_local! {
     static FLOW: Cell<FlowOptions> = const { Cell::new(FlowOptions::DEFAULT) };
-    static ENABLED: Cell<Option<bool>> = const { Cell::new(None) };
-    static EVERY_READ: Cell<bool> = const { Cell::new(false) };
-    static OVERLAY_ONLY: Cell<bool> = const { Cell::new(false) };
     static STEPS: Cell<(u64, u64)> = const { Cell::new((0, 0)) };
 }
 
@@ -68,161 +42,13 @@ pub fn walk_steps_for_current_thread() -> (u64, u64) {
     STEPS.with(|cell| cell.get())
 }
 
-/// Turns the comparison (shadow mode) on or off for checks run on this thread. Tests use this; a
-/// process that is not a test uses `TSOX_FLOW_SHADOW`.
-pub fn enable_for_current_thread(on: bool) {
-    ENABLED.with(|cell| cell.set(Some(on)));
-}
-
-/// With the shadow on for this thread, also report every read it could answer, agreeing or not
-/// (TSR9202), so a test can see that the walk actually ran.
-pub fn report_every_read_for_current_thread(on: bool) {
-    EVERY_READ.with(|cell| cell.set(on));
-}
-
-/// Makes checks on this thread use the forward overlay alone, as if `TSOX_FLOW=overlay`.
-pub fn use_overlay_only_for_current_thread(on: bool) {
-    OVERLAY_ONLY.with(|cell| cell.set(on));
-}
-
-// Which role the walk plays. A thread-local override wins over the options: shadow comparison
-// first, then overlay-only. Without an override the options of the file being checked decide.
-fn mode() -> Mode {
-    mode_with_overrides(FLOW.with(|cell| cell.get()))
-}
-
-fn mode_with_overrides(flow: FlowOptions) -> Mode {
-    if let Some(on) = ENABLED.with(|cell| cell.get()) {
-        return match (on, EVERY_READ.with(|cell| cell.get())) {
-            (false, _) => Mode::Off,
-            (true, false) => Mode::Disagreements,
-            (true, true) => Mode::All,
-        };
-    }
-    if OVERLAY_ONLY.with(|cell| cell.get()) {
-        return Mode::Off;
-    }
-    match flow.mode {
-        FlowMode::Overlay => Mode::Off,
-        FlowMode::Active => Mode::Active,
-        FlowMode::Disagreements => Mode::Disagreements,
-        FlowMode::All => Mode::All,
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    /// The walk plays no part.
-    Off,
-    /// The walk answers where it can; the overlay answers where it cannot.
-    Active,
-    Disagreements,
-    All,
-}
-
-// The kinds of structure a body can have that the walk may be switched on for separately. A body
-// with neither is conditions and assignments only.
-// Marks an id as a property path (see `FlowShadow::paths`).
 const PATH: u32 = 1 << 31;
-
-const SWITCH: u8 = 1;
-const LOOP: u8 = 2;
-
-// Which of them the walk answers for, from the options of the file being checked.
-fn enabled_features() -> u8 {
-    features_of(FLOW.with(|cell| cell.get()))
-}
-
-fn features_of(flow: FlowOptions) -> u8 {
-    (if flow.switch { SWITCH } else { 0 }) | (if flow.loops { LOOP } else { 0 })
-}
 
 // Sets the flow settings for the checks that follow on this thread. The checker calls this at the
 // start of each file with that file's options, so a worker thread that checks many files always
 // uses the options of the file in front of it.
 pub fn configure_for_current_thread(flow: FlowOptions) {
     FLOW.with(|cell| cell.set(flow));
-}
-
-// What the comparison found, summed over every file this process checked. The library prints
-// nothing: a front end asks for the text with `take_summary` when it is done.
-static SUMMARY: std::sync::Mutex<Option<Summary>> = std::sync::Mutex::new(None);
-
-#[derive(Default)]
-struct Summary {
-    agreed: usize,
-    disagreed: usize,
-    unknown: usize,
-    unreachable: usize,
-    fallback: FallbackCounts,
-}
-
-fn add_to_summary(stats: &ShadowStats) {
-    let mut guard = SUMMARY
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let summary = guard.get_or_insert_with(Summary::default);
-    summary.agreed += stats.agreed as usize;
-    summary.disagreed += stats.disagreed as usize;
-    summary.unknown += stats.unknown as usize;
-    summary.unreachable += stats.unreachable as usize;
-    let (sum, add) = (&mut summary.fallback, &stats.fallback);
-    sum.destructured += add.destructured;
-    sum.assertion_function += add.assertion_function;
-    sum.unsupported_structure += add.unsupported_structure;
-    sum.dead_code += add.dead_code;
-    sum.not_narrowable += add.not_narrowable;
-    sum.walk_inconclusive += add.walk_inconclusive;
-    sum.why_outer_variable += add.why_outer_variable;
-    sum.why_unrecorded_write += add.why_unrecorded_write;
-    sum.why_other += add.why_other;
-}
-
-/// The comparison totals of every shadow-mode file checked so far, as the two lines
-/// `xtask flow-stress` reads, and clears them. `None` when no file was compared.
-pub fn take_summary() -> Option<String> {
-    let summary = SUMMARY
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .take()?;
-    let mut text = format!(
-        "flow shadow: {} agreed, {} disagreed, {} unknown, {} unreachable",
-        summary.agreed, summary.disagreed, summary.unknown, summary.unreachable
-    );
-    text.push_str(&format!("\nflow shadow fallbacks: {:?}", summary.fallback));
-    Some(text)
-}
-
-#[cfg(test)]
-mod settings_tests {
-    use super::*;
-
-    #[test]
-    fn the_settings_that_change_an_answer_change_the_fingerprint() {
-        let default = settings_fingerprint(FlowOptions::default());
-        use_overlay_only_for_current_thread(true);
-        let overlay = settings_fingerprint(FlowOptions::default());
-        use_overlay_only_for_current_thread(false);
-        enable_for_current_thread(true);
-        let shadow = settings_fingerprint(FlowOptions::default());
-        enable_for_current_thread(false);
-        assert_ne!(default, overlay);
-        assert_ne!(default, shadow);
-        assert_ne!(overlay, shadow);
-    }
-}
-
-/// A number that changes when any setting that changes what a check reports changes: the
-/// comparison mode, the overlay-only switch and the enabled features. A cache keyed on the
-/// options alone would otherwise hand a result made under one setting to a run under another.
-pub fn settings_fingerprint(flow: FlowOptions) -> u64 {
-    let mode = match mode_with_overrides(flow) {
-        Mode::Off => 0u64,
-        Mode::Active => 1,
-        Mode::Disagreements => 2,
-        Mode::All => 3,
-    };
-    mode | (u64::from(features_of(flow)) << 8) | (u64::from(OVERLAY_ONLY.with(|c| c.get())) << 16)
 }
 
 /// What the walk found for one question.
@@ -246,45 +72,9 @@ impl Found {
     }
 }
 
-/// One read the walk answered, and what each side said.
-#[derive(Clone, Debug)]
-pub struct Observation {
-    pub span: Span,
-    pub name: String,
-    pub overlay: String,
-    pub flow: String,
-    pub agree: bool,
-}
-
-#[derive(Default, Debug, Clone)]
-pub struct ShadowStats {
-    pub agreed: u32,
-    pub disagreed: u32,
-    pub unknown: u32,
-    pub unreachable: u32,
-    /// Reads the walk handed back to the overlay, by reason (active mode).
-    pub fallback: FallbackCounts,
-}
-
-/// Why the walk left a read to the overlay. One counter per reason in `resolve_now`.
-#[derive(Default, Debug, Clone)]
-pub struct FallbackCounts {
-    pub destructured: u32,
-    pub assertion_function: u32,
-    pub unsupported_structure: u32,
-    pub dead_code: u32,
-    pub not_narrowable: u32,
-    pub walk_inconclusive: u32,
-    // Within an inconclusive walk, the node that gave no answer.
-    pub why_outer_variable: u32,
-    pub why_unrecorded_write: u32,
-    pub why_other: u32,
-}
-
 type Key = (usize, FlowId, u32);
 
 pub struct FlowShadow<'ast> {
-    mode: Mode,
     graph: FileFlow,
     // Where each body's `ExprRef`s count from: add one to a reference to get a node index.
     roots: Vec<u32>,
@@ -297,16 +87,13 @@ pub struct FlowShadow<'ast> {
     assign_rights: HashMap<u32, &'ast Expression<'ast>>,
     // `for (x of xs)` and `for (x in o)` with a variable on the left, by the statement's node index.
     each_targets: HashSet<u32>,
-    // The statement each read sits in (by where it starts), to tell a read in dead code, and which
-    // kinds of structure each body has, so each kind can be switched on separately.
+    // The statement each read sits in (by where it starts), to tell a read in dead code.
     read_statement: HashMap<u32, u32>,
-    body_uses: Vec<u8>,
     // The name written by a `??=`, by the index of its node: the left side of the condition.
     nullish_targets: HashMap<u32, SymbolId>,
     // For a body that is an arrow function or function expression: the body it is made in, the
     // flow node there, and where the closure starts. Indexed by body.
     made_in: Vec<Option<(usize, FlowId, u32)>>,
-    features: u8,
     // Where the expressions the flow nodes name are, by node index, and the expressions
     // themselves where they can be taken from the node that holds them: a test from its `if`, a
     // `switch`'s discriminant from the `switch`. Holding the semantic nodes' own references keeps
@@ -343,28 +130,11 @@ pub struct FlowShadow<'ast> {
     assumptions: HashMap<Key, Found>,
     loop_depth: u32,
     recursion: u32,
-    // The reads met so far, answered once the whole file has been checked: a read at the top of
-    // a loop is met before the assignments in the loop's body, whose types the walk needs.
-    pending: Vec<PendingRead>,
-    observations: Vec<Observation>,
-    pub stats: ShadowStats,
-}
-
-struct PendingRead {
-    node_index: u32,
-    symbol: SymbolId,
-    name: String,
-    span: Span,
-    overlay: TypeId,
 }
 
 impl<'ast> FlowShadow<'ast> {
     /// Builds the shadow for a file, or `None` when it is off or the file has no flow to walk.
     pub fn new(program: &'ast Program<'ast>, semantic: &Semantic<'ast>) -> Option<Self> {
-        let mode = mode();
-        if mode == Mode::Off {
-            return None;
-        }
         let (graph, roots) = build_with_roots(semantic, program);
         if graph.bodies.is_empty() {
             return None;
@@ -407,17 +177,6 @@ impl<'ast> FlowShadow<'ast> {
                 }
             }
         }
-        let body_uses: Vec<u8> = graph
-            .bodies
-            .iter()
-            .map(|body| {
-                body.nodes.iter().fold(0u8, |uses, node| match node.kind {
-                    FlowKind::Clause { .. } => uses | SWITCH,
-                    FlowKind::LoopHead => uses | LOOP,
-                    _ => uses,
-                })
-            })
-            .collect();
         let mut made_in: Vec<Option<(usize, FlowId, u32)>> = vec![None; graph.bodies.len()];
         {
             let by_node: HashMap<u32, usize> = roots
@@ -507,7 +266,6 @@ impl<'ast> FlowShadow<'ast> {
         }
         let _ = program;
         Some(Self {
-            mode,
             graph,
             roots,
             reads,
@@ -515,10 +273,8 @@ impl<'ast> FlowShadow<'ast> {
             assign_rights,
             each_targets,
             read_statement,
-            body_uses,
             nullish_targets,
             made_in,
-            features: enabled_features(),
             spans,
             expressions,
             switches,
@@ -535,9 +291,6 @@ impl<'ast> FlowShadow<'ast> {
             assumptions: HashMap::default(),
             loop_depth: 0,
             recursion: 0,
-            pending: Vec::new(),
-            observations: Vec::new(),
-            stats: ShadowStats::default(),
         })
     }
 
@@ -546,10 +299,6 @@ impl<'ast> FlowShadow<'ast> {
     // A rejected write (`o.s += "!"` on a number): the path reads as it did before.
     pub fn note_member_write_rejected(&mut self, node_index: u32) {
         self.member_writes.insert(node_index, None);
-    }
-
-    pub fn is_active(&self) -> bool {
-        self.mode == Mode::Active
     }
 
     pub fn note_member_write(&mut self, node_index: u32, leaves: TypeId) {
@@ -571,33 +320,19 @@ impl<'ast> FlowShadow<'ast> {
             .insert((node_index, symbol.index() as u32), (declared, assigned));
     }
 
-    /// A read of a variable, with the type the overlay gave it. In Active mode this answers with
-    /// the walk's type when it has one; otherwise it notes the read for the comparison.
+    /// The walk's type for a read, or `None` when it has none and the declared type stands.
     pub fn on_read(
         &mut self,
         ctx: &mut CheckContext<'ast, '_>,
         scoping: &Scoping,
         node_index: u32,
         symbol: SymbolId,
-        name: &str,
-        span: Span,
-        overlay: TypeId,
     ) -> Option<TypeId> {
-        if self.mode == Mode::Active {
-            return self.resolve_now(ctx, scoping, node_index, symbol);
-        }
-        self.note_read(node_index, symbol, name, span, overlay);
-        None
+        self.resolve_now(ctx, scoping, node_index, symbol)
     }
 
-    // The walk's type for a read, now, or `None` when the overlay should answer. Only a declared
-    // type that narrowing changes is asked about; anything else reads as itself either way. What
-    // earlier reads found is reused (see `type_at`).
-    // What every answer starts from, whether the walk answers the read (`resolve_now`) or only
-    // compares with the overlay (`resolve_read`): no leftovers from the last read. The two used to
-    // prepare differently, so a comparison could inherit an `Unknown` the answering path would
-    // have asked again. Returns where the diagnostics stood, so the caller can drop anything the
-    // walk emitted while it typed an initializer.
+    // No leftovers from the last read. Returns where the diagnostics stood, so the caller can
+    // drop anything the walk emitted while it typed an initializer.
     fn begin_read(&mut self, ctx: &mut CheckContext<'ast, '_>) -> usize {
         self.scratch.clear();
         self.unknown.clear();
@@ -614,11 +349,6 @@ impl<'ast> FlowShadow<'ast> {
     ) -> Option<TypeId> {
         let &(body, flow, read_symbol) = self.reads.get(&node_index)?;
         if read_symbol as usize != symbol.index() {
-            return None;
-        }
-        // A body with a kind of structure the walk is not switched on for stays with the overlay.
-        if self.body_uses[body] & !self.features != 0 {
-            self.stats.fallback.unsupported_structure += 1;
             return None;
         }
         let declared = ctx.symbols.get(symbol)?;
@@ -639,10 +369,7 @@ impl<'ast> FlowShadow<'ast> {
             Found::Ty(own) if ctx.destructured_index.contains_key(&symbol) => {
                 match self.group_type(ctx, scoping, body, flow, symbol, own) {
                     Some(ty) => Found::Ty(ty),
-                    None => {
-                        self.stats.fallback.destructured += 1;
-                        Found::Unknown
-                    }
+                    None => Found::Unknown,
                 }
             }
             other => other,
@@ -650,116 +377,13 @@ impl<'ast> FlowShadow<'ast> {
         ctx.diagnostics.truncate(diagnostics_before);
         match found {
             Found::Ty(ty) => Some(ty),
-            _ => {
-                self.stats.fallback.walk_inconclusive += 1;
-                None
-            }
+            _ => None,
         }
     }
 
-    /// Notes a read and the type the overlay gave it. `overlay` is the type the checker is about
-    /// to use for the read.
-    pub fn note_read(
-        &mut self,
-        node_index: u32,
-        symbol: SymbolId,
-        name: &str,
-        span: Span,
-        overlay: TypeId,
-    ) {
-        if self.reads.contains_key(&node_index) {
-            self.pending.push(PendingRead {
-                node_index,
-                symbol,
-                name: name.to_string(),
-                span,
-                overlay,
-            });
-        }
-    }
-
-    // Compares the walk's answer for one read with what the overlay gave.
-    fn resolve_read(
-        &mut self,
-        ctx: &mut CheckContext<'ast, '_>,
-        scoping: &Scoping,
-        read: PendingRead,
-    ) {
-        let Some(&(body, flow, read_symbol)) = self.reads.get(&read.node_index) else {
-            return;
-        };
-        if read_symbol as usize != read.symbol.index() {
-            return;
-        }
-        let Some(declared) = ctx.symbols.get(read.symbol) else {
-            return;
-        };
-        let diagnostics_before = self.begin_read(ctx);
-        let found = self.type_at(
-            ctx,
-            scoping,
-            body,
-            flow,
-            read.symbol.index() as u32,
-            declared,
-        );
-        ctx.diagnostics.truncate(diagnostics_before);
-        let walked = match found {
-            Found::Unknown => {
-                self.stats.unknown += 1;
-                return;
-            }
-            Found::Bottom => {
-                self.stats.unreachable += 1;
-                return;
-            }
-            Found::Ty(ty) => ty,
-        };
-        let agree = ctx.arena.structurally_equal(walked, read.overlay);
-        if agree {
-            self.stats.agreed += 1;
-        } else {
-            self.stats.disagreed += 1;
-        }
-        if !agree || self.mode == Mode::All {
-            self.observations.push(Observation {
-                span: read.span,
-                name: read.name,
-                overlay: crate::type_display::display_type(&ctx.arena, read.overlay),
-                flow: crate::type_display::display_type(&ctx.arena, walked),
-                agree,
-            });
-        }
-    }
-
-    /// Emits what was found as warnings, in source order.
-    pub fn report(mut self, ctx: &mut CheckContext<'ast, '_>, scoping: &Scoping) {
-        for read in std::mem::take(&mut self.pending) {
-            self.resolve_read(ctx, scoping, read);
-        }
+    /// Records what the file cost, for `walk_steps_for_current_thread`.
+    pub fn finish(self) {
         STEPS.with(|cell| cell.set((self.calls, self.computed)));
-        // With the fallbacks option, the active mode's fallbacks join the totals, which is how the
-        // remaining reads the overlay answers are counted by reason.
-        let fallbacks = FLOW.with(|cell| cell.get().fallbacks);
-        if self.mode == Mode::All || (self.mode == Mode::Active && fallbacks) {
-            add_to_summary(&self.stats);
-        }
-        self.observations.sort_by_key(|o| o.span.start);
-        for observation in &self.observations {
-            let message = if observation.agree {
-                crate::diagnostic_messages::messages::flow_shadow_read(
-                    &observation.name,
-                    &observation.overlay,
-                )
-            } else {
-                crate::diagnostic_messages::messages::flow_shadow_disagreement(
-                    &observation.name,
-                    &observation.overlay,
-                    &observation.flow,
-                )
-            };
-            ctx.warning(message, observation.span);
-        }
     }
 
     // ---- the walk -------------------------------------------------------------------------
@@ -876,11 +500,8 @@ impl<'ast> FlowShadow<'ast> {
         path: &[String],
         declared: TypeId,
     ) -> Option<TypeId> {
-        if self.mode != Mode::Active {
-            return None;
-        }
         let &(body, flow, read_symbol) = self.reads.get(&root_node)?;
-        if read_symbol as usize != read_as.index() || self.body_uses[body] & !self.features != 0 {
+        if read_symbol as usize != read_as.index() {
             return None;
         }
         let root = symbol.index() as u32;
@@ -1088,7 +709,6 @@ impl<'ast> FlowShadow<'ast> {
                         if self.each_targets.contains(&at) {
                             return Found::Ty(declared);
                         }
-                        self.stats.fallback.why_unrecorded_write += 1;
                         if FLOW.with(|cell| cell.get().trace)
                             && let Some(span) = self.spans.get(&at)
                         {

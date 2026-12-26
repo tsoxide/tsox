@@ -2875,8 +2875,7 @@ fn dependency_cache_key(
         (Some(_), Some((_, inside))) => inside,
         _ => normalized.as_str(),
     };
-    let flow = project.graph.check_options().flow;
-    let key = super::library_cache::key(cache, stable_name, source, module, flow);
+    let key = super::library_cache::key(cache, stable_name, source, module);
     Some((cache, key))
 }
 

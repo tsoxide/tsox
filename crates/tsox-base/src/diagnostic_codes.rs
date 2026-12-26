@@ -296,13 +296,10 @@ pub enum DiagnosticCode {
     UnresolvableTypeAnnotation,
     UnresolvableDestructuringTypeAnnotation,
     UnresolvableTypeParameterConstraint,
-    FlowApproximated,
 
     // 9100s: the checker itself failed (no tsc counterpart)
     InternalCheckerError,
     NestingTooDeep,
-    FlowShadowDisagreement,
-    FlowShadowRead,
     /// Call effects of a function, reported by the effects layer (the `effects` option).
     EffectSummary,
 }
@@ -560,11 +557,8 @@ impl DiagnosticCode {
             UnresolvableTypeAnnotation => "TSR9012",
             UnresolvableDestructuringTypeAnnotation => "TSR9013",
             UnresolvableTypeParameterConstraint => "TSR9014",
-            FlowApproximated => "TSR9015",
             InternalCheckerError => "TSR9101",
             NestingTooDeep => "TSR9102",
-            FlowShadowDisagreement => "TSR9201",
-            FlowShadowRead => "TSR9202",
             EffectSummary => "TSR9301",
         }
     }
@@ -828,11 +822,8 @@ impl DiagnosticCode {
             | UnresolvableTypeAnnotation
             | UnresolvableDestructuringTypeAnnotation
             | UnresolvableTypeParameterConstraint
-            | FlowApproximated
             | InternalCheckerError
             | NestingTooDeep
-            | FlowShadowDisagreement
-            | FlowShadowRead
             | EffectSummary => return None,
         })
     }

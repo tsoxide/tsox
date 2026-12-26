@@ -102,12 +102,7 @@ impl Tally {
 }
 
 fn main() -> ExitCode {
-    let code = main_inner();
-    // The library prints nothing; the comparison totals (`TSOX_FLOW_SHADOW`) are ours to show.
-    if let Some(summary) = tsox::take_flow_shadow_summary() {
-        eprintln!("{summary}");
-    }
-    code
+    main_inner()
 }
 
 fn main_inner() -> ExitCode {
@@ -162,13 +157,7 @@ fn main_inner() -> ExitCode {
         print_help();
         return ExitCode::from(2);
     };
-    options.flow = match flow_from_env() {
-        Ok(flow) => flow,
-        Err(message) => {
-            eprintln!("error: {message}");
-            return ExitCode::from(2);
-        }
-    };
+    options.flow = flow_from_env();
 
     // `--cold` (also spelled `--fast`) is the default check run from nothing: the same query layer
     // with no library cache, so nothing from an earlier run can change its answer. Two modes in
@@ -735,42 +724,12 @@ fn parse_options(args: &[String]) -> Option<Options> {
 }
 
 // The flow settings the environment asks for. The library takes them as options and never reads
-// the environment itself; this is the one place the variables are read.
-//   TSOX_FLOW=overlay           the forward overlay alone
-//   TSOX_FLOW_SHADOW=1|all      compare the walk with the overlay (`all`: at every read)
-//   TSOX_FLOW_FEATURES=...      which of `switch`, `loop` the walk answers for (default `all`)
-//   TSOX_FLOW_FALLBACKS, TSOX_FLOW_TRACE   set (to anything) to turn these on
-fn flow_from_env() -> Result<tsox::FlowOptions, String> {
-    let mode = match env::var("TSOX_FLOW_SHADOW").as_deref() {
-        Ok("all") => tsox::FlowMode::All,
-        Ok("0") | Ok("") | Err(_) => match env::var("TSOX_FLOW").as_deref() {
-            Ok("overlay") => tsox::FlowMode::Overlay,
-            _ => tsox::FlowMode::Active,
-        },
-        Ok(_) => tsox::FlowMode::Disagreements,
-    };
-    let features = env::var("TSOX_FLOW_FEATURES").unwrap_or_else(|_| "all".to_string());
-    let (mut switch, mut loops) = (false, false);
-    for name in features.split(',') {
-        match name.trim() {
-            "all" => (switch, loops) = (true, true),
-            "switch" => switch = true,
-            "loop" => loops = true,
-            "none" => {}
-            other => {
-                return Err(format!(
-                    "TSOX_FLOW_FEATURES: unknown feature `{other}` (expected all, switch, loop or none)"
-                ));
-            }
-        }
-    }
-    Ok(tsox::FlowOptions {
-        mode,
-        switch,
-        loops,
-        fallbacks: env::var_os("TSOX_FLOW_FALLBACKS").is_some(),
+// the environment itself.
+//   TSOX_FLOW_TRACE   set (to anything) to print the writes the flow walk could not explain
+fn flow_from_env() -> tsox::FlowOptions {
+    tsox::FlowOptions {
         trace: env::var_os("TSOX_FLOW_TRACE").is_some(),
-    })
+    }
 }
 
 fn parse_project_arg(args: &[String]) -> Option<String> {

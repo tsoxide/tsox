@@ -371,7 +371,7 @@ fn bodies_phase<'ast>(
     ctx.lazy.collect(program);
     statements::check_top_level(program, scoping, ctx);
     if let Some(shadow) = ctx.shadow.take() {
-        shadow.report(ctx, scoping);
+        shadow.finish();
     }
     if ctx.cancelled {
         return;
