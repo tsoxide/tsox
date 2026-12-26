@@ -157,7 +157,15 @@ impl Walker<'_, '_, '_, '_> {
             self.member_hint(name).unwrap_or_else(|| {
                 crate::diagnostic_messages::messages::unresolved_identifier_hint(name)
                     .unwrap_or_else(|| {
-                        super::expressions::spelling::cannot_find_name(id, self.scoping, false, false, &mut self.ctx.unresolved_name_sites)
+                        let globals = super::expressions::spelling::value_global_names(self.ctx);
+                        super::expressions::spelling::cannot_find_name(
+                            id,
+                            self.scoping,
+                            false,
+                            false,
+                            &globals,
+                            &mut self.ctx.unresolved_name_sites,
+                        )
                     })
             })
         };
@@ -568,12 +576,10 @@ impl<'a> Visit<'a> for Walker<'_, '_, '_, '_> {
                 self.scoping,
                 true,
                 library_names,
+                &[],
                 &mut self.ctx.unresolved_name_sites,
             );
-            self.ctx.error(
-                message,
-                id.span,
-            );
+            self.ctx.error(message, id.span);
         }
         // Type arguments (`Array<Missing>`) are references too.
         walk::walk_ts_type_reference(self, it);

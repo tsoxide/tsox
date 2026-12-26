@@ -128,6 +128,17 @@ pub fn is_dom_family_library(name: &str) -> bool {
 /// True when `name` is a global that only the DOM-family libraries declare: no ES library
 /// declares it. A project that never uses such a name, and never declares one, does not need
 /// those files to be loaded to get the same diagnostics.
+pub fn dom_value_names() -> &'static [&'static str] {
+    crate::dom_value_globals::DOM_VALUE_GLOBALS
+}
+
+/// True when only a library after ES2020 declares `name`.
+pub fn is_later_es_global(name: &str) -> bool {
+    crate::later_es_globals::LATER_ES_GLOBALS
+        .binary_search(&name)
+        .is_ok()
+}
+
 pub fn is_dom_only_global(name: &str) -> bool {
     crate::dom_only_globals::DOM_ONLY_GLOBALS
         .binary_search(&name)

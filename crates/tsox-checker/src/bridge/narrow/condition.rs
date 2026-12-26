@@ -143,16 +143,67 @@ pub(super) fn path_ref(expr: &Expression, scoping: &Scoping) -> Option<PathRef> 
     }
 }
 
+/// What a read of `a.b` starts from: the type narrowing gave that path, or else the type of
+/// `a`, which the caller reads `b` from.
+pub enum MemberRead {
+    Narrowed(TypeId),
+    Unnarrowed { object: TypeId },
+}
+
+// The object is inferred exactly once here. Inferring it for the flow walk and again for the
+// read would double the work at every link of a chain.
+pub fn read_member(
+    member: &StaticMemberExpression,
+    scoping: &Scoping,
+    ctx: &mut CheckContext<'_, '_>,
+) -> MemberRead {
+    if let Some((target, root_node)) = walk_target(member, scoping, ctx) {
+        return walked_member_read(member, target, root_node, scoping, ctx);
+    }
+    match state_member_type(member, scoping, ctx) {
+        Some(narrowed) => MemberRead::Narrowed(narrowed),
+        None => MemberRead::Unnarrowed {
+            object: super::super::expressions::infer_expression_type(&member.object, scoping, ctx),
+        },
+    }
+}
+
 // What `a.b` currently reads as because a condition or an assignment narrowed that exact
-// path, if one did. None costs one length check when no path was ever narrowed.
+// path, if one did. For a caller that has already checked `a`: nothing is reported here.
 pub fn narrowed_member_type(
     member: &StaticMemberExpression,
     scoping: &Scoping,
     ctx: &mut CheckContext<'_, '_>,
 ) -> Option<TypeId> {
-    if let Some(walked) = walked_member_type(member, scoping, ctx) {
-        return walked;
+    let Some((target, root_node)) = walk_target(member, scoping, ctx) else {
+        return state_member_type(member, scoping, ctx);
+    };
+    let mark = ctx.diagnostics.len();
+    let read = walked_member_read(member, target, root_node, scoping, ctx);
+    ctx.diagnostics.truncate(mark);
+    match read {
+        MemberRead::Narrowed(narrowed) => Some(narrowed),
+        MemberRead::Unnarrowed { .. } => None,
     }
+}
+
+// The path and root node the flow walk answers, when there is a walk and the chain has both.
+fn walk_target(
+    member: &StaticMemberExpression,
+    scoping: &Scoping,
+    ctx: &CheckContext<'_, '_>,
+) -> Option<(PathRef, u32)> {
+    ctx.flow_walk.as_ref()?;
+    path_of_member(member, scoping).zip(root_node(member))
+}
+
+// The answer from the narrowing state. None costs one length check when no path was ever
+// narrowed.
+fn state_member_type(
+    member: &StaticMemberExpression,
+    scoping: &Scoping,
+    ctx: &CheckContext<'_, '_>,
+) -> Option<TypeId> {
     // Outside the walk (which seeds its own state) only the walk answers a variable's path.
     if ctx.flow_walk.is_some() && root_node(member).is_some() {
         return None;
@@ -178,36 +229,27 @@ fn root_node(member: &StaticMemberExpression) -> Option<u32> {
     }
 }
 
-// The flow walk's answer for `a.b`, when it has one and it differs from the declared type.
-fn walked_member_type(
+// The flow walk's answer for `a.b`, taken when it differs from the declared type. A narrowed
+// read reports nothing about `a`.
+fn walked_member_read(
     member: &StaticMemberExpression,
+    target: PathRef,
+    root_node: u32,
     scoping: &Scoping,
     ctx: &mut CheckContext<'_, '_>,
-) -> Option<Option<TypeId>> {
-    let Some(target) = path_of_member(member, scoping) else {
-        return None;
-    };
-    let Some(root_node) = root_node(member) else {
-        return None;
-    };
-    if ctx.flow_walk.is_none() {
-        return None;
-    }
+) -> MemberRead {
     let mark = ctx.diagnostics.len();
-    let mut bare = ctx.narrow.clone();
-    bare.remove_paths_of(target.symbol_id);
-    let saved = std::mem::replace(&mut ctx.narrow, bare);
     let object = super::super::expressions::infer_expression_type(&member.object, scoping, ctx);
+    let reported = ctx.diagnostics.len();
     let declared = super::super::expressions::infer_member_access_type(
         object,
         &member.property.name,
         member.property.span,
         ctx,
     );
-    ctx.narrow = saved;
-    ctx.diagnostics.truncate(mark);
+    ctx.diagnostics.truncate(reported);
     let Some(mut flow) = ctx.flow_walk.take() else {
-        return None;
+        return MemberRead::Unnarrowed { object };
     };
     let walked = flow.on_path_read(
         ctx,
@@ -219,7 +261,13 @@ fn walked_member_type(
         declared,
     );
     ctx.flow_walk = Some(flow);
-    walked.map(|ty| (!ctx.arena.structurally_equal(ty, declared)).then_some(ty))
+    match walked.filter(|&ty| !ctx.arena.structurally_equal(ty, declared)) {
+        Some(narrowed) => {
+            ctx.diagnostics.truncate(mark);
+            MemberRead::Narrowed(narrowed)
+        }
+        None => MemberRead::Unnarrowed { object },
+    }
 }
 
 // `typeof a.b === "string"`, `a.b === null`, `a.b !== undefined`, `a.b === "x"` and the
@@ -442,4 +490,49 @@ pub(super) fn by_symbol(
         NarrowState::from_single(symbol_id, true_type),
         NarrowState::from_single(symbol_id, false_type),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::arena::TypeArena;
+    use crate::bridge::{FileEnv, check_file};
+    use crate::types::FileId;
+
+    fn errors(source: &str) -> usize {
+        let mut arena = TypeArena::default();
+        check_file(
+            source,
+            "a.ts",
+            FileId::new(0),
+            &mut arena,
+            FileEnv::default(),
+        )
+        .unwrap()
+        .unwrap()
+        .0
+        .len()
+    }
+
+    // Work that doubles at each link never finishes sixty of them.
+    #[test]
+    fn a_long_member_chain_is_inferred_once_per_link() {
+        let chain = ".next".repeat(60);
+        let source = format!(
+            "interface Node {{ next: Node }}\ndeclare const head: Node;\n\
+             const tail: Node = head{chain};\nhead{chain}.missing;\n"
+        );
+        assert_eq!(errors(&source), 1);
+    }
+
+    #[test]
+    fn a_missing_property_inside_a_chain_is_reported_once() {
+        assert_eq!(errors("declare const o: { a: {} };\no.a.nope.deeper;\n"), 1);
+    }
+
+    #[test]
+    fn a_narrowed_path_reads_as_narrowed() {
+        let source = "declare const o: { a: { b: string | null } };\n\
+            if (o.a.b !== null) { const s: string = o.a.b; }\n";
+        assert_eq!(errors(source), 0);
+    }
 }

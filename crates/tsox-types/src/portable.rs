@@ -1112,6 +1112,11 @@ pub trait ImportSource: DeclProvider {
         Vec::new()
     }
 
+    /// Every global that has a value, sorted: what a misspelled name may have meant.
+    fn global_value_names(&self) -> Vec<String> {
+        Vec::new()
+    }
+
     /// True when `name` is a global declared `const`, which an assignment cannot write to.
     fn global_name_is_const(&self, _name: &str) -> bool {
         false

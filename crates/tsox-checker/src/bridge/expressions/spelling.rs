@@ -128,6 +128,7 @@ pub fn cannot_find_name(
     scoping: &oxc_semantic::Scoping,
     wants_type: bool,
     library_names: bool,
+    value_globals: &[String],
     sites: &mut std::collections::HashSet<u32>,
 ) -> crate::diagnostic_messages::DiagnosticMessage {
     use crate::diagnostic_messages::messages;
@@ -137,6 +138,11 @@ pub fn cannot_find_name(
             return messages::unresolved_identifier(name);
         }
         sites.insert(ident.span.start);
+    }
+    // A name a newer library declares is not a misspelling: `Float16Array` is not
+    // `Float64Array`.
+    if tsox_base::standard_lib::is_later_es_global(name) {
+        return messages::unresolved_identifier(name);
     }
     let mut candidates: Vec<&str> = Vec::new();
     if let Some(reference) = ident.reference_id.get() {
@@ -157,6 +163,9 @@ pub fn cannot_find_name(
             candidates[start..].sort_unstable();
         }
     }
+    if !wants_type {
+        candidates.extend(value_globals.iter().map(String::as_str));
+    }
     if wants_type && library_names {
         // The DOM's names are not what tsc suggests here: only the ES library's are.
         candidates.extend(
@@ -170,4 +179,25 @@ pub fn cannot_find_name(
         Some(found) => messages::unresolved_identifier_suggestion(name, &found),
         None => messages::unresolved_identifier(name),
     }
+}
+
+/// The global value names the checker resolves without a declaration in the file: the values
+/// a configured project loaded, and, for a standalone check, the legacy ambient list. A name
+/// the checker would accept is one a suggestion may point at.
+pub fn value_global_names(ctx: &crate::bridge::context::CheckContext<'_, '_>) -> Vec<String> {
+    let mut names: Vec<String> = ctx.global_values.keys().cloned().collect();
+    if let Some(source) = ctx.imports {
+        names.extend(source.global_value_names());
+    }
+    let legacy = ctx
+        .imports
+        .is_none_or(|source| !source.requires_registered_global_values());
+    if legacy {
+        names.extend(
+            crate::bridge::expressions::core::AMBIENT_GLOBALS
+                .iter()
+                .map(|n| n.to_string()),
+        );
+    }
+    names
 }
