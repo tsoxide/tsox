@@ -216,6 +216,10 @@ pub(super) fn property_may_equal(arena: &TypeArena, candidate: TypeId, literal: 
     if candidate == literal {
         return true;
     }
+    // `{ type: `${string}_SUCCESS` }` tested against "FOO_SUCCESS": the pattern decides.
+    if matches!(arena.get(candidate), Type::Template(_)) {
+        return crate::subtyping::is_subtype(arena, literal, candidate);
+    }
     // matches! rather than a match with `=> true` arms: every arm is a bare bool,
     // which clippy::match_like_matches_macro rejects under -D warnings.
     matches!(

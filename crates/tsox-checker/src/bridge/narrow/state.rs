@@ -363,8 +363,17 @@ pub fn assigned_narrowed_type(
         }
     }
     if kept.is_empty() {
-        declared
+        return declared;
+    }
+    // tsc keeps the reduced type only when the whole value fits it (a rejected write does not
+    // narrow).
+    let reduced = ctx.arena.alloc_union(kept);
+    if parts
+        .iter()
+        .all(|&part| ctx.semantic().is_assignable(part, reduced))
+    {
+        reduced
     } else {
-        ctx.arena.alloc_union(kept)
+        declared
     }
 }
