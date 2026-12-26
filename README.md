@@ -43,7 +43,7 @@ Under them:
 - **The incremental query layer** (`tsox-db`, behind the `incremental` feature): re-checks only what an
   edit can affect. The language server and the WebAssembly build use it.
 
-Each layer depends only on the ones before it in the list of crates under [How it is built](#how-it-is-built).
+Each crate depends only on the ones before it in the list under [Crates](#crates).
 
 ## Experiments
 
@@ -125,23 +125,59 @@ console.log(checker.checkSource("let a: string = 1;", "a.ts"));
 
 More in the [guide](https://tsoxide.github.io/tsox/guide/install).
 
-## How it is built
+## How it works
 
-Oxc supplies the parser, AST and scopes. tsox is the part that makes TypeScript mean something:
+tsox checks a project in five stages. Each stage hands a plain result to the next, so the checker
+itself never needs to know whether it runs once from the command line or inside a long-lived editor.
+
+1. **Configuration.** `tsconfig.json` decides which files are in the project and how imports resolve
+   (`paths`, `baseUrl`, `extends`, `references`). The resolver is `oxc_resolver`, wrapped so its
+   errors become tsox's own.
+2. **Module graph.** Each file is a node, and each resolved import is an edge. The graph is then
+   split into strongly connected components: a group of files that import each other in a cycle is one
+   component, and the components form a directed acyclic graph (a DAG). Nothing in that DAG depends on
+   itself, so it can be ordered.
+3. **Scheduler.** Each component waits for the components it imports. A count of unfinished
+   dependencies is kept per component, and a component that reaches zero goes onto a ready queue, so a
+   worker takes it as soon as its inputs are done. Results are gathered by component, so the report
+   is the same whatever order the work finished in, and a panic in one component is reported as that
+   component's failure without stopping the rest.
+4. **Checking a component.** Each component is checked in its own type arena. It reads only what the
+   components it imports have published: their declarations and export lists. Its own declarations are
+   then published for the components that import it, which is what lets a cross-file name resolve.
+5. **Query layer (editor and watch mode).** The same units are memoized in an incremental query engine
+   (Salsa, in `tsox-db`). Each unit's answer is a query keyed by what it reads. An edit reruns the
+   units whose inputs changed, stops where a rerun produces the same output (so an unchanged export
+   cuts off its importers), and reuses everything else. A body edit that keeps a file's exports
+   reruns only that file.
 
 ```text
-TypeScript source ─► Oxc (parse, scopes) ─► checker ─► project layer ─► incremental layer
-                                                                    └► diagnostics to CLI, LSP, WASM
+files ─► module graph ─► DAG of components ─► scheduler (ready queue) ─► unit per component ─► report
+                                                      │                        ▲
+                                                      └─► query layer ─────────┘  (memos, reruns only what an edit reaches)
 ```
 
-- Rules are tables (passes, narrowers, call effects, repairs), so a new rule is a new row.
-- One semantic model per file serves the tools that come after the checker (emit, insight).
+The command line keeps the one-shot path by default, which is the fastest cold run. `--incremental`
+and `--watch` use the query layer; the language server and the WebAssembly build use it directly.
+Both paths produce the same report, and that is tested against a cold check after random edits.
 
+### Crates
+
+Oxc supplies the parser, AST and scopes. tsox is the part that makes TypeScript mean something.
 The crates, in dependency order: `tsox-base` · `tsox-types` · `tsox-model` · `tsox-checker` ·
 `tsox-project` · `tsox-db` · `tsox` (facade) · `tsox-ir` · `tsox-cli` · `tsox-emit` · `tsox-lsp` ·
-`tsox-wasm` · `tsox-xtask`. A script enforces that each depends only on those before it. The full tree
-and the milestone-to-test map are in [project structure](docs/project-structure.md); the design notes are
-under [docs/architecture](docs/architecture).
+`tsox-wasm` · `tsox-xtask`. A script enforces that each depends only on those before it.
+
+- **`tsox-types`:** the type arena with interning, structural assignability, and generic inference.
+- **`tsox-checker`:** walks the AST and produces diagnostics. Its control-flow narrowing is answered by a
+  backward walk over a flow graph, one read at a time.
+- **`tsox-project`:** the module graph, the scheduler, configuration, and partial results when a file
+  cannot be fully checked.
+- **`tsox-db`:** the incremental query layer (behind the `incremental` feature).
+
+The full tree and the milestone-to-test map are in [project structure](docs/project-structure.md). The
+design notes are under [docs/architecture](docs/architecture): start with
+[the project engine](docs/architecture/project-engine.md) and [the query layer](docs/architecture/query-layer.md).
 
 ## Develop
 
