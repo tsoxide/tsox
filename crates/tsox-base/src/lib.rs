@@ -11,6 +11,7 @@
 
 pub mod check_options;
 pub mod compiler_options;
+mod default_lib_value_globals;
 pub mod diagnostic_codes;
 pub mod diagnostic_view;
 pub mod diagnostics;

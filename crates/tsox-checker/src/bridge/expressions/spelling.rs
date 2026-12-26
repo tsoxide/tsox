@@ -194,7 +194,7 @@ pub fn value_global_names(ctx: &crate::bridge::context::CheckContext<'_, '_>) ->
         .is_none_or(|source| !source.requires_registered_global_values());
     if legacy {
         names.extend(
-            crate::bridge::expressions::core::AMBIENT_GLOBALS
+            tsox_base::standard_lib::default_lib_value_names()
                 .iter()
                 .map(|n| n.to_string()),
         );

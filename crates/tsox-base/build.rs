@@ -78,6 +78,7 @@ fn main() {
     let dir = Path::new("lib/typescript-6.0.3");
     let (mut es_all, mut dom_all, mut types) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     let mut dom_values = BTreeSet::new();
+    let mut es_values = BTreeSet::new();
     let mut later = BTreeSet::new();
     for entry in fs::read_dir(dir).unwrap() {
         let file = entry.unwrap().file_name().into_string().unwrap();
@@ -106,6 +107,7 @@ fn main() {
             }
         } else if is_es(stem) {
             es_all.extend(names(&text, false));
+            es_values.extend(value_names(&text));
         }
     }
     let dom_only: BTreeSet<String> = dom_all.difference(&es_all).cloned().collect();
@@ -117,6 +119,15 @@ fn main() {
         "dom_value_globals.rs",
         "DOM_VALUE_GLOBALS",
         &dom_values,
+    );
+    // What tsc's default library (ES plus DOM) declares as a value: the names a standalone
+    // check accepts without any library loaded.
+    let default_values: BTreeSet<String> = es_values.union(&dom_values).cloned().collect();
+    emit(
+        &out,
+        "default_lib_value_globals.rs",
+        "DEFAULT_LIB_VALUE_GLOBALS",
+        &default_values,
     );
     let later: BTreeSet<String> = later.difference(&es_all).cloned().collect();
     emit(&out, "later_es_globals.rs", "LATER_ES_GLOBALS", &later);
