@@ -127,6 +127,7 @@ pub fn cannot_find_name(
     ident: &oxc_ast::ast::IdentifierReference,
     scoping: &oxc_semantic::Scoping,
     wants_type: bool,
+    library_names: bool,
     sites: &mut std::collections::HashSet<u32>,
 ) -> crate::diagnostic_messages::DiagnosticMessage {
     use crate::diagnostic_messages::messages;
@@ -156,7 +157,7 @@ pub fn cannot_find_name(
             candidates[start..].sort_unstable();
         }
     }
-    if wants_type {
+    if wants_type && library_names {
         candidates.extend(crate::lib_global_types::lib_global_type_names().iter().copied());
     }
     match suggest(name, candidates) {

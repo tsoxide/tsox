@@ -98,7 +98,7 @@ pub fn resolve_identifier_type(
         } else {
             crate::diagnostic_messages::messages::unresolved_identifier_hint(&ident.name)
                 .unwrap_or_else(|| {
-                    super::spelling::cannot_find_name(ident, scoping, false, &mut ctx.unresolved_name_sites)
+                    super::spelling::cannot_find_name(ident, scoping, false, false, &mut ctx.unresolved_name_sites)
                 })
         };
         ctx.error(message, ident.span());
