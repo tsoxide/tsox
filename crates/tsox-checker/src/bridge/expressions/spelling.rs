@@ -158,7 +158,13 @@ pub fn cannot_find_name(
         }
     }
     if wants_type && library_names {
-        candidates.extend(crate::lib_global_types::lib_global_type_names().iter().copied());
+        // The DOM's names are not what tsc suggests here: only the ES library's are.
+        candidates.extend(
+            crate::lib_global_types::lib_global_type_names()
+                .iter()
+                .copied()
+                .filter(|name| !tsox_base::standard_lib::is_dom_only_global(name)),
+        );
     }
     match suggest(name, candidates) {
         Some(found) => messages::unresolved_identifier_suggestion(name, &found),
