@@ -214,6 +214,7 @@ fn walked_member_type(
         scoping,
         root_node,
         target.symbol_id,
+        target.symbol_id,
         &target.path,
         declared,
     );

@@ -139,13 +139,36 @@ pub fn resolve_identifier_type(
 
     // A destructured binding reads its root's property: a narrowing of `root.prop` holds for it
     // too, as tsc treats a destructured name as a read of its parent's property.
-    let root_narrowed = ctx
+    let root_property = ctx
         .destructured_index
         .get(&symbol_id)
         .and_then(|(group, property)| {
             let root = ctx.destructured_groups.get(*group)?.root?;
-            ctx.narrow.get_path(root, std::slice::from_ref(property))
+            Some((root, property.clone()))
         });
+    let root_narrowed = root_property.and_then(|(root, property)| {
+        let node = ident.node_id.get().index() as u32;
+        match ctx.shadow.take() {
+            Some(mut flow) if flow.is_active() => {
+                let mark = ctx.diagnostics.len();
+                let declared = ctx.symbols.get(root).map(|object| {
+                    super::infer_member_access_type(object, &property, ident.span, ctx)
+                });
+                ctx.diagnostics.truncate(mark);
+                let walked = declared.and_then(|declared| {
+                    let path = std::slice::from_ref(&property);
+                    flow.on_path_read(ctx, scoping, node, root, symbol_id, path, declared)
+                        .filter(|&walked| walked != declared)
+                });
+                ctx.shadow = Some(flow);
+                walked
+            }
+            shadow => {
+                ctx.shadow = shadow;
+                ctx.narrow.get_path(root, std::slice::from_ref(&property))
+            }
+        }
+    });
     // A plain write (`[x] = v`, `for (x of v)`) is not a read: tsc gives it the declared type.
     if let Some(reference) = ident.reference_id.get() {
         let flags = scoping.get_reference(reference).flags();

@@ -857,6 +857,8 @@ impl<'ast> FlowShadow<'ast> {
         scoping: &Scoping,
         root_node: u32,
         symbol: SymbolId,
+        // The symbol the node reads: the root, or a name destructured from it.
+        read_as: SymbolId,
         path: &[String],
         declared: TypeId,
     ) -> Option<TypeId> {
@@ -864,7 +866,7 @@ impl<'ast> FlowShadow<'ast> {
             return None;
         }
         let &(body, flow, read_symbol) = self.reads.get(&root_node)?;
-        if read_symbol as usize != symbol.index() || self.body_uses[body] & !self.features != 0 {
+        if read_symbol as usize != read_as.index() || self.body_uses[body] & !self.features != 0 {
             return None;
         }
         let root = symbol.index() as u32;
