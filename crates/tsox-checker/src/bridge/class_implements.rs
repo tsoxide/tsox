@@ -3,12 +3,16 @@ use oxc_span::GetSpan;
 
 use crate::namespace::Resolution;
 
+use super::class_index::check_class_index_signatures;
 use super::context::CheckContext;
 
 // `class C implements I`: the instance type of C must be assignable to I (TS2420). Only a
 // class and an interface that both resolve completely are compared, so a shape this checker
 // cannot see never produces a report; the cost is that such a class goes unchecked.
-pub fn check_class_implements<'ast>(program: &Program<'ast>, ctx: &mut CheckContext<'ast, '_>) {
+pub fn check_class_implements<'ast>(
+    program: &'ast Program<'ast>,
+    ctx: &mut CheckContext<'ast, '_>,
+) {
     for statement in &program.body {
         let class = match statement {
             Statement::ClassDeclaration(class) => Some(class),
@@ -67,10 +71,16 @@ pub fn check_class_implements<'ast>(program: &Program<'ast>, ctx: &mut CheckCont
     }
     for statement in &program.body {
         match statement {
-            Statement::ClassDeclaration(class) => check_class(class, ctx),
+            Statement::ClassDeclaration(class) => {
+                check_class_index_signatures(class, program.source_text, ctx);
+                check_class(class, ctx);
+            }
             Statement::TSInterfaceDeclaration(interface) => check_interface(interface, ctx),
             Statement::ExportDeclaration(export) => match &export.declaration {
-                oxc_ast::ast::Declaration::ClassDeclaration(class) => check_class(class, ctx),
+                oxc_ast::ast::Declaration::ClassDeclaration(class) => {
+                    check_class_index_signatures(class, program.source_text, ctx);
+                    check_class(class, ctx);
+                }
                 oxc_ast::ast::Declaration::TSInterfaceDeclaration(interface) => {
                     check_interface(interface, ctx)
                 }

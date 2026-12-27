@@ -2,6 +2,7 @@ mod accessibility;
 mod ambient_checks;
 mod bigint_checks;
 mod class_implements;
+mod class_index;
 mod comment_directives;
 mod context;
 mod declare;
