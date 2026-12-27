@@ -887,6 +887,13 @@ pub mod messages {
     }
 
     // tsc points a few well-known global names at the package that declares them.
+    pub fn missing_global_type(name: &str) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::MissingGlobalType,
+            format!("Cannot find global type '{name}'."),
+        )
+    }
+
     pub fn unresolved_identifier_suggestion(name: &str, suggestion: &str) -> DiagnosticMessage {
         DiagnosticMessage::new(
             DiagnosticCode::UnresolvedNameSuggestion,

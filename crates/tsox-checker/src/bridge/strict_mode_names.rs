@@ -202,6 +202,13 @@ impl Walker<'_, '_, '_> {
 }
 
 impl<'a> Visit<'a> for Walker<'_, '_, '_> {
+    // A reserved word used as a value or type name is the same error as one declared.
+    fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+        if !matches!(id.name.as_str(), "eval" | "arguments") {
+            self.check(&id.name, id.span);
+        }
+    }
+
     fn visit_class(&mut self, it: &Class<'a>) {
         if let Some(id) = &it.id
             && is_predefined_type_name(id.name.as_str())

@@ -203,7 +203,10 @@ pub fn check_statement(stmt: &Statement, scoping: &Scoping, ctx: &mut CheckConte
             check_block_statements(&block.body, scoping, ctx);
         }
         Statement::IfStatement(if_stmt) => check_if_statement(if_stmt, scoping, ctx),
-        Statement::VariableDeclaration(decl) => check_variable_declaration(decl, scoping, ctx),
+        Statement::VariableDeclaration(decl) => {
+            report_missing_disposable_types(decl, ctx);
+            check_variable_declaration(decl, scoping, ctx)
+        }
         Statement::FunctionDeclaration(func) => check_function_declaration(func, scoping, ctx),
         Statement::ReturnStatement(ret) => check_return_statement(ret, scoping, ctx),
         Statement::ExpressionStatement(expr_stmt) => {
@@ -384,5 +387,30 @@ pub(super) fn check_block_statements(
     hoist_function_declarations(statements, ctx);
     for stmt in statements {
         check_statement(stmt, scoping, ctx);
+    }
+}
+
+// `using` needs the global `Disposable`, and `await using` also `AsyncDisposable`. The error
+// is about the program, not a place in the file, and is given once.
+fn report_missing_disposable_types(
+    decl: &oxc_ast::ast::VariableDeclaration,
+    ctx: &mut CheckContext<'_, '_>,
+) {
+    let names: &[&str] = match decl.kind {
+        oxc_ast::ast::VariableDeclarationKind::Using => &["Disposable"],
+        oxc_ast::ast::VariableDeclarationKind::AwaitUsing => &["AsyncDisposable", "Disposable"],
+        _ => return,
+    };
+    if !ctx
+        .imports
+        .is_some_and(|source| source.lacks_disposable_types())
+    {
+        return;
+    }
+    for name in names {
+        let message = crate::diagnostic_messages::messages::missing_global_type(name);
+        if ctx.diagnostics.iter().all(|d| d.message != message.text) {
+            ctx.error(message, oxc_span::Span::new(u32::MAX, u32::MAX));
+        }
     }
 }

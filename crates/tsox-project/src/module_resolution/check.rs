@@ -2808,6 +2808,18 @@ impl ImportSource for ImportsOf<'_> {
             .unwrap_or_default()
     }
 
+    fn lacks_disposable_types(&self) -> bool {
+        let options = self.project.graph.compiler_options();
+        !self.project.globals.global_names.contains_key("Disposable")
+            && tsox_base::standard_lib::StandardLibrarySet::for_options(&options).is_ok_and(
+                |set| {
+                    !set.files()
+                        .iter()
+                        .any(|file| format!("{:?}", file).contains("disposable"))
+                },
+            )
+    }
+
     fn global_value_names(&self) -> Vec<String> {
         // A namespace that holds values (`console`) is listed under its members' qualified
         // names, so a value among them also names the root.
