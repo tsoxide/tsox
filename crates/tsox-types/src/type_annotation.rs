@@ -854,6 +854,14 @@ pub fn resolve_named_reference(
     // TypeId, and there is no application of it worth telling apart.
     // A declaration with no members leaves nothing to substitute and still prints with its
     // arguments (`A<number>`). It is not cached: an unfinished one reads the same way.
+    // An alias of `Promise<X>` is the promise itself. `await` reads through it, and
+    // messages name `Promise` rather than the alias.
+    if let Some(("Promise", [value])) = arena.app_parts(base) {
+        let value = *value;
+        let value = crate::semantic::substitute_bound_type_params(arena, value, &bindings);
+        let slot = arena.builtin_slot("Promise");
+        return Some(arena.alloc_app(slot, vec![value], result));
+    }
     let memberless = result == base
         && changes_parameters
         && !arena.is_resolving_ref(base)
