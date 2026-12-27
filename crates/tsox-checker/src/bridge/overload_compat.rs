@@ -58,6 +58,11 @@ fn check_class<'ast>(class: &'ast Class<'ast>, ctx: &mut CheckContext<'ast, '_>)
             overloads.clear();
             continue;
         };
+        // A getter and setter of one name are a pair, not overloads.
+        if method.kind.is_accessor() {
+            overloads.clear();
+            continue;
+        }
         let Some(name) = method.key.static_name() else {
             overloads.clear();
             continue;

@@ -598,6 +598,8 @@ fn declare_namespace_values<'ast>(
                 Err(_) => continue,
             },
         };
+        let printed = ctx.arena.alloc_name(format!("typeof {name}"));
+        let value = ctx.arena.alloc_named(printed, value);
         for symbol in targets {
             ctx.symbols.declare(symbol, value);
         }
