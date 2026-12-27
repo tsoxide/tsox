@@ -81,6 +81,7 @@ pub fn report_strict_mode_names<'ast>(
         class_depth: 0,
         ambient_depth: 0,
         var_decl_let_or_const: false,
+        await_context: false,
     };
     walker.visit_program(program);
 }
@@ -98,10 +99,17 @@ struct Walker<'c, 'ast, 'src> {
     // false for the declarator's initializer (a function parameter or a nested `var` named
     // `let` is not TS2480), and saved/restored across the whole declaration.
     var_decl_let_or_const: bool,
+    // Whether the names being visited belong to an `async` function: its parameters, its
+    // body, and the name of an `async` function expression.
+    await_context: bool,
 }
 
 impl Walker<'_, '_, '_> {
     fn check(&mut self, name: &str, span: Span) {
+        if name == "await" && self.await_context {
+            self.ctx.error(messages::await_reserved_here(), span);
+            return;
+        }
         // Both the `eval`/`arguments` rule and the strict-mode reserved-word rule are binder
         // checks that tsc skips for ambient (`declare`) declarations, and that apply only in
         // strict code: a strict file (`alwaysStrict`, a module, or a leading "use strict") or
@@ -276,8 +284,15 @@ impl<'a> Visit<'a> for Walker<'_, '_, '_> {
             FunctionType::FunctionDeclaration | FunctionType::FunctionExpression
         ) && let Some(id) = &it.id
         {
+            let outer = self.await_context;
+            // A declaration's name belongs to the scope around it, an expression's to itself.
+            if it.r#type == FunctionType::FunctionExpression {
+                self.await_context = it.r#async;
+            }
             self.check(&id.name, it.span);
+            self.await_context = outer;
         }
+        let outer_await = std::mem::replace(&mut self.await_context, it.r#async);
         for parameter in &it.params.items {
             self.check_pattern(&parameter.pattern);
         }
@@ -285,7 +300,22 @@ impl<'a> Visit<'a> for Walker<'_, '_, '_> {
             self.check_pattern(&rest.rest.argument);
         }
         walk::walk_function(self, it, flags);
+        self.await_context = outer_await;
         self.ambient_depth -= u32::from(it.declare);
+    }
+
+    fn visit_arrow_function_expression(
+        &mut self,
+        it: &oxc_ast::ast::ArrowFunctionExpression<'a>,
+    ) {
+        let outer = std::mem::replace(&mut self.await_context, it.r#async);
+        for parameter in &it.params.items {
+            if it.r#async {
+                self.check_pattern(&parameter.pattern);
+            }
+        }
+        walk::walk_arrow_function_expression(self, it);
+        self.await_context = outer;
     }
 
     fn visit_catch_clause(&mut self, it: &CatchClause<'a>) {

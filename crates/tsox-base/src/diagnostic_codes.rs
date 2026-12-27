@@ -109,6 +109,7 @@ pub enum DiagnosticCode {
     ImplicitAnyCallSignature,
     ImplicitAnyRestParameter,
     ImplicitAnyYield,
+    AwaitReservedHere,
     ImplicitAnyJsxElement,
     ImplicitAnyNewTarget,
 
@@ -395,6 +396,7 @@ impl DiagnosticCode {
             ImplicitAnyCallSignature => "TSR1409",
             ImplicitAnyRestParameter => "TSR1410",
             ImplicitAnyYield => "TSR1411",
+            AwaitReservedHere => "TSR1240",
             ImplicitAnyJsxElement => "TSR1412",
             ImplicitAnyNewTarget => "TSR1413",
 
@@ -776,6 +778,7 @@ impl DiagnosticCode {
             ImplicitAnyParameter => 7006,
             ImplicitAnyRestParameter => 7019,
             ImplicitAnyYield => 7057,
+            AwaitReservedHere => 1359,
             ImplicitAnyJsxElement => 7026,
             ImplicitAnyNewTarget => 7009,
             ImplicitAnyElement => 7053,

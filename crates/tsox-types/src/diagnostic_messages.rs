@@ -628,6 +628,13 @@ pub mod messages {
         )
     }
 
+    pub fn await_reserved_here() -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::AwaitReservedHere,
+            "Identifier expected. 'await' is a reserved word that cannot be used here.".to_string(),
+        )
+    }
+
     pub fn yield_implicitly_any() -> DiagnosticMessage {
         DiagnosticMessage::new(
             DiagnosticCode::ImplicitAnyYield,
