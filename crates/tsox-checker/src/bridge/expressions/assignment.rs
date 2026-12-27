@@ -642,6 +642,24 @@ pub(crate) fn resolve_assignment_target_type(
             Some(resolve_identifier_type(ident, scoping, ctx))
         }
         AssignmentTarget::StaticMemberExpression(member) => {
+            // Enum members are always readonly: assigning `E.A = ...` reports TS2540 and
+            // nothing about the value's type.
+            if let oxc_ast::ast::Expression::Identifier(ident) = &member.object
+                && let Some(symbol_id) = resolve_symbol_id(ident, scoping)
+                && scoping.symbol_flags(symbol_id).is_enum()
+                && ctx
+                    .enum_member_names
+                    .iter()
+                    .any(|(e, m)| &**e == ident.name.as_str() && &**m == member.property.name.as_str())
+            {
+                ctx.error(
+                    crate::diagnostic_messages::messages::readonly_property_assignment(
+                        &member.property.name,
+                    ),
+                    member.property.span,
+                );
+                return None;
+            }
             let object_type = infer_expression_type(&member.object, scoping, ctx);
             // tsc reports the readonly write and nothing about the value's type.
             if super::super::accessibility::check_readonly_write(
