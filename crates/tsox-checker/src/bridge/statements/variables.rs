@@ -282,6 +282,16 @@ fn check_identifier_declarator(
             }
         }
         (AnnotationOutcome::Absent, None) => {
+            if decl_kind == VariableDeclarationKind::Var
+                && let Some(symbol_id) = id.symbol_id.get()
+            {
+                let root = scoping.symbol_scope_id(symbol_id) == scoping.root_scope_id();
+                let has_prior = ctx.var_annotations.contains_key(&symbol_id)
+                    || (root && ctx.lib_var_types.contains_key(id.name.as_str()));
+                if has_prior {
+                    note_var_redeclaration(decl_kind, id, ctx.arena.any(), scoping, ctx);
+                }
+            }
             // A variable with no type and no value, in a declaration or exported, has no
             // flow to infer a type from: TS7005.
             if decl_kind != VariableDeclarationKind::Const
