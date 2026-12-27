@@ -179,6 +179,15 @@ fn first_incompatible_property(
     interface: crate::arena::TypeId,
 ) -> Option<(String, bool)> {
     use crate::types::Type;
+    if let Type::Intersection(parts) = ctx.arena.get(interface) {
+        let parts = parts.clone();
+        for part in parts {
+            if let Some(found) = first_incompatible_property(ctx, instance, part) {
+                return Some(found);
+            }
+        }
+        return None;
+    }
     let (Type::Object(have), Type::Object(want)) =
         (ctx.arena.get(instance), ctx.arena.get(interface))
     else {
