@@ -565,6 +565,56 @@ fn object_children(
             return levels;
         }
     }
+    index_children(arena, source, from, to, depth)
+}
+
+// The target's index signatures, after every named member has been found to fit.
+fn index_children(
+    arena: &TypeArena,
+    source: TypeId,
+    from: &ObjectType,
+    to: &ObjectType,
+    depth: usize,
+) -> Vec<Level> {
+    for (wanted, have, key) in [
+        (&to.string_index, &from.string_index, "string"),
+        (&to.number_index, &from.number_index, "number"),
+    ] {
+        let Some(wanted) = wanted else {
+            continue;
+        };
+        if let Some(have) = have {
+            if is_subtype(arena, have.value, wanted.value) {
+                continue;
+            }
+            let mut levels = vec![Level::detail(format!(
+                "'{key}' index signatures are incompatible."
+            ))];
+            levels.extend(reason(arena, have.value, wanted.value, depth + 1));
+            return levels;
+        }
+        // A declared type has no index signature it does not write; a literal's members
+        // are checked one by one instead.
+        let declared = arena.display_name(source).is_some();
+        if declared {
+            return vec![Level::detail(format!(
+                "Index signature for type '{key}' is missing in type '{}'.",
+                display_type(arena, source)
+            ))];
+        }
+        let misfit = from.properties.iter().find(|property| {
+            (key == "string" || property.name.parse::<f64>().is_ok())
+                && !is_subtype(arena, property.type_id, wanted.value)
+        });
+        if let Some(property) = misfit {
+            let mut levels = vec![Level::detail(format!(
+                "Property '{}' is incompatible with index signature.",
+                property.name
+            ))];
+            levels.extend(reason(arena, property.type_id, wanted.value, depth + 1));
+            return levels;
+        }
+    }
     Vec::new()
 }
 
