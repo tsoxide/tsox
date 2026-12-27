@@ -140,6 +140,14 @@ pub(super) fn check_for_of_statement(
 ) {
     let iterable = infer_expression_type(&for_of.right, scoping, ctx);
     let element = for_of_element_type(iterable, ctx);
+    if holds_a_non_iterable(&ctx.arena, iterable) {
+        ctx.error(
+            crate::diagnostic_messages::messages::array_destructuring_requires_array(
+                &ctx.arena, iterable,
+            ),
+            for_of.right.span(),
+        );
+    }
     // `for (x of xs)` / `for (o.p of xs)` assigns each element to an existing target, so an
     // element the target cannot hold is TS2322 on the target (tsc reports it at the left
     // side). A declaration on the left is bound instead, and a destructuring target is
@@ -165,6 +173,32 @@ pub(super) fn check_for_of_statement(
         scoping,
         ctx,
     );
+}
+
+// Whether a `for..of` source is made of primitives and arrays with a number, boolean or symbol
+// among them. Anything else is left alone, and so is `null` or `undefined`, which tsc words
+// differently.
+fn holds_a_non_iterable(arena: &crate::arena::TypeArena, type_id: TypeId) -> bool {
+    use crate::types::Type;
+    let never_iterable = |id: TypeId| {
+        matches!(
+            arena.get(id),
+            Type::Number | Type::Boolean | Type::NumberLiteral(_) | Type::BooleanLiteral(_)
+        )
+    };
+    match arena.get(type_id) {
+        Type::Union(members) => {
+            members.iter().any(|&m| never_iterable(m))
+                && members.iter().all(|&m| {
+                    never_iterable(m)
+                        || matches!(
+                            arena.get(m),
+                            Type::String | Type::StringLiteral(_) | Type::Array(_)
+                        )
+                })
+        }
+        _ => never_iterable(type_id),
+    }
 }
 
 pub(super) fn check_for_in_statement(
