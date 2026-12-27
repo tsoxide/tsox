@@ -709,6 +709,18 @@ fn is_subtype_uncached(
             true
         }
 
+        // A homomorphic mapped type over an array-constrained parameter is an array
+        // whatever the parameter stands for, so `any[]` accepts it.
+        (Type::Mapped(m), Type::Array(element))
+            if m.name_type.is_none()
+                && matches!(arena.get(*element), Type::Any | Type::Unknown)
+                && matches!(m.source.map(|source| arena.get(source)),
+                    Some(Type::GenericParameter(_, _, Some(bound)))
+                        if matches!(arena.get(*bound), Type::Array(_) | Type::Tuple(_))) =>
+        {
+            true
+        }
+
         (Type::Function(a), Type::Function(b)) => function_is_subtype(arena, a, b, seen, binders),
 
         // A readonly array is not assignable to a mutable one (tsc: TS4104).
