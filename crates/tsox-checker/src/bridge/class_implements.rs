@@ -101,7 +101,14 @@ fn check_class<'ast>(class: &Class<'ast>, ctx: &mut CheckContext<'ast, '_>) {
     let Resolution::Resolved(instance) = ctx.namespace.resolve(&id.name, &mut ctx.arena) else {
         return;
     };
-    check_extends(class, id, instance, ctx);
+    let shown = match &class.type_parameters {
+        Some(list) => {
+            let names: Vec<&str> = list.params.iter().map(|p| p.name.name.as_str()).collect();
+            format!("{}<{}>", id.name, names.join(", "))
+        }
+        None => id.name.to_string(),
+    };
+    check_extends(class, id, &shown, instance, ctx);
     for implemented in &class.implements {
         let Some(name) = crate::type_annotation::dotted_type_name(&implemented.expression) else {
             continue;
@@ -125,7 +132,7 @@ fn check_class<'ast>(class: &Class<'ast>, ctx: &mut CheckContext<'ast, '_>) {
         if conflicts.is_empty() {
             ctx.error(
                 crate::diagnostic_messages::messages::class_incorrectly_implements(
-                    &ctx.arena, &id.name, instance, interface,
+                    &ctx.arena, &shown, instance, interface,
                 ),
                 implemented.span(),
             );
@@ -135,7 +142,7 @@ fn check_class<'ast>(class: &Class<'ast>, ctx: &mut CheckContext<'ast, '_>) {
             let (own, inherited) = property_types(ctx, instance, interface, &property);
             ctx.error(
                 crate::diagnostic_messages::messages::class_property_incompatible(
-                    &ctx.arena, &property, &id.name, own, inherited, interface,
+                    &ctx.arena, &property, &shown, own, inherited, interface,
                 ),
                 span,
             );
@@ -296,6 +303,7 @@ fn without_private_names_within(
 fn check_extends<'ast>(
     class: &Class<'ast>,
     id: &oxc_ast::ast::BindingIdentifier<'ast>,
+    shown: &str,
     instance: crate::arena::TypeId,
     ctx: &mut CheckContext<'ast, '_>,
 ) {
@@ -334,14 +342,14 @@ fn check_extends<'ast>(
             let (own, inherited) = property_types(ctx, instance, base, &property);
             ctx.error(
                 crate::diagnostic_messages::messages::class_property_incompatible(
-                    &ctx.arena, &property, &id.name, own, inherited, base,
+                    &ctx.arena, &property, shown, own, inherited, base,
                 ),
                 span,
             )
         }
         None => ctx.error(
             crate::diagnostic_messages::messages::class_incorrectly_extends(
-                &ctx.arena, &id.name, instance, base,
+                &ctx.arena, shown, instance, base,
             ),
             id.span,
         ),
