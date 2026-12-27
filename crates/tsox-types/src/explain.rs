@@ -318,6 +318,21 @@ fn children(arena: &TypeArena, source: TypeId, target: TypeId, depth: usize) -> 
     if depth >= MAX_DEPTH {
         return Vec::new();
     }
+    // `Boolean` against `boolean`: the wrapper's interface is not the primitive.
+    let primitive = match arena.get(target) {
+        Type::String => Some(("string", "String")),
+        Type::Number => Some(("number", "Number")),
+        Type::Boolean => Some(("boolean", "Boolean")),
+        _ => None,
+    };
+    if let Some((primitive, wrapper)) = primitive
+        && matches!(arena.get(source), Type::Object(_))
+        && display_type(arena, source) == wrapper
+    {
+        return vec![Level::detail(format!(
+            "'{primitive}' is a primitive, but '{wrapper}' is a wrapper object. Prefer using '{primitive}' when possible."
+        ))];
+    }
     match (arena.get(source), arena.get(target)) {
         // An enum is a primitive to tsc and a mismatch below it is not elaborated.
         (Type::Union(_), _) if arena.is_enum(source) => Vec::new(),
@@ -530,6 +545,9 @@ fn object_children(
         let Some(have) = from.properties.iter().find(|p| p.name == wanted.name) else {
             continue;
         };
+        if let Some(line) = access_line(arena, source, target, have, wanted) {
+            return vec![Level::detail(line)];
+        }
         if have.optional && !wanted.optional {
             return vec![Level::detail(format!(
                 "Property '{}' is optional in type '{}' but required in type '{}'.",
@@ -548,6 +566,43 @@ fn object_children(
         }
     }
     Vec::new()
+}
+
+// Why two members of one name cannot stand for each other because of `private`. `protected`
+// is worded after the class hierarchy, which is not visible here.
+fn access_line(
+    arena: &TypeArena,
+    source: TypeId,
+    target: TypeId,
+    have: &crate::types::PropertyEntry,
+    wanted: &crate::types::PropertyEntry,
+) -> Option<String> {
+    use crate::types::Access;
+    let name = &wanted.name;
+    match (have.modifiers.access, wanted.modifiers.access) {
+        (Access::Private, Access::Private) => {
+            match (
+                &have.modifiers.declaring_class,
+                &wanted.modifiers.declaring_class,
+            ) {
+                (Some((a, _)), Some((b, _))) if a != b => Some(format!(
+                    "Types have separate declarations of a private property '{name}'."
+                )),
+                _ => None,
+            }
+        }
+        (Access::Private, _) => Some(format!(
+            "Property '{name}' is private in type '{}' but not in type '{}'.",
+            display_type(arena, source),
+            display_type(arena, target)
+        )),
+        (_, Access::Private) => Some(format!(
+            "Property '{name}' is private in type '{}' but not in type '{}'.",
+            display_type(arena, target),
+            display_type(arena, source)
+        )),
+        _ => None,
+    }
 }
 
 // The three wordings tsc has for missing properties: one, up to five named, and more than
@@ -590,6 +645,18 @@ fn function_children(
     to: &FunctionType,
     depth: usize,
 ) -> Vec<Level> {
+    // A source that needs more arguments than the target ever passes is said first.
+    let required = from
+        .params
+        .iter()
+        .take_while(|param| !param.optional && !param.rest)
+        .count();
+    if required > to.params.len() && !to.params.iter().any(|param| param.rest) {
+        return vec![Level::detail(format!(
+            "Target signature provides too few arguments. Expected {required} or more, but got {}.",
+            to.params.len()
+        ))];
+    }
     let positions = from.params.len().max(to.params.len());
     for position in 0..positions {
         let (Some(have), Some(wanted)) = (
