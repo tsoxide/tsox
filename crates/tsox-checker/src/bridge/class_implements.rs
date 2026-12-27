@@ -180,9 +180,17 @@ fn first_incompatible_property(
 ) -> Option<(String, bool)> {
     use crate::types::Type;
     if let Type::Intersection(parts) = ctx.arena.get(interface) {
-        let parts = parts.clone();
-        for part in parts {
-            if let Some(found) = first_incompatible_property(ctx, instance, part) {
+        // Parts can lead back to the intersection, so each type is looked at once.
+        let mut pending = parts.clone();
+        let mut seen = vec![interface];
+        while let Some(part) = pending.pop() {
+            if seen.contains(&part) {
+                continue;
+            }
+            seen.push(part);
+            if let Type::Intersection(nested) = ctx.arena.get(part) {
+                pending.extend(nested.iter().copied());
+            } else if let Some(found) = first_incompatible_property(ctx, instance, part) {
                 return Some(found);
             }
         }
