@@ -58,6 +58,7 @@ the message function that builds it, and the code areas that call that function 
 | TSR1210 | `PropertyDoesNotExistSuggestion` | TS2551 | `property_does_not_exist_suggestion` | `tsox-checker/bridge/expressions` |
 | TSR1237 | `UnresolvedNameSuggestion` | TS2552 | `unresolved_identifier_suggestion` | `tsox-checker/bridge/expressions` |
 | TSR1238 | `MissingGlobalType` | TS2318 | `missing_global_type` | `tsox-checker/bridge/statements` |
+| TSR1239 | `OverloadNotCompatible` | TS2394 | `overload_not_compatible` | `tsox-checker/bridge` |
 | TSR1211 | `PropertyFromIndexSignature` | TS4111 | `property_from_index_signature` | `tsox-checker/bridge/expressions` |
 | TSR1212 | `ConversionMayBeMistake` | TS2352 | `conversion_may_be_mistake` | `tsox-checker/bridge/expressions` |
 | TSR1213 | `ComparisonNoOverlap` | TS2367 | `comparison_no_overlap` | `tsox-checker/bridge/expressions` |

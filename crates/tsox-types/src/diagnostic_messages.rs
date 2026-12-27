@@ -887,6 +887,14 @@ pub mod messages {
     }
 
     // tsc points a few well-known global names at the package that declares them.
+    pub fn overload_not_compatible() -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::OverloadNotCompatible,
+            "This overload signature is not compatible with its implementation signature."
+                .to_string(),
+        )
+    }
+
     pub fn missing_global_type(name: &str) -> DiagnosticMessage {
         DiagnosticMessage::new(
             DiagnosticCode::MissingGlobalType,

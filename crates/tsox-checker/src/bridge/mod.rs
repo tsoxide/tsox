@@ -26,6 +26,7 @@ mod lib_declarations;
 mod model;
 mod narrow;
 mod octal_escapes;
+mod overload_compat;
 mod parameter_properties;
 mod parse;
 mod passes;
