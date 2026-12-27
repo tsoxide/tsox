@@ -19,7 +19,7 @@
 "compiler__uniqueSymbolPropertyDeclarationEmit/op.ts": {"v":"MATCH","lines":[]},
 "compiler__uniqueSymbolPropertyDeclarationEmit/test.ts": {"v":"MATCH","lines":[]},
 "compiler__unmetTypeConstraintInImportCall/file1.ts": {"v":"MATCH","lines":[]},
-"compiler__unmetTypeConstraintInImportCall/file2.ts": {"v":"GAP","lines":[{"line":1,"result":"gap","tsox":[],"tsc":["TS2344 Type 'T' does not satisfy the constraint 'string'."]}]},
+"compiler__unmetTypeConstraintInImportCall/file2.ts": {"v":"MATCH","lines":[{"line":1,"result":"exact","tsox":["TS2344 Type 'T' does not satisfy the constraint 'string'."],"tsc":["TS2344 Type 'T' does not satisfy the constraint 'string'."]}]},
 "compiler__untypedModuleImport_withAugmentation2/a.ts": {"v":"MATCH","lines":[]},
 "compiler__unusedImportDeclaration/unusedImportDeclaration_testerA.ts": {"v":"MATCH","lines":[]},
 "compiler__unusedImportDeclaration/unusedImportDeclaration_testerB.ts": {"v":"MATCH","lines":[{"line":2,"result":"exact","tsox":["TS2564 Property 'me' has no initializer and is not definitely assigned in the constructor."],"tsc":["TS2564 Property 'me' has no initializer and is not definitely assigned in the constructor."]}]},
