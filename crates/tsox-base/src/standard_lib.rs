@@ -434,7 +434,15 @@ mod tests {
                 .all(|pair| pair[0] < pair[1])
         );
         for name in [
-            "NaN", "parseInt", "Math", "Promise", "Intl", "window", "fetch",
+            "NaN",
+            "parseInt",
+            "Math",
+            "Promise",
+            "Intl",
+            "window",
+            "fetch",
+            "WeakRef",
+            "AggregateError",
         ] {
             assert!(
                 super::is_default_lib_value_global(name),

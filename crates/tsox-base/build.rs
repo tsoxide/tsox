@@ -92,6 +92,10 @@ fn main() {
         if stem.starts_with("es") && !is_es(stem) && !stem.ends_with(".full") {
             let text = fs::read_to_string(dir.join(&file)).unwrap();
             later.extend(names(&text, false));
+            // tsc 6.0's default target is ES2025, so these values are in its default library.
+            if !stem.starts_with("esnext") {
+                es_values.extend(value_names(&text));
+            }
         }
         let dom = DOM_FAMILY.contains(&stem);
         if !(dom || is_es(stem) || stem == "decorators" || stem == "decorators.legacy") {
@@ -120,7 +124,7 @@ fn main() {
         "DOM_VALUE_GLOBALS",
         &dom_values,
     );
-    // What tsc's default library (ES plus DOM) declares as a value: the names a standalone
+    // What tsc's default library (ES2025 plus DOM) declares as a value: the names a standalone
     // check accepts without any library loaded.
     let default_values: BTreeSet<String> = es_values.union(&dom_values).cloned().collect();
     emit(
