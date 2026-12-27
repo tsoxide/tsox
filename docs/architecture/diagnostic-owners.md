@@ -72,6 +72,7 @@ the message function that builds it, and the code areas that call that function 
 | TSR1237 | `UnresolvedNameSuggestion` | TS2552 | `unresolved_identifier_suggestion` | `tsox-checker/bridge/expressions` |
 | TSR1238 | `MissingGlobalType` | TS2318 | `missing_global_type` | `tsox-checker/bridge/statements` |
 | TSR1239 | `OverloadNotCompatible` | TS2394 | `overload_not_compatible` | `tsox-checker/bridge/overload_compat` |
+| TSR1240 | `AwaitReservedHere` | TS1359 | `await_reserved_here` | `tsox-checker/bridge/strict_mode_names` |
 | TSR1300 | `ModuleNotFoundClassicHint` | TS2792 | `module_not_found_classic_hint` | `tsox-checker/bridge/imports` |
 | TSR1301 | `ArrayDestructuringRequiresArray` | TS2488 | `array_destructuring_requires_array` | `tsox-checker/bridge/statements` |
 | TSR1401 | `ImplicitAnyParameter` | TS7006 | `parameter_implicitly_any` | `tsox-checker/bridge/expressions`, `tsox-checker/bridge/implicit_any`, `tsox-checker/bridge/mod`, `tsox-checker/bridge/statements` |
@@ -133,7 +134,7 @@ the message function that builds it, and the code areas that call that function 
 | TSR1910 | `ExportAssignmentInEsModules` | TS1203 | `export_assignment_in_es_modules` | `tsox-checker/bridge/statements` |
 | TSR1911 | `PrivatePropertyAccess` | TS2341 | `private_property_access` | `tsox-checker/bridge/accessibility` |
 | TSR1912 | `ProtectedPropertyAccess` | TS2445 | `protected_property_access` | `tsox-checker/bridge/accessibility` |
-| TSR1913 | `ReadonlyPropertyAssignment` | TS2540 | `readonly_property_assignment` | `tsox-checker/bridge/accessibility` |
+| TSR1913 | `ReadonlyPropertyAssignment` | TS2540 | `readonly_property_assignment` | `tsox-checker/bridge/accessibility`, `tsox-checker/bridge/expressions` |
 | TSR1914 | `AssignmentToConstant` | TS2588 | `assignment_to_constant` | `tsox-checker/bridge/expressions` |
 | TSR1915 | `AssignmentToImport` | TS2632 | `assignment_to_import` | `tsox-checker/bridge/expressions` |
 | TSR1916 | `AssignmentToClass` | TS2629 | `assignment_to_class` | `tsox-checker/bridge/expressions` |
