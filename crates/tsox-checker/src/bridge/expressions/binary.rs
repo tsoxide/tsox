@@ -81,6 +81,31 @@ pub(super) fn report_nullish_literal_operands(
     (types[0], types[1])
 }
 
+// `-x[0]`, `+maybe`, `~a?.b`: a unary arithmetic operator needs a value that is there.
+pub(super) fn report_nullish_operand(
+    expr: &Expression,
+    ty: TypeId,
+    ctx: &mut CheckContext<'_, '_>,
+) {
+    if matches!(expr, Expression::NullLiteral(_))
+        || matches!(expr, Expression::Identifier(id) if id.name == "undefined")
+        || !ctx.option(crate::check_options::OptionField::StrictNullChecks)
+    {
+        return;
+    }
+    let (has_null, has_undefined) = nullish_members(ctx, ty);
+    if has_null || has_undefined {
+        ctx.error(
+            crate::diagnostic_messages::messages::possibly_nullish(
+                entity_name(expr).as_deref(),
+                has_null,
+                has_undefined,
+            ),
+            expr.span(),
+        );
+    }
+}
+
 // tsc reports an operand that may be null or undefined where the operator needs a
 // number once, on the operand, and then goes on with the operand's type without them,
 // so `a + 1` with `a: number | undefined` is that one error and not an operator

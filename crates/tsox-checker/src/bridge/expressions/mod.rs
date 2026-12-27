@@ -399,6 +399,12 @@ fn infer_expression_type_inner(
                     ctx,
                 );
             }
+            if matches!(
+                unary.operator,
+                UnaryOperator::UnaryNegation | UnaryOperator::UnaryPlus | UnaryOperator::BitwiseNot
+            ) {
+                binary::report_nullish_operand(&unary.argument, operand, ctx);
+            }
             match unary.operator {
                 UnaryOperator::UnaryNegation => match &unary.argument {
                     Expression::NumericLiteral(n) => ctx.arena.alloc(Type::NumberLiteral(-n.value)),

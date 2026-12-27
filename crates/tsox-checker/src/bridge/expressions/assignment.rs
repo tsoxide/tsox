@@ -121,6 +121,8 @@ pub(super) fn infer_assignment_expression_type(
                     assign.span(),
                     ctx,
                 );
+            } else {
+                super::excess::check_excess_properties(&assign.right, check_against, ctx);
             }
             if let Some((symbol_id, declared_type)) = declared {
                 ctx.flow_note_assignment(

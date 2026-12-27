@@ -12,6 +12,7 @@ use crate::type_annotation::{resolve_function_params, resolve_type_annotation};
 use crate::types::Type;
 
 use super::super::context::CheckContext;
+use super::super::expressions::excess::check_excess_properties;
 use super::super::expressions::infer_expression_type;
 use super::support::report_implicit_any_params;
 use super::{bind_params, check_statement};
@@ -541,6 +542,8 @@ pub(super) fn check_class_declaration(
                                 ),
                                 initializer.span(),
                             );
+                        } else {
+                            check_excess_properties(initializer, declared, ctx);
                         }
                     }
                 }
@@ -553,6 +556,16 @@ pub(super) fn check_class_declaration(
                     continue;
                 };
                 let actual = infer_expression_type(initializer, scoping, ctx);
+                if let Some(annotation) = &prop.type_annotation
+                    && let Some(declared) =
+                        resolve_type_annotation(annotation, &mut ctx.namespace, &mut ctx.arena)
+                {
+                    if !crate::semantic::GenericSolver::contains_type_param(&ctx.arena, declared)
+                        && ctx.is_assignable_instantiating(actual, declared)
+                    {
+                        check_excess_properties(initializer, declared, ctx);
+                    }
+                }
                 if let Some(annotation) = &prop.type_annotation
                     && let Some(declared) =
                         resolve_type_annotation(annotation, &mut ctx.namespace, &mut ctx.arena)
