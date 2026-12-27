@@ -412,6 +412,8 @@ struct Globals {
     unmodelled_generics: FxHashMap<String, Vec<(String, bool)>>,
     // The globals declared `const`, which no file may assign to.
     global_consts: std::collections::HashSet<String>,
+    // The `var` globals the standard library declares, for TS2403.
+    lib_vars: std::collections::HashMap<String, DeclKey>,
     // Of the unmodelled names, those dropped as a type and those dropped with a runtime side.
     // A name only in the first is a type with no value.
     unmodelled_type_names: std::collections::HashSet<String>,
@@ -432,6 +434,7 @@ impl Globals {
         self.unmodelled_globals.clear();
         self.unmodelled_generics.clear();
         self.global_consts.clear();
+        self.lib_vars.clear();
         self.unmodelled_type_names.clear();
         self.unmodelled_value_names.clear();
         self
@@ -532,8 +535,23 @@ impl Globals {
             .map(|(id, unit)| (graph.files().path(*id), *id, *unit))
             .collect();
         by_path.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
-        for (_, _, unit) in &by_path {
+        for (path, _, unit) in &by_path {
+            let in_library = path
+                .and_then(|path| path.file_name()?.to_str())
+                .is_some_and(|name| name.starts_with("lib.") && name.ends_with(".d.ts"));
             for block in &unit.globals {
+                if in_library {
+                    for (name, key) in &block.export_names {
+                        let is_var = !block.consts.contains(name)
+                            && block
+                                .exports
+                                .iter()
+                                .any(|decl| decl.key == *key && decl.kind == DeclKind::Var);
+                        if is_var {
+                            globals.lib_vars.entry(name.clone()).or_insert(*key);
+                        }
+                    }
+                }
                 for decl in &block.exports {
                     globals.decls.insert(decl.key, Arc::new(decl.clone()));
                 }
@@ -2811,13 +2829,15 @@ impl ImportSource for ImportsOf<'_> {
     fn lacks_disposable_types(&self) -> bool {
         let options = self.project.graph.compiler_options();
         !self.project.globals.global_names.contains_key("Disposable")
-            && tsox_base::standard_lib::StandardLibrarySet::for_options(&options).is_ok_and(
-                |set| {
-                    !set.files()
-                        .iter()
-                        .any(|file| format!("{:?}", file).contains("disposable"))
-                },
-            )
+            && tsox_base::standard_lib::StandardLibrarySet::for_options(&options).is_ok_and(|set| {
+                !set.files()
+                    .iter()
+                    .any(|file| format!("{:?}", file).contains("disposable"))
+            })
+    }
+
+    fn lib_var_decl(&self, name: &str) -> Option<DeclKey> {
+        self.project.globals.lib_vars.get(name).copied()
     }
 
     fn global_value_names(&self) -> Vec<String> {

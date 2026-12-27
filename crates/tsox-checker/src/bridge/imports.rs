@@ -149,6 +149,7 @@ fn bind_project_globals<'ast>(
         .iter()
         .all(|member| member != "JSX.IntrinsicElements")
         && source.global_decls("JSX.IntrinsicElements").is_empty();
+    bind_redeclared_library_vars(ctx, source, program);
     let own = super::declare::own_global_block_names(program);
     let own_interfaces = super::declare::own_global_interface_names(program);
     ctx.namespace.set_own_global_interfaces(&own_interfaces);
@@ -215,6 +216,37 @@ fn bind_project_globals<'ast>(
             let keys = source.global_decls(&qualified);
             if !keys.is_empty() {
                 bind_project_global(ctx, source, &qualified, &keys);
+            }
+        }
+    }
+}
+
+// A script's top-level `var` merges with the library's `var` of the same name, whose type the
+// file's declaration has to repeat.
+fn bind_redeclared_library_vars(
+    ctx: &mut CheckContext<'_, '_>,
+    source: &dyn ImportSource,
+    program: &oxc_ast::ast::Program<'_>,
+) {
+    let forced = ctx.option(crate::check_options::OptionField::ModuleDetectionForce);
+    if super::exports::is_module_file(program, forced) {
+        return;
+    }
+    for stmt in &program.body {
+        let oxc_ast::ast::Statement::VariableDeclaration(declaration) = stmt else {
+            continue;
+        };
+        if declaration.kind != oxc_ast::ast::VariableDeclarationKind::Var {
+            continue;
+        }
+        for declarator in &declaration.declarations {
+            let Some(name) = declarator.id.get_identifier_name() else {
+                continue;
+            };
+            if let Some(key) = source.lib_var_decl(&name)
+                && let Some(library) = ctx.importer.import_decl(&mut ctx.arena, source, key)
+            {
+                ctx.lib_var_types.insert(name.to_string(), library);
             }
         }
     }
