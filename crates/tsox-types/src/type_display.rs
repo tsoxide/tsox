@@ -564,12 +564,8 @@ fn write_type(arena: &TypeArena, type_id: TypeId, out: &mut String, depth: usize
         }
 
         Type::Object(object) => {
-            // Case study: `{ y: string, x: number }` as written prints as
-            // `{ x: number; y: string }` here, because ObjectType keeps
-            // properties sorted by name for subtyping's merge-join (see its
-            // own doc comment). tsc would print declaration order. Not fixed
-            // here, since fixing it means ObjectType stops being sorted, and
-            // subtyping is not something to touch to make a message prettier.
+            // Members are kept sorted by name for subtyping, and printed in the order they
+            // were written (`DeclOrder`), as tsc does.
             if object.properties.is_empty()
                 && object.string_index.is_none()
                 && object.number_index.is_none()
@@ -593,7 +589,9 @@ fn write_type(arena: &TypeArena, type_id: TypeId, out: &mut String, depth: usize
                     out.push_str("; ");
                 }
             }
-            for property in object.properties.iter() {
+            let mut written: Vec<_> = object.properties.iter().collect();
+            written.sort_by_key(|property| property.order.0);
+            for property in written {
                 if property.modifiers.readonly {
                     out.push_str("readonly ");
                 }
