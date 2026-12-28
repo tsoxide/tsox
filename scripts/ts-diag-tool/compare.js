@@ -534,8 +534,17 @@ mappedRun.maxRssKb = median(mappedRuns.map((r) => r.maxRssKb));
 fs.rmSync(tsconfigPath, { force: true });
 fs.rmSync(scratchDir, { recursive: true, force: true });
 
-// Keys must match the tsc side, which uses paths relative to the cwd.
-const normalizePath = (f) => path.relative(process.cwd(), path.resolve(f));
+// Keys must match the tsc side, which uses paths relative to the cwd. tsox prints the
+// resolved path, so a target reached through a symlink (a worktree's .corpus) comes back
+// under its real location; map that back to the path the target was given as.
+const realTarget = fs.realpathSync(target);
+const normalizePath = (f) => {
+  const abs = path.resolve(f);
+  const lexical = abs.startsWith(realTarget + path.sep)
+    ? path.join(path.resolve(target), abs.slice(realTarget.length))
+    : abs;
+  return path.relative(process.cwd(), lexical);
+};
 
 // tsox's own CLI line shape: `file:line:col: severity: CODE message`.
 // Only error-severity lines are kept -- tsox's warnings are all
