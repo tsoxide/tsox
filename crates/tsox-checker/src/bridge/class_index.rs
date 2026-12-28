@@ -114,12 +114,16 @@ fn member_name(
     source: &str,
 ) -> Option<(String, bool, Span)> {
     if !computed {
-        let name = key.static_name()?.into_owned();
-        let numeric = name.parse::<f64>().is_ok();
-        return Some((name, numeric, key.span()));
+        // tsc prints the key as written (`"1"`, `2.0`). A numeric literal is a number; any
+        // other key is one only when it is how that number prints (`"1"`, not `"1e0"`).
+        let numeric = matches!(key, PropertyKey::NumericLiteral(_))
+            || reads_as_number(&key.static_name()?);
+        let span = key.span();
+        let written = source[span.start as usize..span.end as usize].to_string();
+        return Some((written, numeric, span));
     }
     let numeric = match key {
-        PropertyKey::StringLiteral(literal) => literal.value.parse::<f64>().is_ok(),
+        PropertyKey::StringLiteral(literal) => reads_as_number(&literal.value),
         PropertyKey::NumericLiteral(_) => true,
         PropertyKey::BinaryExpression(binary) => {
             matches!(binary.left, Expression::NumericLiteral(_))
@@ -132,4 +136,29 @@ fn member_name(
     let end = inner.end as usize + source[inner.end as usize..].find(']')? + 1;
     let written = source[start..end].to_string();
     Some((written, numeric, Span::new(start as u32, end as u32)))
+}
+
+// Whether `String(Number(name))` gives `name` back, which is what makes a property name numeric.
+pub(super) fn reads_as_number(name: &str) -> bool {
+    let Ok(value) = name.parse::<f64>() else {
+        return false;
+    };
+    let printed = if value.is_nan() {
+        "NaN".to_string()
+    } else if value.is_infinite() {
+        let sign = if value < 0.0 { "-" } else { "" };
+        format!("{sign}Infinity")
+    } else if value == 0.0 {
+        "0".to_string()
+    } else if value.abs() >= 1e21 || value.abs() < 1e-6 {
+        let exponential = format!("{value:e}");
+        if exponential.contains("e-") {
+            exponential
+        } else {
+            exponential.replace('e', "e+")
+        }
+    } else {
+        value.to_string()
+    };
+    printed == name
 }

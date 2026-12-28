@@ -649,7 +649,12 @@ fn check_index_signatures<'ast>(
         ) else {
             continue;
         };
-        let numeric = name.parse::<f64>().is_ok();
+        // Only a numeric literal, or a key that prints back unchanged, counts as numeric.
+        // `reads_as_number` says which keys print back unchanged.
+        let numeric = matches!(property.key, oxc_ast::ast::PropertyKey::NumericLiteral(_))
+            || super::class_index::reads_as_number(&name);
+        let span = property.key.span();
+        let written = ctx.source_text[span.start as usize..span.end as usize].to_string();
         for (index, label) in [
             (string_index, "string"),
             (number_index.filter(|_| numeric), "number"),
@@ -658,7 +663,7 @@ fn check_index_signatures<'ast>(
             if !crate::subtyping::is_subtype(&ctx.arena, own, index) {
                 ctx.error(
                     crate::diagnostic_messages::messages::property_not_assignable_to_index(
-                        &ctx.arena, &name, own, label, index,
+                        &ctx.arena, &written, own, label, index,
                     ),
                     property.key.span(),
                 );

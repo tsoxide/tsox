@@ -407,6 +407,14 @@ fn report_missing_disposable_types(
     {
         return;
     }
+    // tsc stops at the grammar error for a pattern or a missing initializer.
+    if decl
+        .declarations
+        .iter()
+        .any(|it| it.id.get_binding_identifier().is_none() || it.init.is_none())
+    {
+        return;
+    }
     for name in names {
         let message = crate::diagnostic_messages::messages::missing_global_type(name);
         if ctx.diagnostics.iter().all(|d| d.message != message.text) {
