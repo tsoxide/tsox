@@ -76,6 +76,15 @@ pub(super) fn narrow_by_instanceof(
             false_members.push(member);
         } else if ctx.semantic().is_assignable(member, target) {
             true_members.push(member);
+            // Another class of the same shape is not an instance of this one, so the false
+            // branch keeps it.
+            if member != target
+                && ctx.semantic().is_assignable(target, member)
+                && crate::type_display::display_type(&ctx.arena, member)
+                    != crate::type_display::display_type(&ctx.arena, target)
+            {
+                false_members.push(member);
+            }
         } else {
             false_members.push(member);
             if ctx.semantic().is_assignable(target, member) {
