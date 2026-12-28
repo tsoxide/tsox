@@ -481,24 +481,29 @@ function runTsox(extraArgs, { measure }) {
     }
     return { stdout: outs.join("\n"), wallMs, maxRssKb, how };
   }
-  // Independent files are checked one program each, as tsc checks them.
+  // Independent files are checked one program each, as tsc checks them, several at once.
   if (!moduleMode && tsoxProjectRoot === target) {
-    const outs = [];
-    let wallMs = 0;
-    let maxRssKb = null;
-    let how = null;
-    for (const file of collectProjectFiles(target)) {
-      fs.writeFileSync(tsconfigPath, tsoxConfig({ files: [path.resolve(file)] }));
-      const run = runMeasured([tsoxBin, "--project", tsconfigPath, ...flatArgs, ...extraArgs], {
-        measure,
-        label: `tsox (${path.basename(file)})`,
-      });
-      outs.push(run.stdout);
-      wallMs += run.wallMs ?? 0;
-      if (run.maxRssKb !== null) maxRssKb = Math.max(maxRssKb ?? 0, run.maxRssKb);
-      how = run.how;
+    const configs = [];
+    const commands = collectProjectFiles(target).map((file, i) => {
+      const config = path.join(target, `.compare-tsconfig.${i}.json`);
+      fs.writeFileSync(config, tsoxConfig({ files: [path.resolve(file)] }));
+      configs.push(config);
+      return [tsoxBin, "--project", config, ...flatArgs, ...extraArgs];
+    });
+    const started = process.hrtime.bigint();
+    const res = spawnSync(process.execPath, [path.join(__dirname, "run-pool.js")], {
+      input: JSON.stringify(commands),
+      encoding: "utf8",
+      maxBuffer: 1 << 29,
+      timeout: timeoutSeconds ? timeoutSeconds * 1000 : undefined,
+    });
+    for (const config of configs) fs.rmSync(config, { force: true });
+    if (res.status !== 0) {
+      console.error((res.stderr || String(res.error)).trim());
+      process.exit(2);
     }
-    return { stdout: outs.join("\n"), wallMs, maxRssKb, how };
+    const wallMs = Number(process.hrtime.bigint() - started) / 1e6;
+    return { stdout: res.stdout, wallMs, maxRssKb: null, how: null };
   }
   return runMeasured(
     [tsoxBin, "--project", tsconfigPath, ...flatArgs, ...extraArgs],
@@ -515,7 +520,8 @@ function runTsox(extraArgs, { measure }) {
 // or the tsc code it maps to with --tsc-codes. The comparison needs the tsc code; the report
 // shows both, so a TSR code is never lost behind its mapping. Both runs list the same
 // diagnostics in the same order (checked below).
-const rawRun = runTsox([], { measure: false });
+// A reference-map run records tsc codes only, so it does not ask for tsox's own.
+const rawRun = args.includes("--reference-map") ? { stdout: "" } : runTsox([], { measure: false });
 // The measured runs. The first one's output is what is compared (every run prints the same
 // diagnostics); time and peak memory are the median over all of them, written onto
 // `mappedRun` so everything below reads one pair of figures.
@@ -578,7 +584,7 @@ if (tsrCodesAvailable) {
   tsoxDiags.forEach((d, i) => {
     d.tsr = tsoxTsrDiags[i].code;
   });
-} else {
+} else if (rawRun.stdout) {
   status(
     "      warning: tsox's own codes could not be paired with the tsc codes it maps to; showing tsc codes only.",
   );
