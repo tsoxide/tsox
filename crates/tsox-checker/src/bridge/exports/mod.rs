@@ -709,7 +709,7 @@ fn collect_one_global_block<'ast>(
 
 // The modules a script file declares with `declare module "x" { ... }`: each is a module
 // answering the specifier `x` for every file of the project, with the exports its block
-// makes. In a file that is itself a module (it has an import or an export) the same
+// makes. In a file that is itself a module (see `is_module_file`) the same
 // syntax augments a module that exists elsewhere, which this does not read.
 fn collect_ambient<'ast>(
     program: &'ast Program<'ast>,
@@ -717,20 +717,10 @@ fn collect_ambient<'ast>(
     ctx: &mut CheckContext<'ast, '_>,
     owner: ModuleKey,
 ) -> (Vec<(String, ExportTable)>, Vec<(String, ExportTable)>) {
-    let is_module = program.body.iter().any(|stmt| {
-        matches!(
-            stmt,
-            Statement::ImportDeclaration(_)
-                | Statement::ExportDeclaration(_)
-                | Statement::ExportNamedDeclaration(_)
-                | Statement::ExportDefaultDeclaration(_)
-                | Statement::ExportAllDeclaration(_)
-                | Statement::ExportFromDeclaration(_)
-                | Statement::TSExportAssignment(_)
-                | Statement::TSNamespaceExportDeclaration(_)
-                | Statement::TSImportEqualsDeclaration(_)
-        )
-    });
+    let is_module = is_module_file(
+        program,
+        ctx.option(crate::check_options::OptionField::ModuleDetectionForce),
+    );
     let mut ambient = Vec::new();
     let mut augmentations = Vec::new();
     let mut ordinals: FxHashMap<String, u32> = FxHashMap::default();

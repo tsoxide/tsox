@@ -115,6 +115,8 @@ pub struct ModuleResolver {
     // Under NodeNext a `.ts` file's module format comes from the nearest package.json `type`.
     // Off by default: bundler-style projects read every import under `import`.
     node_next: bool,
+    // `moduleDetection: force`: every non-declaration file is a module.
+    forced_modules: bool,
     classic: bool,
     // `noLib` suppresses automatic library inclusion, including `/// <reference lib>` edges.
     no_lib: bool,
@@ -143,6 +145,7 @@ impl ModuleResolver {
             require_resolver: build_resolver(ResolveMode::Require, None, ResolverFs::new()),
             reads_tsconfig: false,
             node_next: false,
+            forced_modules: false,
             classic: false,
             no_lib: false,
             package_types: Mutex::new(HashMap::new()),
@@ -166,6 +169,7 @@ impl ModuleResolver {
             ),
             reads_tsconfig: true,
             node_next: false,
+            forced_modules: false,
             classic: false,
             no_lib: false,
             package_types: Mutex::new(HashMap::new()),
@@ -186,6 +190,16 @@ impl ModuleResolver {
     pub fn with_node_next(mut self, on: bool) -> Self {
         self.node_next = on;
         self
+    }
+
+    /// `ProjectConfig::forces_modules` says whether the project asks for that.
+    pub fn with_forced_modules(mut self, on: bool) -> Self {
+        self.forced_modules = on;
+        self
+    }
+
+    pub fn forces_modules(&self) -> bool {
+        self.forced_modules
     }
 
     pub fn host(&self) -> &dyn tsox_base::host::Host {

@@ -18,6 +18,8 @@ pub(super) fn check<'ast>(program: &'ast Program<'ast>, ctx: &mut CheckContext<'
         program,
         ctx.option(crate::check_options::OptionField::ModuleDetectionForce),
     );
+    // TypeScript merges the blocks naming one module and reports it once, on the first.
+    let mut augmented = Vec::new();
     for stmt in &program.body {
         match stmt {
             // TS2669: `declare global` augments the global scope from a module; in a script
@@ -38,7 +40,8 @@ pub(super) fn check<'ast>(program: &'ast Program<'ast>, ctx: &mut CheckContext<'
                 }
                 // TS2664: in a module the block augments the module it names, which has to
                 // exist. A pattern (`*.css`) names no single module and is left alone.
-                if is_module && !specifier.contains('*') {
+                if is_module && !specifier.contains('*') && !augmented.contains(&specifier) {
+                    augmented.push(specifier);
                     let found = ctx.imports.is_some_and(|imports| {
                         imports.module_exports(specifier)
                             != crate::portable::ModuleExports::Unresolved
