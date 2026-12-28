@@ -1112,7 +1112,16 @@ pub trait ImportSource: DeclProvider {
         Vec::new()
     }
 
+    /// True when the configured libraries do not declare `Disposable`, which `using` needs.
+    fn lacks_disposable_types(&self) -> bool {
+        false
+    }
+
     /// Every global that has a value, sorted: what a misspelled name may have meant.
+    /// The standard library's `var` declaration of a global, if it has one.
+    fn lib_var_decl(&self, _name: &str) -> Option<DeclKey> {
+        None
+    }
     fn global_value_names(&self) -> Vec<String> {
         Vec::new()
     }

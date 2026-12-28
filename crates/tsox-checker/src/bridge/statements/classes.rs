@@ -12,12 +12,31 @@ use crate::type_annotation::{resolve_function_params, resolve_type_annotation};
 use crate::types::Type;
 
 use super::super::context::CheckContext;
+use super::super::expressions::excess::check_excess_properties;
 use super::super::expressions::infer_expression_type;
 use super::support::report_implicit_any_params;
 use super::{bind_params, check_statement};
 
-fn has_getter_named(class: &oxc_ast::ast::Class<'_>, key: &oxc_ast::ast::PropertyKey<'_>) -> bool {
-    let Some(name) = key.static_name() else {
+// How a member is named, for pairing accessors: a written name, a `#name`, or the dotted path of
+// a computed key such as `[Symbol.toPrimitive]`.
+fn accessor_name(key: &PropertyKey<'_>) -> Option<String> {
+    if let Some(name) = key.static_name() {
+        return Some(name.into_owned());
+    }
+    match key {
+        PropertyKey::PrivateIdentifier(id) => Some(format!("#{}", id.name)),
+        PropertyKey::StaticMemberExpression(member) => match &member.object {
+            oxc_ast::ast::Expression::Identifier(object) => {
+                Some(format!("[{}.{}]", object.name, member.property.name))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn has_getter_named(class: &oxc_ast::ast::Class<'_>, key: &PropertyKey<'_>) -> bool {
+    let Some(name) = accessor_name(key) else {
         return false;
     };
     class.body.body.iter().any(|element| {
@@ -25,7 +44,7 @@ fn has_getter_named(class: &oxc_ast::ast::Class<'_>, key: &oxc_ast::ast::Propert
             element,
             ClassElement::MethodDefinition(m)
                 if matches!(m.kind, oxc_ast::ast::MethodDefinitionKind::Get)
-                    && m.key.static_name().is_some_and(|other| other == name)
+                    && accessor_name(&m.key).is_some_and(|other| other == name)
         )
     })
 }
@@ -523,6 +542,8 @@ pub(super) fn check_class_declaration(
                                 ),
                                 initializer.span(),
                             );
+                        } else {
+                            check_excess_properties(initializer, declared, ctx);
                         }
                     }
                 }
@@ -535,6 +556,16 @@ pub(super) fn check_class_declaration(
                     continue;
                 };
                 let actual = infer_expression_type(initializer, scoping, ctx);
+                if let Some(annotation) = &prop.type_annotation
+                    && let Some(declared) =
+                        resolve_type_annotation(annotation, &mut ctx.namespace, &mut ctx.arena)
+                {
+                    if !crate::semantic::GenericSolver::contains_type_param(&ctx.arena, declared)
+                        && ctx.is_assignable_instantiating(actual, declared)
+                    {
+                        check_excess_properties(initializer, declared, ctx);
+                    }
+                }
                 if let Some(annotation) = &prop.type_annotation
                     && let Some(declared) =
                         resolve_type_annotation(annotation, &mut ctx.namespace, &mut ctx.arena)

@@ -139,6 +139,18 @@ pub fn is_later_es_global(name: &str) -> bool {
         .is_ok()
 }
 
+/// True when tsc's default library (ES plus DOM) declares `name` as a value. A standalone
+/// check, which loads no library, accepts exactly these names.
+pub fn is_default_lib_value_global(name: &str) -> bool {
+    crate::default_lib_value_globals::DEFAULT_LIB_VALUE_GLOBALS
+        .binary_search(&name)
+        .is_ok()
+}
+
+pub fn default_lib_value_names() -> &'static [&'static str] {
+    crate::default_lib_value_globals::DEFAULT_LIB_VALUE_GLOBALS
+}
+
 pub fn is_dom_only_global(name: &str) -> bool {
     crate::dom_only_globals::DOM_ONLY_GLOBALS
         .binary_search(&name)
@@ -413,6 +425,38 @@ fn parse_order_manifest(source: &str) -> Result<Vec<String>, StandardLibraryErro
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn default_lib_value_globals_are_sorted_and_match_the_default_library() {
+        use crate::default_lib_value_globals::DEFAULT_LIB_VALUE_GLOBALS;
+        assert!(
+            DEFAULT_LIB_VALUE_GLOBALS
+                .windows(2)
+                .all(|pair| pair[0] < pair[1])
+        );
+        for name in [
+            "NaN",
+            "parseInt",
+            "Math",
+            "Promise",
+            "Intl",
+            "window",
+            "fetch",
+            "WeakRef",
+            "AggregateError",
+        ] {
+            assert!(
+                super::is_default_lib_value_global(name),
+                "{name} should be a default-library value"
+            );
+        }
+        for name in ["Mapp", "consol", "Infinty"] {
+            assert!(
+                !super::is_default_lib_value_global(name),
+                "{name} is not a library name"
+            );
+        }
+    }
+
     #[test]
     fn dom_only_globals_are_sorted_and_cover_the_known_cases() {
         use crate::dom_only_globals::DOM_ONLY_GLOBALS;

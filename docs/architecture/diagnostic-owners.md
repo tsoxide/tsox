@@ -6,7 +6,7 @@ the message function that builds it, and the code areas that call that function 
 | tsox id | Variant | tsc | Message function | Raised from |
 | --- | --- | --- | --- | --- |
 | TSR1001 | `BinaryOperandTypeMismatch` | TS2365 | `binary_operand_type_mismatch` | `tsox-checker/bridge/expressions` |
-| TSR1002 | `ArgumentNotAssignable` | TS2345 | `argument_not_assignable`, `argument_not_assignable_via` | `tsox-checker/bridge/expressions` |
+| TSR1002 | `ArgumentNotAssignable` | TS2345 | `argument_not_assignable`, `argument_not_assignable_via` | `tsox-base/diagnostics`, `tsox-checker/bridge/expressions` |
 | TSR1003 | `ReturnTypeMismatch` | TS2322 | `return_type_mismatch` | `tsox-checker/bridge/expressions`, `tsox-checker/bridge/statements` |
 | TSR1004 | `DeclaredTypeMismatch` | TS2322 | `declared_type_mismatch_via`, `declared_type_mismatch` | `tsox-checker/bridge/expressions`, `tsox-checker/bridge/statements` |
 | TSR1005 | `DestructuringPatternTypeMismatch` | TS2322 | `destructuring_pattern_type_mismatch` | `tsox-checker/bridge/statements` |
@@ -31,7 +31,7 @@ the message function that builds it, and the code areas that call that function 
 | TSR1024 | `ClassPropertyIncompatible` | TS2416 | `class_property_incompatible` | `tsox-checker/bridge/class_implements` |
 | TSR1026 | `ClassIncorrectlyExtends` | TS2415 | `class_incorrectly_extends` | `tsox-checker/bridge/class_implements` |
 | TSR1027 | `InterfaceIncorrectlyExtends` | TS2430 | `interface_incorrectly_extends` | `tsox-checker/bridge/class_implements` |
-| TSR1028 | `PropertyNotAssignableToIndex` | TS2411 | `property_not_assignable_to_index` | `tsox-checker/bridge/class_implements` |
+| TSR1028 | `PropertyNotAssignableToIndex` | TS2411 | `property_not_assignable_to_index` | `tsox-checker/bridge/class_implements`, `tsox-checker/bridge/class_index` |
 | TSR1029 | `DuplicateIndexSignature` | TS2374 | `duplicate_index_signature` | `tsox-checker/bridge/class_implements` |
 | TSR1030 | `MissingOverrideModifier` | TS4114 | `missing_override_modifier` | `tsox-checker/bridge/class_implements` |
 | TSR1031 | `ArithmeticOperandInvalid` | TS2356 | `arithmetic_operand_invalid` | `tsox-checker/bridge/expressions` |
@@ -56,7 +56,6 @@ the message function that builds it, and the code areas that call that function 
 | TSR1208 | `ReferencedFileNotFound` | TS6053 | `referenced_file_not_found` | `tsox-checker/bridge/imports` |
 | TSR1209 | `UnresolvedNamespace` | TS2503 | `unresolved_namespace` | `tsox-checker/bridge/unresolved_names` |
 | TSR1210 | `PropertyDoesNotExistSuggestion` | TS2551 | `property_does_not_exist_suggestion` | `tsox-checker/bridge/expressions` |
-| TSR1237 | `UnresolvedNameSuggestion` | TS2552 | `unresolved_identifier_suggestion` | `tsox-checker/bridge/expressions` |
 | TSR1211 | `PropertyFromIndexSignature` | TS4111 | `property_from_index_signature` | `tsox-checker/bridge/expressions` |
 | TSR1212 | `ConversionMayBeMistake` | TS2352 | `conversion_may_be_mistake` | `tsox-checker/bridge/expressions` |
 | TSR1213 | `ComparisonNoOverlap` | TS2367 | `comparison_no_overlap` | `tsox-checker/bridge/expressions` |
@@ -70,6 +69,10 @@ the message function that builds it, and the code areas that call that function 
 | TSR1234 | `BlockScopedUsedBeforeDeclaration` | TS2448 | `block_scoped_used_before_declaration` | `tsox-checker/bridge/use_before_declaration` |
 | TSR1235 | `EnumUsedBeforeDeclaration` | TS2450 | `enum_used_before_declaration` | `tsox-checker/bridge/use_before_declaration` |
 | TSR1236 | `VariableImplicitAnyCircular` | TS7022 | `variable_implicitly_any_circular` | `tsox-checker/bridge/lazy`, `tsox-checker/bridge/use_before_declaration` |
+| TSR1237 | `UnresolvedNameSuggestion` | TS2552 | `unresolved_identifier_suggestion` | `tsox-checker/bridge/expressions` |
+| TSR1238 | `MissingGlobalType` | TS2318 | `missing_global_type` | `tsox-checker/bridge/statements` |
+| TSR1239 | `OverloadNotCompatible` | TS2394 | `overload_not_compatible` | `tsox-checker/bridge/overload_compat` |
+| TSR1240 | `AwaitReservedHere` | TS1359 | `await_reserved_here` | `tsox-checker/bridge/strict_mode_names` |
 | TSR1300 | `ModuleNotFoundClassicHint` | TS2792 | `module_not_found_classic_hint` | `tsox-checker/bridge/imports` |
 | TSR1301 | `ArrayDestructuringRequiresArray` | TS2488 | `array_destructuring_requires_array` | `tsox-checker/bridge/statements` |
 | TSR1401 | `ImplicitAnyParameter` | TS7006 | `parameter_implicitly_any` | `tsox-checker/bridge/expressions`, `tsox-checker/bridge/implicit_any`, `tsox-checker/bridge/mod`, `tsox-checker/bridge/statements` |
@@ -99,7 +102,7 @@ the message function that builds it, and the code areas that call that function 
 | TSR1512 | `PropertyDeclarationsMustHaveIdenticalModifiers` | TS2687 | `property_declarations_must_have_identical_modifiers` | `tsox-checker/bridge/mod` |
 | TSR1601 | `UnreachableCode` | TS7027 | `unreachable_code` | `tsox-checker/bridge/unreachable_code` |
 | TSR1602 | `FallthroughCaseInSwitch` | TS7029 | `fallthrough_case_in_switch` | `tsox-checker/bridge/unreachable_code` |
-| TSR1603 | `UsedBeforeAssigned` | TS2454 | `used_before_assigned` | `tsox-checker/bridge/unreachable_code` |
+| TSR1603 | `UsedBeforeAssigned` | TS2454 | `used_before_assigned` | `tsox-checker/bridge/expressions`, `tsox-checker/bridge/unreachable_code` |
 | TSR1604 | `NotAllCodePathsReturn` | TS7030 | `not_all_code_paths_return` | `tsox-checker/bridge/unreachable_code` |
 | TSR1605 | `LacksEndingReturn` | TS2366 | `lacks_ending_return` | `tsox-checker/bridge/unreachable_code` |
 | TSR1606 | `MustReturnValue` | TS2355 | `must_return_a_value` | `tsox-checker/bridge/unreachable_code` |
@@ -131,7 +134,7 @@ the message function that builds it, and the code areas that call that function 
 | TSR1910 | `ExportAssignmentInEsModules` | TS1203 | `export_assignment_in_es_modules` | `tsox-checker/bridge/statements` |
 | TSR1911 | `PrivatePropertyAccess` | TS2341 | `private_property_access` | `tsox-checker/bridge/accessibility` |
 | TSR1912 | `ProtectedPropertyAccess` | TS2445 | `protected_property_access` | `tsox-checker/bridge/accessibility` |
-| TSR1913 | `ReadonlyPropertyAssignment` | TS2540 | `readonly_property_assignment` | `tsox-checker/bridge/accessibility` |
+| TSR1913 | `ReadonlyPropertyAssignment` | TS2540 | `readonly_property_assignment` | `tsox-checker/bridge/accessibility`, `tsox-checker/bridge/expressions` |
 | TSR1914 | `AssignmentToConstant` | TS2588 | `assignment_to_constant` | `tsox-checker/bridge/expressions` |
 | TSR1915 | `AssignmentToImport` | TS2632 | `assignment_to_import` | `tsox-checker/bridge/expressions` |
 | TSR1916 | `AssignmentToClass` | TS2629 | `assignment_to_class` | `tsox-checker/bridge/expressions` |
@@ -228,6 +231,8 @@ the message function that builds it, and the code areas that call that function 
 | TSR3112 | `SideEffectImportNotFound` | TS2882 | `side_effect_import_not_found` | `tsox-checker/bridge/imports` |
 | TSR3113 | `IdentifierOfTypeUnknown` | TS18046 | `identifier_of_type_unknown` | `tsox-checker/bridge/expressions` |
 | TSR3114 | `FunctionImplementationMissing` | TS2391 | `function_implementation_missing` | `tsox-checker/bridge/implicit_any` |
+| TSR3115 | `OverloadMustBeStatic` | TS2387 | `function_overload_static` | `tsox-checker/bridge/implicit_any` |
+| TSR3116 | `OverloadMustNotBeStatic` | TS2388 | `function_overload_static` | `tsox-checker/bridge/implicit_any` |
 | TSR3300 | `ParameterPropertyOutsideConstructor` | TS2369 | `parameter_property_outside_constructor` | `tsox-checker/bridge/parameter_properties` |
 | TSR9001 | `UnimplementedCallExpressionKind` | - | `unimplemented_call_expression_kind` | `tsox-checker/bridge/expressions` |
 | TSR9002 | `UnimplementedNewExpressionTarget` | - | `unimplemented_new_expression_target` | `tsox-checker/bridge/expressions` |

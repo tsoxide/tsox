@@ -1,0 +1,11 @@
+{
+  // A directory checked as one project: the base options, plus what resolving imports
+  // across its files needs. Scripts are kept apart so their top-level names do not collide.
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "module": "preserve",
+    "moduleResolution": "bundler",
+    "moduleDetection": "force",
+    "jsx": "preserve"
+  }
+}

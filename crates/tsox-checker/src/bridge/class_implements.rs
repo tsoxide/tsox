@@ -3,12 +3,16 @@ use oxc_span::GetSpan;
 
 use crate::namespace::Resolution;
 
+use super::class_index::check_class_index_signatures;
 use super::context::CheckContext;
 
 // `class C implements I`: the instance type of C must be assignable to I (TS2420). Only a
 // class and an interface that both resolve completely are compared, so a shape this checker
 // cannot see never produces a report; the cost is that such a class goes unchecked.
-pub fn check_class_implements<'ast>(program: &Program<'ast>, ctx: &mut CheckContext<'ast, '_>) {
+pub fn check_class_implements<'ast>(
+    program: &'ast Program<'ast>,
+    ctx: &mut CheckContext<'ast, '_>,
+) {
     for statement in &program.body {
         let class = match statement {
             Statement::ClassDeclaration(class) => Some(class),
@@ -67,10 +71,16 @@ pub fn check_class_implements<'ast>(program: &Program<'ast>, ctx: &mut CheckCont
     }
     for statement in &program.body {
         match statement {
-            Statement::ClassDeclaration(class) => check_class(class, ctx),
+            Statement::ClassDeclaration(class) => {
+                check_class_index_signatures(class, program.source_text, ctx);
+                check_class(class, ctx);
+            }
             Statement::TSInterfaceDeclaration(interface) => check_interface(interface, ctx),
             Statement::ExportDeclaration(export) => match &export.declaration {
-                oxc_ast::ast::Declaration::ClassDeclaration(class) => check_class(class, ctx),
+                oxc_ast::ast::Declaration::ClassDeclaration(class) => {
+                    check_class_index_signatures(class, program.source_text, ctx);
+                    check_class(class, ctx);
+                }
                 oxc_ast::ast::Declaration::TSInterfaceDeclaration(interface) => {
                     check_interface(interface, ctx)
                 }
@@ -91,7 +101,14 @@ fn check_class<'ast>(class: &Class<'ast>, ctx: &mut CheckContext<'ast, '_>) {
     let Resolution::Resolved(instance) = ctx.namespace.resolve(&id.name, &mut ctx.arena) else {
         return;
     };
-    check_extends(class, id, instance, ctx);
+    let shown = match &class.type_parameters {
+        Some(list) => {
+            let names: Vec<&str> = list.params.iter().map(|p| p.name.name.as_str()).collect();
+            format!("{}<{}>", id.name, names.join(", "))
+        }
+        None => id.name.to_string(),
+    };
+    check_extends(class, id, &shown, instance, ctx);
     for implemented in &class.implements {
         let Some(name) = crate::type_annotation::dotted_type_name(&implemented.expression) else {
             continue;
@@ -115,7 +132,7 @@ fn check_class<'ast>(class: &Class<'ast>, ctx: &mut CheckContext<'ast, '_>) {
         if conflicts.is_empty() {
             ctx.error(
                 crate::diagnostic_messages::messages::class_incorrectly_implements(
-                    &ctx.arena, &id.name, instance, interface,
+                    &ctx.arena, &shown, instance, interface,
                 ),
                 implemented.span(),
             );
@@ -125,7 +142,7 @@ fn check_class<'ast>(class: &Class<'ast>, ctx: &mut CheckContext<'ast, '_>) {
             let (own, inherited) = property_types(ctx, instance, interface, &property);
             ctx.error(
                 crate::diagnostic_messages::messages::class_property_incompatible(
-                    &ctx.arena, &property, &id.name, own, inherited, interface,
+                    &ctx.arena, &property, &shown, own, inherited, interface,
                 ),
                 span,
             );
@@ -162,6 +179,23 @@ fn first_incompatible_property(
     interface: crate::arena::TypeId,
 ) -> Option<(String, bool)> {
     use crate::types::Type;
+    if let Type::Intersection(parts) = ctx.arena.get(interface) {
+        // Parts can lead back to the intersection, so each type is looked at once.
+        let mut pending = parts.clone();
+        let mut seen = vec![interface];
+        while let Some(part) = pending.pop() {
+            if seen.contains(&part) {
+                continue;
+            }
+            seen.push(part);
+            if let Type::Intersection(nested) = ctx.arena.get(part) {
+                pending.extend(nested.iter().copied());
+            } else if let Some(found) = first_incompatible_property(ctx, instance, part) {
+                return Some(found);
+            }
+        }
+        return None;
+    }
     let (Type::Object(have), Type::Object(want)) =
         (ctx.arena.get(instance), ctx.arena.get(interface))
     else {
@@ -286,6 +320,7 @@ fn without_private_names_within(
 fn check_extends<'ast>(
     class: &Class<'ast>,
     id: &oxc_ast::ast::BindingIdentifier<'ast>,
+    shown: &str,
     instance: crate::arena::TypeId,
     ctx: &mut CheckContext<'ast, '_>,
 ) {
@@ -324,14 +359,14 @@ fn check_extends<'ast>(
             let (own, inherited) = property_types(ctx, instance, base, &property);
             ctx.error(
                 crate::diagnostic_messages::messages::class_property_incompatible(
-                    &ctx.arena, &property, &id.name, own, inherited, base,
+                    &ctx.arena, &property, shown, own, inherited, base,
                 ),
                 span,
             )
         }
         None => ctx.error(
             crate::diagnostic_messages::messages::class_incorrectly_extends(
-                &ctx.arena, &id.name, instance, base,
+                &ctx.arena, shown, instance, base,
             ),
             id.span,
         ),
@@ -614,7 +649,12 @@ fn check_index_signatures<'ast>(
         ) else {
             continue;
         };
-        let numeric = name.parse::<f64>().is_ok();
+        // Only a numeric literal, or a key that prints back unchanged, counts as numeric.
+        // `reads_as_number` says which keys print back unchanged.
+        let numeric = matches!(property.key, oxc_ast::ast::PropertyKey::NumericLiteral(_))
+            || super::class_index::reads_as_number(&name);
+        let span = property.key.span();
+        let written = ctx.source_text[span.start as usize..span.end as usize].to_string();
         for (index, label) in [
             (string_index, "string"),
             (number_index.filter(|_| numeric), "number"),
@@ -623,7 +663,7 @@ fn check_index_signatures<'ast>(
             if !crate::subtyping::is_subtype(&ctx.arena, own, index) {
                 ctx.error(
                     crate::diagnostic_messages::messages::property_not_assignable_to_index(
-                        &ctx.arena, &name, own, label, index,
+                        &ctx.arena, &written, own, label, index,
                     ),
                     property.key.span(),
                 );

@@ -1545,6 +1545,8 @@ fn check_callable(
                     arg_expr.span(),
                 );
             }
+            // tsc stops at the first argument that does not fit.
+            break;
         } else {
             check_excess_properties(arg_expr, expected, ctx);
         }

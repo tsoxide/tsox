@@ -24,6 +24,7 @@ impl LineIndex {
     // Column as a count of Unicode scalar values, Rust's native char count. Use
     // this for terminal and CLI output, where each codepoint is one printable unit.
     pub fn line_col_utf8(&self, byte_offset: u32, source: &str) -> (u32, u32) {
+        let byte_offset = byte_offset.min(source.len() as u32);
         let line = self.line_of(byte_offset);
         let line_start = self.line_starts[line] as usize;
         let column = source[line_start..byte_offset as usize].chars().count() as u32 + 1;
@@ -35,6 +36,7 @@ impl LineIndex {
     // astral-plane character (most emoji), which is one UTF-16 surrogate pair but a
     // single Rust char, so it cannot be derived from the utf8 count above.
     pub fn line_col_utf16(&self, byte_offset: u32, source: &str) -> (u32, u32) {
+        let byte_offset = byte_offset.min(source.len() as u32);
         let line = self.line_of(byte_offset);
         let line_start = self.line_starts[line] as usize;
         let column = source[line_start..byte_offset as usize]

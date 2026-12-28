@@ -52,6 +52,9 @@ pub(super) fn infer_logical_expression_type(
             ctx.narrow = outer_narrow;
 
             let left_truthy = narrow_to_truthy(&mut ctx.arena, left_type);
+            if is_fallback_to_empty_object(&logical.right, left_truthy, ctx) {
+                return left_truthy;
+            }
             ctx.arena.alloc_union(vec![left_truthy, right_type])
         }
 
@@ -60,9 +63,26 @@ pub(super) fn infer_logical_expression_type(
             let right_type = infer_expression_type(&logical.right, scoping, ctx);
 
             let left_non_nullish = narrow_to_non_nullish(&mut ctx.arena, left_type);
+            if is_fallback_to_empty_object(&logical.right, left_non_nullish, ctx) {
+                return left_non_nullish;
+            }
             ctx.arena.alloc_union(vec![left_non_nullish, right_type])
         }
     }
+}
+
+// `options || {}` and `options ?? {}` read as `options`: tsc gives the `{}` every property of
+// the other side as optional, so reading one is not an error.
+fn is_fallback_to_empty_object(
+    right: &oxc_ast::ast::Expression,
+    left: TypeId,
+    ctx: &CheckContext<'_, '_>,
+) -> bool {
+    let empty = matches!(
+        right.without_parentheses(),
+        oxc_ast::ast::Expression::ObjectExpression(object) if object.properties.is_empty()
+    );
+    empty && matches!(ctx.arena.get(left), crate::types::Type::Object(_))
 }
 
 // The part of the left operand of `&&` that survives into the result. tsc keeps only the

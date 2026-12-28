@@ -27,8 +27,14 @@ pub struct DiagnosticView {
 
 impl Diagnostic {
     pub fn to_view(&self, line_index: &LineIndex, source: &str) -> DiagnosticView {
-        let (start_line, start_column) = line_index.line_col_utf8(self.start, source);
-        let (end_line, end_column) = line_index.line_col_utf8(self.end, source);
+        // An error about the whole program has no place in a file: it reads as line 0.
+        let (start_line, start_column, end_line, end_column) = if self.start == u32::MAX {
+            (0, 0, 0, 0)
+        } else {
+            let start = line_index.line_col_utf8(self.start, source);
+            let end = line_index.line_col_utf8(self.end, source);
+            (start.0, start.1, end.0, end.1)
+        };
         DiagnosticView {
             code: self.code,
             severity: self.severity,

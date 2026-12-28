@@ -26,31 +26,9 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
-const { collectProjectFiles } = require("./check-fixtures");
+const { collectProjectFiles, PROJECT_CONFIG, EXTRA_NAMES } = require("./check-fixtures");
 
 const INSTALL_DIR = path.join(__dirname, ".tsgo");
-
-// The same settings as check-fixtures.js baseOptions / strictExtras / projectOptions, as the
-// strings a tsconfig.json takes.
-const BASE_OPTIONS = {
-  strict: true,
-  noEmit: true,
-  skipLibCheck: true,
-  target: "es2020",
-  module: "preserve",
-  moduleResolution: "bundler",
-  moduleDetection: "force",
-  jsx: "preserve",
-};
-const STRICT_EXTRAS = {
-  allowUnreachableCode: false,
-  noUncheckedIndexedAccess: true,
-  noImplicitOverride: true,
-  exactOptionalPropertyTypes: true,
-  noPropertyAccessFromIndexSignature: true,
-  noFallthroughCasesInSwitch: true,
-  noImplicitReturns: true,
-};
 
 function isExecutable(file) {
   try {
@@ -107,9 +85,14 @@ function prepareProject(target, { strictOnly }) {
   fs.writeFileSync(
     tsconfig,
     JSON.stringify({
-      compilerOptions: strictOnly
-        ? BASE_OPTIONS
-        : { ...BASE_OPTIONS, ...STRICT_EXTRAS },
+      extends: PROJECT_CONFIG,
+      ...(strictOnly
+        ? {
+            compilerOptions: Object.fromEntries(
+              EXTRA_NAMES.map((name) => [name, name === "allowUnreachableCode"]),
+            ),
+          }
+        : {}),
       files: files.map((f) => path.resolve(f)),
     }),
   );

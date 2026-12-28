@@ -79,6 +79,37 @@ fn reference_directives(source: &str) -> Vec<ModuleRequest> {
         .collect()
 }
 
+/// The `declare module "x"` requests of a file that is a module whatever its syntax says.
+pub(super) fn augmentation_requests(source: &str, file_name: &str) -> Vec<ModuleRequest> {
+    if crate::source_depth::nesting_refusal(source).is_some() {
+        return Vec::new();
+    }
+    let allocator = Allocator::default();
+    let source_type = SourceType::from_path(file_name)
+        .unwrap_or_else(|_| SourceType::default().with_typescript(true));
+    let parsed = Parser::new(&allocator, source, source_type).parse();
+    parsed
+        .program
+        .body
+        .iter()
+        .filter_map(augmentation_request)
+        .collect()
+}
+
+fn augmentation_request(statement: &oxc_ast::ast::Statement) -> Option<ModuleRequest> {
+    let oxc_ast::ast::Statement::TSExternalModuleDeclaration(module) = statement else {
+        return None;
+    };
+    module.body.as_ref()?;
+    Some(ModuleRequest {
+        specifier: module.id.value.as_str().to_owned(),
+        is_type: false,
+        is_import: false,
+        kind: ModuleRequestKind::ModuleAugmentation,
+        start: module.span.start,
+    })
+}
+
 pub fn scan_module_requests(source: &str, file_name: &str) -> ModuleScan {
     // The same refusal the checker makes, before the parser can recurse into an overflow.
     if crate::source_depth::nesting_refusal(source).is_some() {
@@ -193,23 +224,10 @@ pub fn scan_module_requests(source: &str, file_name: &str) -> ModuleScan {
                 });
             }
         }
-        if is_external_module
-            && let oxc_ast::ast::Statement::TSExternalModuleDeclaration(module) = statement
-            && let Some(body) = &module.body
-        {
-            // An ambient external-module declaration in a file that is itself a module
-            // augments the resolved module. Keep it as a typed graph edge so that the
-            // target is discovered and checked before the augmentation is consumed.
-            // Script-style ambient module declarations are providers, not augmentations,
-            // and intentionally do not create this edge.
-            let _ = body;
-            requests.push(ModuleRequest {
-                specifier: module.id.value.as_str().to_owned(),
-                is_type: false,
-                is_import: false,
-                kind: ModuleRequestKind::ModuleAugmentation,
-                start: module.span.start,
-            });
+        // In a module, `declare module "x"` augments `x`, so the target is discovered and
+        // checked first. In a script it provides `x` and creates no edge.
+        if is_external_module {
+            requests.extend(augmentation_request(statement));
         }
     }
     // Read dynamic imports from the AST rather than slicing their source text. Oxc's

@@ -12,7 +12,7 @@ use oxc_semantic::Scoping;
 
 use super::context::CheckContext;
 use super::{
-    bigint_checks, class_implements, duplicate_members, duplicates, implicit_any,
+    bigint_checks, class_implements, duplicate_members, duplicates, implicit_any, overload_compat,
     parameter_properties, strict_mode_names, tuple_grammar, unreachable_code, unresolved_names,
     use_before_declaration,
 };
@@ -42,6 +42,11 @@ pub(super) const PASSES: &[Pass] = &[
         name: "strict_mode_names",
         doc: "Reports names that are reserved in strict mode and misuse of `eval` or `arguments`.",
         run: |program, _, ctx| strict_mode_names::report_strict_mode_names(program, ctx),
+    },
+    Pass {
+        name: "overload_compat",
+        doc: "Reports an overload signature its implementation signature does not fit.",
+        run: |program, _, ctx| overload_compat::report_incompatible_overloads(program, ctx),
     },
     Pass {
         name: "parameter_properties",

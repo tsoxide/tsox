@@ -9,7 +9,9 @@ use crate::types::FileId;
 use tsox_base::compiler_options::EffectiveCompilerOptions;
 
 use super::config::ProjectConfig;
-use super::discovery::{ModuleRequest, ModuleRequestKind, ModuleScan, scan_module_requests};
+use super::discovery::{
+    ModuleRequest, ModuleRequestKind, ModuleScan, augmentation_requests, scan_module_requests,
+};
 use super::error::ModuleError;
 use super::metadata::{FileFingerprint, FileState, content_hash};
 use super::resolver::{ModuleResolver, ResolveMode};
@@ -208,7 +210,15 @@ impl ModuleGraph {
                 if let Some(scan) = scan {
                     failed = scan.parse_failed;
                     declares_ambient = scan.declares_ambient_modules;
-                    for request in scan.requests {
+                    // A forced module's `declare module "x"` augments `x` even with no import
+                    // or export of its own, which the cached scan cannot know.
+                    let augmentations = match &kept {
+                        Some(text) if resolver.forces_modules() => {
+                            forced_augmentations(text, path, &scan.requests)
+                        }
+                        _ => Vec::new(),
+                    };
+                    for request in scan.requests.into_iter().chain(augmentations) {
                         // TypeScript's `noLib` disables the `lib` compiler option and
                         // explicit triple-slash library references alike.
                         if request.kind == ModuleRequestKind::LibraryReference && resolver.no_lib()
@@ -751,6 +761,23 @@ impl ModuleGraph {
 // files when that finds nothing, because a package can ship types and no code. A type
 // import skips the first step: its target is always a declaration, so whichever
 // JavaScript entry the plain resolver would pick is the wrong file.
+fn forced_augmentations(
+    source: &str,
+    path: &Path,
+    scanned: &[ModuleRequest],
+) -> Vec<ModuleRequest> {
+    let name = path.to_string_lossy();
+    if name.ends_with(".d.ts")
+        || !source.contains("declare module")
+        || scanned
+            .iter()
+            .any(|request| request.kind == ModuleRequestKind::ModuleAugmentation)
+    {
+        return Vec::new();
+    }
+    augmentation_requests(source, &name)
+}
+
 fn resolve_request(
     resolver: &ModuleResolver,
     from: &Path,

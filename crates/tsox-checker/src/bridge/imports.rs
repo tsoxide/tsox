@@ -80,19 +80,31 @@ pub(super) fn bind_imports<'ast>(
     for stmt in &program.body {
         match stmt {
             Statement::ImportDeclaration(decl) => {
-                report_missing_module(source, decl.source.value.as_str(), decl.source.span, ctx);
+                report_missing_module(
+                    source,
+                    decl.source.value.as_str(),
+                    decl.source.span,
+                    decl.specifiers.is_none(),
+                    ctx,
+                );
                 bind_declaration(decl, source, ctx);
             }
             Statement::ExportFromDeclaration(from) => {
                 let specifier = from.source.value.as_str();
-                report_missing_module(source, specifier, from.source.span, ctx);
+                report_missing_module(source, specifier, from.source.span, false, ctx);
                 for spec in &from.specifiers {
                     let name = module_export_name(&spec.local);
                     report_missing_name(source, specifier, &name, spec.local.span(), ctx);
                 }
             }
             Statement::ExportAllDeclaration(all) => {
-                report_missing_module(source, all.source.value.as_str(), all.source.span, ctx);
+                report_missing_module(
+                    source,
+                    all.source.value.as_str(),
+                    all.source.span,
+                    false,
+                    ctx,
+                );
             }
             // `import x = require(\"./a\")` is `import * as x` for a module with named
             // exports; for one that uses `export =` the list is partial and `x` stays
@@ -102,7 +114,7 @@ pub(super) fn bind_imports<'ast>(
                     &decl.module_reference
                 {
                     let specifier = reference.expression.value.as_str();
-                    report_missing_module(source, specifier, reference.expression.span, ctx);
+                    report_missing_module(source, specifier, reference.expression.span, false, ctx);
                     // A module that says `export = x` is that one thing; any other is the
                     // object of its named exports.
                     let whole = source.export_keys(specifier, "export=");
@@ -149,6 +161,7 @@ fn bind_project_globals<'ast>(
         .iter()
         .all(|member| member != "JSX.IntrinsicElements")
         && source.global_decls("JSX.IntrinsicElements").is_empty();
+    bind_redeclared_library_vars(ctx, source, program);
     let own = super::declare::own_global_block_names(program);
     let own_interfaces = super::declare::own_global_interface_names(program);
     ctx.namespace.set_own_global_interfaces(&own_interfaces);
@@ -215,6 +228,37 @@ fn bind_project_globals<'ast>(
             let keys = source.global_decls(&qualified);
             if !keys.is_empty() {
                 bind_project_global(ctx, source, &qualified, &keys);
+            }
+        }
+    }
+}
+
+// A script's top-level `var` merges with the library's `var` of the same name, whose type the
+// file's declaration has to repeat.
+fn bind_redeclared_library_vars(
+    ctx: &mut CheckContext<'_, '_>,
+    source: &dyn ImportSource,
+    program: &oxc_ast::ast::Program<'_>,
+) {
+    let forced = ctx.option(crate::check_options::OptionField::ModuleDetectionForce);
+    if super::exports::is_module_file(program, forced) {
+        return;
+    }
+    for stmt in &program.body {
+        let oxc_ast::ast::Statement::VariableDeclaration(declaration) = stmt else {
+            continue;
+        };
+        if declaration.kind != oxc_ast::ast::VariableDeclarationKind::Var {
+            continue;
+        }
+        for declarator in &declaration.declarations {
+            let Some(name) = declarator.id.get_identifier_name() else {
+                continue;
+            };
+            if let Some(key) = source.lib_var_decl(&name)
+                && let Some(library) = ctx.importer.import_decl(&mut ctx.arena, source, key)
+            {
+                ctx.lib_var_types.insert(name.to_string(), library);
             }
         }
     }
@@ -898,17 +942,20 @@ fn report_standalone_imports<'ast>(program: &'ast Program<'ast>, ctx: &mut Check
     }
 }
 
-// TS2307, for a relative specifier that no file of the project answers.
+// Reports TS2307, or TS2882 for a side-effect import, when no file of the project provides the specifier.
 fn report_missing_module<'ast>(
     source: &dyn ImportSource,
     specifier: &str,
     span: Span,
+    side_effect: bool,
     ctx: &mut CheckContext<'ast, '_>,
 ) {
     if source.module_exports(specifier) == ModuleExports::Unresolved {
         let classic = ctx.option(crate::check_options::OptionField::ClassicModuleResolution);
         ctx.error(
-            if classic {
+            if side_effect {
+                messages::side_effect_import_not_found(specifier)
+            } else if classic {
                 messages::module_not_found_classic_hint(specifier)
             } else {
                 messages::module_not_found(specifier)

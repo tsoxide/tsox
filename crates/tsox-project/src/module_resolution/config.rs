@@ -468,6 +468,13 @@ impl ProjectConfig {
         &self.sources
     }
 
+    /// Whether `moduleDetection` is `force`.
+    pub fn forces_modules(&self) -> bool {
+        self.compiler_option("moduleDetection")
+            .and_then(Json::as_str)
+            .is_some_and(|mode| mode.eq_ignore_ascii_case("force"))
+    }
+
     /// Whether the effective configuration asks for classic resolution: `moduleResolution` is
     /// `classic`, or it is unset and `module` is one that defaults to it (AMD, UMD, System, ES2015).
     /// Compared without case.
@@ -545,10 +552,7 @@ impl ProjectConfig {
             no_implicit_returns: flag("noImplicitReturns").unwrap_or(false),
             experimental_decorators: flag("experimentalDecorators").unwrap_or(false),
             no_fallthrough_cases_in_switch: flag("noFallthroughCasesInSwitch").unwrap_or(false),
-            module_detection_force: self
-                .compiler_option("moduleDetection")
-                .and_then(Json::as_str)
-                .is_some_and(|mode| mode.eq_ignore_ascii_case("force")),
+            module_detection_force: self.forces_modules(),
             module_is_es: self
                 .compiler_option("module")
                 .and_then(Json::as_str)

@@ -2926,6 +2926,14 @@ impl<'a> TypeNamespace<'a> {
                 property.modifiers.readonly,
             );
         }
+        // tsc lists a class's own members first, in the order the class declares them, and the
+        // inherited ones after, in the base's order. The base's order is the `order` each
+        // inherited entry kept, so a missing-property line names members in tsc's order.
+        let declared = declared_member_names(class);
+        properties.sort_by_key(|p| match declared.iter().position(|n| *n == *p.name) {
+            Some(index) => (0, index),
+            None => (1, p.order.0 as usize),
+        });
         let [string_index, number_index] = indexes;
         let own = arena.alloc(Type::Object(
             ObjectType::new(properties).with_indexes(string_index, number_index),
@@ -3155,6 +3163,48 @@ impl Default for TypeNamespace<'_> {
     fn default() -> Self {
         Self::new()
     }
+}
+
+// The instance members a class declares itself, in source order, each name once: fields,
+// accessors, methods and the parameter properties of its constructor. Overloads share one
+// name, and the first declaration fixes its place.
+fn declared_member_names(class: &Class<'_>) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut push = |name: String| {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    };
+    for element in &class.body.body {
+        match element {
+            ClassElement::PropertyDefinition(prop) if !prop.r#static => {
+                if let Some(name) = static_member_name(&prop.key) {
+                    push(name);
+                }
+            }
+            ClassElement::AccessorProperty(prop) if !prop.r#static => {
+                if let Some(name) = static_member_name(&prop.key) {
+                    push(name);
+                }
+            }
+            ClassElement::MethodDefinition(method) if !method.r#static => {
+                if method.kind == MethodDefinitionKind::Constructor {
+                    for param in &method.value.params.items {
+                        if param.accessibility.is_none() && !param.readonly {
+                            continue;
+                        }
+                        if let Some(name) = crate::type_annotation::binding_name(&param.pattern) {
+                            push(name.to_string());
+                        }
+                    }
+                } else if let Some(name) = static_member_name(&method.key) {
+                    push(name);
+                }
+            }
+            _ => {}
+        }
+    }
+    names
 }
 
 // The name of a class member written as an identifier, a string or a number; a computed

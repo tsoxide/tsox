@@ -495,6 +495,9 @@ pub(in crate::bridge) fn declare_class_constructor<'a>(
             .alloc_intersection(members.clone())
             .unwrap_or(members[0])
     };
+    // The class's value prints as `typeof C`.
+    let printed = ctx.arena.alloc_name(format!("typeof {}", name.name));
+    let value_type = ctx.arena.alloc_named(printed, value_type);
     ctx.declare_value(symbol_id, &name.name, value_type);
     let spaces = ctx.symbol_capabilities.entry(symbol_id).or_default();
     spaces.has_type = true;

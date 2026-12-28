@@ -513,6 +513,24 @@ fn declare_namespace_values<'ast>(
             // through them.
             if let TSNamespaceDeclarationBody::TSModuleBlock(module_block) = &block.body {
                 for statement in &module_block.body {
+                    // `export import x = N.y` adds `x`. What it names is not read, so it is
+                    // `any`.
+                    if let Statement::ExportDeclaration(export) = statement
+                        && let Declaration::TSImportEqualsDeclaration(alias) = &export.declaration
+                        && !properties
+                            .iter()
+                            .any(|p| *p.name == *alias.id.name.as_str())
+                    {
+                        properties.push(crate::types::PropertyEntry {
+                            order: Default::default(),
+                            name: alias.id.name.as_str().into(),
+                            type_id: ctx.arena.any(),
+                            optional: false,
+                            is_method: false,
+                            modifiers: Default::default(),
+                        });
+                        continue;
+                    }
                     let Statement::ExportNamedDeclaration(named) = statement else {
                         continue;
                     };
@@ -598,6 +616,8 @@ fn declare_namespace_values<'ast>(
                 Err(_) => continue,
             },
         };
+        let printed = ctx.arena.alloc_name(format!("typeof {name}"));
+        let value = ctx.arena.alloc_named(printed, value);
         for symbol in targets {
             ctx.symbols.declare(symbol, value);
         }

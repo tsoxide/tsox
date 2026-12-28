@@ -260,7 +260,7 @@ fn a_re_export_of_a_missing_name_or_file_is_reported() {
 }
 
 #[test]
-fn a_side_effect_import_of_a_missing_file_is_ts2307() {
+fn a_side_effect_import_of_a_missing_file_is_ts2882() {
     let project = run("side-effect", &[("b.ts", "import './gone';")]);
-    assert_eq!(project.codes("b.ts"), vec![Some(2307)]);
+    assert_eq!(project.codes("b.ts"), vec![Some(2882)]);
 }

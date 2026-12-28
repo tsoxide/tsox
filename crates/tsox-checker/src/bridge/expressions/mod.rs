@@ -399,13 +399,22 @@ fn infer_expression_type_inner(
                     ctx,
                 );
             }
+            if matches!(
+                unary.operator,
+                UnaryOperator::UnaryNegation | UnaryOperator::UnaryPlus | UnaryOperator::BitwiseNot
+            ) {
+                binary::report_nullish_operand(&unary.argument, operand, ctx);
+            }
             match unary.operator {
                 UnaryOperator::UnaryNegation => match &unary.argument {
                     Expression::NumericLiteral(n) => ctx.arena.alloc(Type::NumberLiteral(-n.value)),
                     _ => numeric_unary_result_type(&mut ctx.arena, operand)
                         .unwrap_or_else(|| ctx.arena.number()),
                 },
-                UnaryOperator::UnaryPlus => ctx.arena.number(),
+                UnaryOperator::UnaryPlus => match &unary.argument {
+                    Expression::NumericLiteral(n) => ctx.arena.alloc(Type::NumberLiteral(n.value)),
+                    _ => ctx.arena.number(),
+                },
                 UnaryOperator::BitwiseNot => numeric_unary_result_type(&mut ctx.arena, operand)
                     .unwrap_or_else(|| ctx.arena.number()),
                 UnaryOperator::Void => ctx.arena.undefined(),

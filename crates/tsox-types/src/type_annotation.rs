@@ -852,7 +852,21 @@ pub fn resolve_named_reference(
     // happens when none of Box's declared parameters actually appear in
     // its body, in which case every instantiation of Box shares this one
     // TypeId, and there is no application of it worth telling apart.
-    if result != base {
+    // A declaration with no members leaves nothing to substitute and still prints with its
+    // arguments (`A<number>`). It is not cached: an unfinished one reads the same way.
+    // An alias of `Promise<X>` is the promise itself. `await` reads through it, and
+    // messages name `Promise` rather than the alias.
+    if let Some(("Promise", [value])) = arena.app_parts(base) {
+        let value = *value;
+        let value = crate::semantic::substitute_bound_type_params(arena, value, &bindings);
+        let slot = arena.builtin_slot("Promise");
+        return Some(arena.alloc_app(slot, vec![value], result));
+    }
+    let memberless = result == base
+        && changes_parameters
+        && !arena.is_resolving_ref(base)
+        && matches!(arena.get(base), Type::Object(object) if object.properties.is_empty());
+    if result != base || memberless {
         // The application is its own node: the declaration's name, the
         // arguments, and `result` as what it is. Substitution allocates through
         // alloc(), so `result` may be the id every identical anonymous shape
@@ -873,7 +887,9 @@ pub fn resolve_named_reference(
         // means `base` was still an unresolved Ref (a reference from inside
         // its own declaration), and remembering that would return the empty
         // shape for every later reference, after it is resolved.
-        namespace.cache_instantiation(base, bindings, application);
+        if !memberless {
+            namespace.cache_instantiation(base, bindings, application);
+        }
         return Some(application);
     }
 

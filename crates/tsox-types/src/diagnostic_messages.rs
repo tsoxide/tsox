@@ -628,6 +628,13 @@ pub mod messages {
         )
     }
 
+    pub fn await_reserved_here() -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::AwaitReservedHere,
+            "Identifier expected. 'await' is a reserved word that cannot be used here.".to_string(),
+        )
+    }
+
     pub fn yield_implicitly_any() -> DiagnosticMessage {
         DiagnosticMessage::new(
             DiagnosticCode::ImplicitAnyYield,
@@ -887,6 +894,21 @@ pub mod messages {
     }
 
     // tsc points a few well-known global names at the package that declares them.
+    pub fn overload_not_compatible() -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::OverloadNotCompatible,
+            "This overload signature is not compatible with its implementation signature."
+                .to_string(),
+        )
+    }
+
+    pub fn missing_global_type(name: &str) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::MissingGlobalType,
+            format!("Cannot find global type '{name}'."),
+        )
+    }
+
     pub fn unresolved_identifier_suggestion(name: &str, suggestion: &str) -> DiagnosticMessage {
         DiagnosticMessage::new(
             DiagnosticCode::UnresolvedNameSuggestion,

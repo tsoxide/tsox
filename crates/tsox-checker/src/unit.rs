@@ -458,6 +458,26 @@ mod tests {
         assert!(after.diagnostics.is_empty(), "{after:?}");
     }
 
+    // tsc names a class's own members before the inherited ones in a missing-property line
+    // (TS2739: `b1, a1`, not `a1, b1`), so the order of the class's properties is checked here.
+    #[test]
+    fn a_class_lists_its_own_members_before_inherited_ones_when_missing() {
+        let source = "class A { a1(): void {} }\nclass B extends A { b1(): void {} }\ndeclare const e: {};\nconst b: B = e;\n";
+        let ctx = UnitContext::new(FileId::ROOT, "order.ts", source);
+        let output = Worker::new().check_unit(&ctx).unwrap();
+        let messages: Vec<&str> = output
+            .diagnostics
+            .iter()
+            .map(|d| d.message.as_str())
+            .collect();
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.ends_with("from type 'B': b1, a1")),
+            "{messages:?}"
+        );
+    }
+
     #[test]
     fn the_unit_model_carries_sorted_exports_and_import_uses_and_is_deterministic() {
         let source = r#"

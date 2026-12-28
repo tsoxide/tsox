@@ -42,6 +42,8 @@ pub enum ProbeCall {
     ExportEffects(DeclKey),
     GlobalNameUnmodelled(String),
     GlobalValueNames,
+    LacksDisposableTypes,
+    LibVarDecl(String),
 }
 
 /// A question and a fingerprint of the answer it got.
@@ -163,6 +165,8 @@ fn answer_of(call: &ProbeCall, source: &dyn ImportSource, memo: Option<&Fingerpr
         ProbeCall::GlobalMembers(root) => fp_strings(&source.global_members(root)),
         ProbeCall::GlobalNameIsConst(name) => fp_bool(source.global_name_is_const(name)),
         ProbeCall::GlobalValueNames => fp_strings(&source.global_value_names()),
+        ProbeCall::LacksDisposableTypes => fp_bool(source.lacks_disposable_types()),
+        ProbeCall::LibVarDecl(name) => fp_hashed(format!("{:?}", source.lib_var_decl(name))),
         ProbeCall::ExportEffects(key) => fp_hashed(format!("{:?}", source.export_effects(*key))),
         ProbeCall::GlobalNameUnmodelled(name) => fp_bool(source.global_name_unmodelled(name)),
     }
@@ -407,6 +411,21 @@ impl ImportSource for RecordingImports<'_> {
         self.note(
             || ProbeCall::GlobalMembers(root.to_string()),
             || fp_strings(&answer),
+        );
+        answer
+    }
+
+    fn lacks_disposable_types(&self) -> bool {
+        let answer = self.inner.lacks_disposable_types();
+        self.note(|| ProbeCall::LacksDisposableTypes, || fp_bool(answer));
+        answer
+    }
+
+    fn lib_var_decl(&self, name: &str) -> Option<DeclKey> {
+        let answer = self.inner.lib_var_decl(name);
+        self.note(
+            || ProbeCall::LibVarDecl(name.to_string()),
+            || fp_hashed(format!("{answer:?}")),
         );
         answer
     }

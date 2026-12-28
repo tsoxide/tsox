@@ -331,29 +331,19 @@ if (stat.isFile()) {
   tsoxProjectRoot = target;
 }
 const tsconfigPath = path.join(tsoxProjectRoot, ".compare-tsconfig.json");
-// The options tsc is given (see check-fixtures.js), written down for tsox as well. An empty
-// config means "TypeScript's defaults" to tsox, which would leave it without
-// allowUnreachableCode:false and the other extras while tsc has them, and every
-// difference that follows would be the harness's, not the checker's.
-const tsoxCompilerOptions = {
-  strict: true,
-  target: "es2020",
-  module: "commonjs",
-  moduleDetection: "force",
-  skipLibCheck: true,
-  ...(strictOnly
-    ? {}
-    : {
-        allowUnreachableCode: false,
-        noUncheckedIndexedAccess: true,
-        noImplicitOverride: true,
-        exactOptionalPropertyTypes: true,
-        noPropertyAccessFromIndexSignature: true,
-        noFallthroughCasesInSwitch: true,
-        noImplicitReturns: true,
-      }),
-};
-fs.writeFileSync(tsconfigPath, JSON.stringify({ compilerOptions: tsoxCompilerOptions }));
+// tsox reads the very file tsc's options come from. `--strict` turns the extras back off.
+const { BASE_CONFIG, PROJECT_CONFIG, EXTRA_NAMES } = require("./check-fixtures");
+function tsoxConfig(extra) {
+  const off = Object.fromEntries(
+    EXTRA_NAMES.map((name) => [name, name === "allowUnreachableCode" ? true : false]),
+  );
+  return JSON.stringify({
+    extends: moduleMode ? PROJECT_CONFIG : BASE_CONFIG,
+    ...(strictOnly ? { compilerOptions: off } : {}),
+    ...extra,
+  });
+}
+fs.writeFileSync(tsconfigPath, tsoxConfig());
 
 // Runs tsox once and reports how long it took and, when the OS lets us ask, its peak
 // memory. Node cannot read a child's peak RSS by itself, so `measure` wraps the command in
@@ -467,7 +457,7 @@ function runMeasured(cmd, { measure, label, env }) {
 }
 
 function runTsox(extraArgs, { measure }) {
-  const flatArgs = flatMode ? ["--fast"] : [];
+  const flatArgs = flatMode ? ["--cold"] : [];
   if (casesMode) {
     const outs = [];
     let wallMs = 0;
@@ -478,7 +468,7 @@ function runTsox(extraArgs, { measure }) {
       // A case with only declaration files has nothing for tsox to select.
       if (collectProjectFiles(path.join(target, entry.name)).length === 0) continue;
       const config = path.join(target, entry.name, ".compare-tsconfig.json");
-      fs.writeFileSync(config, JSON.stringify({ compilerOptions: tsoxCompilerOptions }));
+      fs.writeFileSync(config, tsoxConfig());
       const run = runMeasured([tsoxBin, "--project", config, ...flatArgs, ...extraArgs], {
         measure,
         label: `tsox (${entry.name})`,
@@ -490,6 +480,30 @@ function runTsox(extraArgs, { measure }) {
       fs.rmSync(config, { force: true });
     }
     return { stdout: outs.join("\n"), wallMs, maxRssKb, how };
+  }
+  // Independent files are checked one program each, as tsc checks them, several at once.
+  if (!moduleMode && tsoxProjectRoot === target) {
+    const configs = [];
+    const commands = collectProjectFiles(target).map((file, i) => {
+      const config = path.join(target, `.compare-tsconfig.${i}.json`);
+      fs.writeFileSync(config, tsoxConfig({ files: [path.resolve(file)] }));
+      configs.push(config);
+      return [tsoxBin, "--project", config, ...flatArgs, ...extraArgs];
+    });
+    const started = process.hrtime.bigint();
+    const res = spawnSync(process.execPath, [path.join(__dirname, "run-pool.js")], {
+      input: JSON.stringify(commands),
+      encoding: "utf8",
+      maxBuffer: 1 << 29,
+      timeout: timeoutSeconds ? timeoutSeconds * 1000 : undefined,
+    });
+    for (const config of configs) fs.rmSync(config, { force: true });
+    if (res.status !== 0) {
+      console.error((res.stderr || String(res.error)).trim());
+      process.exit(2);
+    }
+    const wallMs = Number(process.hrtime.bigint() - started) / 1e6;
+    return { stdout: res.stdout, wallMs, maxRssKb: null, how: null };
   }
   return runMeasured(
     [tsoxBin, "--project", tsconfigPath, ...flatArgs, ...extraArgs],
@@ -506,7 +520,8 @@ function runTsox(extraArgs, { measure }) {
 // or the tsc code it maps to with --tsc-codes. The comparison needs the tsc code; the report
 // shows both, so a TSR code is never lost behind its mapping. Both runs list the same
 // diagnostics in the same order (checked below).
-const rawRun = runTsox([], { measure: false });
+// A reference-map run records tsc codes only, so it does not ask for tsox's own.
+const rawRun = args.includes("--reference-map") ? { stdout: "" } : runTsox([], { measure: false });
 // The measured runs. The first one's output is what is compared (every run prints the same
 // diagnostics); time and peak memory are the median over all of them, written onto
 // `mappedRun` so everything below reads one pair of figures.
@@ -519,8 +534,17 @@ mappedRun.maxRssKb = median(mappedRuns.map((r) => r.maxRssKb));
 fs.rmSync(tsconfigPath, { force: true });
 fs.rmSync(scratchDir, { recursive: true, force: true });
 
-// Keys must match the tsc side, which uses paths relative to the cwd.
-const normalizePath = (f) => path.relative(process.cwd(), path.resolve(f));
+// Keys must match the tsc side, which uses paths relative to the cwd. tsox prints the
+// resolved path, so a target reached through a symlink (a worktree's .corpus) comes back
+// under its real location; map that back to the path the target was given as.
+const realTarget = fs.realpathSync(target);
+const normalizePath = (f) => {
+  const abs = path.resolve(f);
+  const lexical = abs.startsWith(realTarget + path.sep)
+    ? path.join(path.resolve(target), abs.slice(realTarget.length))
+    : abs;
+  return path.relative(process.cwd(), lexical);
+};
 
 // tsox's own CLI line shape: `file:line:col: severity: CODE message`.
 // Only error-severity lines are kept -- tsox's warnings are all
@@ -569,7 +593,7 @@ if (tsrCodesAvailable) {
   tsoxDiags.forEach((d, i) => {
     d.tsr = tsoxTsrDiags[i].code;
   });
-} else {
+} else if (rawRun.stdout) {
   status(
     "      warning: tsox's own codes could not be paired with the tsc codes it maps to; showing tsc codes only.",
   );

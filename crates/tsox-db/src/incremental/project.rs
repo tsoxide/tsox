@@ -1627,6 +1627,7 @@ impl IncrementalProject {
             Some(config) => (
                 ModuleResolver::with_tsconfig(config.config_file())
                     .with_node_next(config.uses_node_next())
+                    .with_forced_modules(config.forces_modules())
                     .with_no_lib(config.effective_compiler_options().no_lib)
                     .with_host(Arc::clone(host)),
                 Some(config.root().to_path_buf()),
@@ -1853,6 +1854,7 @@ impl IncrementalProject {
         let started = Stopwatch::start();
         let resolver = ModuleResolver::with_tsconfig(config.config_file())
             .with_node_next(config.uses_node_next())
+            .with_forced_modules(config.forces_modules())
             .with_no_lib(config.effective_compiler_options().no_lib)
             .with_host(Arc::clone(&self.host));
         let mut now: Vec<PathBuf> = config

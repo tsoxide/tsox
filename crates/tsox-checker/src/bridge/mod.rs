@@ -2,6 +2,7 @@ mod accessibility;
 mod ambient_checks;
 mod bigint_checks;
 mod class_implements;
+mod class_index;
 mod comment_directives;
 mod context;
 mod declare;
@@ -26,6 +27,7 @@ mod lib_declarations;
 mod model;
 mod narrow;
 mod octal_escapes;
+mod overload_compat;
 mod parameter_properties;
 mod parse;
 mod passes;
@@ -272,6 +274,16 @@ pub fn check_file(
     }
 
     comment_directives::apply(&program, source, offsets.as_ref(), &mut diagnostics);
+
+    // As in tsc, a file that does not parse gets no reserved-word or missing-global-type errors.
+    if !syntax_errors.is_empty() {
+        diagnostics.retain(|diagnostic| {
+            !matches!(
+                diagnostic.code.tsc_code(),
+                Some(1212 | 1213 | 1214 | 1215 | 1359 | 2318)
+            )
+        });
+    }
 
     // The parser's syntax errors come first, at the original source's offsets (the repairs
     // already put them there, so they skip the mapping above).
