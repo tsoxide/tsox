@@ -98,7 +98,13 @@ pub(super) fn bind_imports<'ast>(
                 }
             }
             Statement::ExportAllDeclaration(all) => {
-                report_missing_module(source, all.source.value.as_str(), all.source.span, false, ctx);
+                report_missing_module(
+                    source,
+                    all.source.value.as_str(),
+                    all.source.span,
+                    false,
+                    ctx,
+                );
             }
             // `import x = require(\"./a\")` is `import * as x` for a module with named
             // exports; for one that uses `export =` the list is partial and `x` stays

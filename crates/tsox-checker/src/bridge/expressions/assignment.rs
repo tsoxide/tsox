@@ -647,10 +647,9 @@ pub(crate) fn resolve_assignment_target_type(
             if let oxc_ast::ast::Expression::Identifier(ident) = &member.object
                 && let Some(symbol_id) = resolve_symbol_id(ident, scoping)
                 && scoping.symbol_flags(symbol_id).is_enum()
-                && ctx
-                    .enum_member_names
-                    .iter()
-                    .any(|(e, m)| &**e == ident.name.as_str() && &**m == member.property.name.as_str())
+                && ctx.enum_member_names.iter().any(|(e, m)| {
+                    &**e == ident.name.as_str() && &**m == member.property.name.as_str()
+                })
             {
                 ctx.error(
                     crate::diagnostic_messages::messages::readonly_property_assignment(

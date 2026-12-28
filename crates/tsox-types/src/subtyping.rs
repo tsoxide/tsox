@@ -1089,7 +1089,7 @@ fn function_is_subtype_with(
     // so it has no limit at all.
     // Cost: `(a: number) => void` is accepted for `(a?: number) => void`, as tsc does.
     let sup_has_rest = sup.params.last().is_some_and(|p| p.rest);
-    if !sup_has_rest && required_param_count(&sub.params) > sup.params.len() {
+    if !sup_has_rest && required_param_count(arena, &sub.params) > sup.params.len() {
         return false;
     }
 
@@ -1163,8 +1163,12 @@ fn rest_union_elements(
     Some(found)
 }
 
-fn required_param_count(params: &[Param]) -> usize {
-    params.iter().filter(|p| !p.optional && !p.rest).count()
+// A trailing `void` parameter may be left out, so it is not required.
+fn required_param_count(arena: &TypeArena, params: &[Param]) -> usize {
+    params
+        .iter()
+        .rposition(|p| !p.optional && !p.rest && !matches!(arena.get(p.type_id), Type::Void))
+        .map_or(0, |last| last + 1)
 }
 
 // The type expected at a given argument position. A rest parameter absorbs every

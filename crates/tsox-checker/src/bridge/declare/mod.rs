@@ -517,7 +517,9 @@ fn declare_namespace_values<'ast>(
                     // `any`.
                     if let Statement::ExportDeclaration(export) = statement
                         && let Declaration::TSImportEqualsDeclaration(alias) = &export.declaration
-                        && !properties.iter().any(|p| *p.name == *alias.id.name.as_str())
+                        && !properties
+                            .iter()
+                            .any(|p| *p.name == *alias.id.name.as_str())
                     {
                         properties.push(crate::types::PropertyEntry {
                             order: Default::default(),

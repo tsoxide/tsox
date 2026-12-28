@@ -305,10 +305,7 @@ impl<'a> Visit<'a> for Walker<'_, '_, '_> {
         self.ambient_depth -= u32::from(it.declare);
     }
 
-    fn visit_arrow_function_expression(
-        &mut self,
-        it: &oxc_ast::ast::ArrowFunctionExpression<'a>,
-    ) {
+    fn visit_arrow_function_expression(&mut self, it: &oxc_ast::ast::ArrowFunctionExpression<'a>) {
         let outer = std::mem::replace(&mut self.await_context, it.r#async);
         for parameter in &it.params.items {
             if it.r#async {

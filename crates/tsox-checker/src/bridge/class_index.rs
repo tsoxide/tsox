@@ -116,8 +116,8 @@ fn member_name(
     if !computed {
         // tsc prints the key as written (`"1"`, `2.0`). A numeric literal is a number; any
         // other key is one only when it is how that number prints (`"1"`, not `"1e0"`).
-        let numeric = matches!(key, PropertyKey::NumericLiteral(_))
-            || reads_as_number(&key.static_name()?);
+        let numeric =
+            matches!(key, PropertyKey::NumericLiteral(_)) || reads_as_number(&key.static_name()?);
         let span = key.span();
         let written = source[span.start as usize..span.end as usize].to_string();
         return Some((written, numeric, span));

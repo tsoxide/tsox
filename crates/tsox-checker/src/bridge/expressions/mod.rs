@@ -411,7 +411,10 @@ fn infer_expression_type_inner(
                     _ => numeric_unary_result_type(&mut ctx.arena, operand)
                         .unwrap_or_else(|| ctx.arena.number()),
                 },
-                UnaryOperator::UnaryPlus => ctx.arena.number(),
+                UnaryOperator::UnaryPlus => match &unary.argument {
+                    Expression::NumericLiteral(n) => ctx.arena.alloc(Type::NumberLiteral(n.value)),
+                    _ => ctx.arena.number(),
+                },
                 UnaryOperator::BitwiseNot => numeric_unary_result_type(&mut ctx.arena, operand)
                     .unwrap_or_else(|| ctx.arena.number()),
                 UnaryOperator::Void => ctx.arena.undefined(),
