@@ -97,26 +97,43 @@ function collectTsFiles(target) {
   return out;
 }
 
-const baseOptions = {
-  strict: true,
-  noEmit: true,
-  skipLibCheck: true,
-  target: ts.ScriptTarget.ES2020,
-  module: ts.ModuleKind.CommonJS,
-};
+// The options live in tsconfig.base.json and tsconfig.project.json, which tsgo and tsox read
+// too, so every checker is compared under the same ones.
+const BASE_CONFIG = path.join(__dirname, "tsconfig.base.json");
+const PROJECT_CONFIG = path.join(__dirname, "tsconfig.project.json");
 
-// The extras that are real, commonly-enabled checks but sit OUTSIDE --strict,
-// so a fixture exercising one of these silently never triggers tsc at all
-// unless they're turned on explicitly.
-const strictExtras = {
-  allowUnreachableCode: false, // default is `undefined` (unreachable code is NOT an error); false makes it TS7027
-  noUncheckedIndexedAccess: true, // adds `| undefined` to indexed access results
-  noImplicitOverride: true, // TS4114/TS4113
-  exactOptionalPropertyTypes: true, // TS2412 and stricter `?:` semantics
-  noPropertyAccessFromIndexSignature: true, // TS4111
-  noFallthroughCasesInSwitch: true, // TS7029
-  noImplicitReturns: true, // TS7030
-};
+function readOptions(configPath) {
+  const { config, error } = ts.readConfigFile(configPath, ts.sys.readFile);
+  if (error) throw new Error(ts.flattenDiagnosticMessageText(error.messageText, "\n"));
+  const parsed = ts.parseJsonConfigFileContent(
+    { ...config, files: [], include: [] },
+    ts.sys,
+    __dirname,
+    undefined,
+    configPath,
+  );
+  delete parsed.options.configFilePath;
+  return parsed.options;
+}
+
+const allOptions = readOptions(BASE_CONFIG);
+
+// The extras are real checks outside --strict; `strictOnly` leaves them out.
+const EXTRA_NAMES = [
+  "allowUnreachableCode",
+  "noUncheckedIndexedAccess",
+  "noImplicitOverride",
+  "exactOptionalPropertyTypes",
+  "noPropertyAccessFromIndexSignature",
+  "noFallthroughCasesInSwitch",
+  "noImplicitReturns",
+];
+const baseOptions = Object.fromEntries(
+  Object.entries(allOptions).filter(([name]) => !EXTRA_NAMES.includes(name)),
+);
+const strictExtras = Object.fromEntries(
+  EXTRA_NAMES.map((name) => [name, allOptions[name]]),
+);
 
 // Runs real tsc (via the compiler API) over every .ts file under `target`
 // (a single file or a directory, searched recursively) and returns a flat
@@ -294,17 +311,9 @@ function collectProjectFiles(root) {
 }
 
 function projectOptions(strictOnly) {
-  return {
-    ...(strictOnly ? baseOptions : { ...baseOptions, ...strictExtras }),
-    module: ts.ModuleKind.Preserve,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    // Every file is its own module, even one with no import or export. tsox checks files
-    // in a project one by one, so a script's top-level names never meet another file's; left
-    // to tsc's own detection they would share one global scope and report duplicates
-    // (TS2451, TS2393, TS2300) that say nothing about type checking.
-    moduleDetection: ts.ModuleDetectionKind.Force,
-    jsx: ts.JsxEmit.Preserve,
-  };
+  const options = readOptions(PROJECT_CONFIG);
+  if (strictOnly) for (const name of EXTRA_NAMES) delete options[name];
+  return options;
 }
 
 // Checks every root file of `target` in one Program. Returns the roots, every kept
@@ -388,6 +397,9 @@ module.exports = {
   collectTsFiles,
   collectProjectFiles,
   defaultCachePath,
+  BASE_CONFIG,
+  PROJECT_CONFIG,
+  EXTRA_NAMES,
   baseOptions,
   strictExtras,
 };

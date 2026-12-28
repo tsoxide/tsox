@@ -331,29 +331,19 @@ if (stat.isFile()) {
   tsoxProjectRoot = target;
 }
 const tsconfigPath = path.join(tsoxProjectRoot, ".compare-tsconfig.json");
-// The options tsc is given (see check-fixtures.js), written down for tsox as well. An empty
-// config means "TypeScript's defaults" to tsox, which would leave it without
-// allowUnreachableCode:false and the other extras while tsc has them, and every
-// difference that follows would be the harness's, not the checker's.
-const tsoxCompilerOptions = {
-  strict: true,
-  target: "es2020",
-  module: "commonjs",
-  moduleDetection: "force",
-  skipLibCheck: true,
-  ...(strictOnly
-    ? {}
-    : {
-        allowUnreachableCode: false,
-        noUncheckedIndexedAccess: true,
-        noImplicitOverride: true,
-        exactOptionalPropertyTypes: true,
-        noPropertyAccessFromIndexSignature: true,
-        noFallthroughCasesInSwitch: true,
-        noImplicitReturns: true,
-      }),
-};
-fs.writeFileSync(tsconfigPath, JSON.stringify({ compilerOptions: tsoxCompilerOptions }));
+// tsox reads the very file tsc's options come from. `--strict` turns the extras back off.
+const { BASE_CONFIG, PROJECT_CONFIG, EXTRA_NAMES } = require("./check-fixtures");
+function tsoxConfig(extra) {
+  const off = Object.fromEntries(
+    EXTRA_NAMES.map((name) => [name, name === "allowUnreachableCode" ? true : false]),
+  );
+  return JSON.stringify({
+    extends: moduleMode ? PROJECT_CONFIG : BASE_CONFIG,
+    ...(strictOnly ? { compilerOptions: off } : {}),
+    ...extra,
+  });
+}
+fs.writeFileSync(tsconfigPath, tsoxConfig());
 
 // Runs tsox once and reports how long it took and, when the OS lets us ask, its peak
 // memory. Node cannot read a child's peak RSS by itself, so `measure` wraps the command in
@@ -467,7 +457,7 @@ function runMeasured(cmd, { measure, label, env }) {
 }
 
 function runTsox(extraArgs, { measure }) {
-  const flatArgs = flatMode ? ["--fast"] : [];
+  const flatArgs = flatMode ? ["--cold"] : [];
   if (casesMode) {
     const outs = [];
     let wallMs = 0;
@@ -478,7 +468,7 @@ function runTsox(extraArgs, { measure }) {
       // A case with only declaration files has nothing for tsox to select.
       if (collectProjectFiles(path.join(target, entry.name)).length === 0) continue;
       const config = path.join(target, entry.name, ".compare-tsconfig.json");
-      fs.writeFileSync(config, JSON.stringify({ compilerOptions: tsoxCompilerOptions }));
+      fs.writeFileSync(config, tsoxConfig());
       const run = runMeasured([tsoxBin, "--project", config, ...flatArgs, ...extraArgs], {
         measure,
         label: `tsox (${entry.name})`,
@@ -488,6 +478,25 @@ function runTsox(extraArgs, { measure }) {
       if (run.maxRssKb !== null) maxRssKb = Math.max(maxRssKb ?? 0, run.maxRssKb);
       how = run.how;
       fs.rmSync(config, { force: true });
+    }
+    return { stdout: outs.join("\n"), wallMs, maxRssKb, how };
+  }
+  // Independent files are checked one program each, as tsc checks them.
+  if (!moduleMode && tsoxProjectRoot === target) {
+    const outs = [];
+    let wallMs = 0;
+    let maxRssKb = null;
+    let how = null;
+    for (const file of collectProjectFiles(target)) {
+      fs.writeFileSync(tsconfigPath, tsoxConfig({ files: [path.resolve(file)] }));
+      const run = runMeasured([tsoxBin, "--project", tsconfigPath, ...flatArgs, ...extraArgs], {
+        measure,
+        label: `tsox (${path.basename(file)})`,
+      });
+      outs.push(run.stdout);
+      wallMs += run.wallMs ?? 0;
+      if (run.maxRssKb !== null) maxRssKb = Math.max(maxRssKb ?? 0, run.maxRssKb);
+      how = run.how;
     }
     return { stdout: outs.join("\n"), wallMs, maxRssKb, how };
   }

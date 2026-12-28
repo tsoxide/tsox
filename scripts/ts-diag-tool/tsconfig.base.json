@@ -1,0 +1,18 @@
+{
+  // The one set of options tsc, tsgo and tsox are compared under. Run any of them by hand
+  // with a tsconfig.json that extends this file and names what to check in "files".
+  "compilerOptions": {
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "target": "es2020",
+    "module": "commonjs",
+    "allowUnreachableCode": false,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "exactOptionalPropertyTypes": true,
+    "noPropertyAccessFromIndexSignature": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitReturns": true
+  }
+}
