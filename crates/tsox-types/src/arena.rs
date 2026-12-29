@@ -761,6 +761,15 @@ impl TypeArena {
                 flat.retain(|_| !*keep.next().unwrap_or(&false));
             }
         }
+        // `true | false` is `boolean`, as in tsc.
+        let literal = |arena: &Self, value: bool| {
+            flat.iter()
+                .position(|&m| matches!(arena.get(m), Type::BooleanLiteral(b) if *b == value))
+        };
+        if let (Some(yes), Some(no)) = (literal(self, true), literal(self, false)) {
+            flat[yes.min(no)] = self.boolean();
+            flat.remove(yes.max(no));
+        }
         match flat.len() {
             0 => self.never(),
             1 => flat[0],
