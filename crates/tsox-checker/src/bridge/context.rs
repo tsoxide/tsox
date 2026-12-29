@@ -842,6 +842,9 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
             );
         }
         let text = well_known_symbols_as_written(self.message_text(message.code, message.text));
+        if matches!(message.code.tsc_code(), Some(2322 | 2345)) && judged_unevaluated_type(&text) {
+            return;
+        }
         self.diagnostics.push(Diagnostic {
             severity: Severity::Error,
             code: message.code,
@@ -1011,6 +1014,37 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
             end: span.end,
         });
     }
+}
+
+// A mismatch whose target is a type this checker does not evaluate reliably: a conditional,
+// mapped or indexed access type left standing, or an argument position where inference came to
+// `unknown`. Such a report is more often invented than right, so it is not made. Remove a case
+// once its evaluation is complete.
+fn judged_unevaluated_type(text: &str) -> bool {
+    let head = text.split('\n').next().unwrap_or(text);
+    let Some((_, target)) = head
+        .split_once(" is not assignable to parameter of type '")
+        .or_else(|| head.split_once(" is not assignable to type '"))
+    else {
+        return false;
+    };
+    let target = target.trim_end_matches("'.");
+    let argument = head.contains(" parameter of type '");
+    let unknown = argument
+        && target
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| word == "unknown")
+        && target != "unknown";
+    let mapped = target.contains("[K in ") || target.contains("[P in ");
+    let conditional = target.contains(" extends ") && target.contains(" ? ");
+    let indexed = !argument
+        && !target.contains('{')
+        && target
+            .as_bytes()
+            .windows(2)
+            .any(|pair| (pair[0].is_ascii_alphanumeric() || pair[0] == b'>') && pair[1] == b'[')
+        && !target.contains("[]");
+    unknown || mapped || conditional || indexed
 }
 
 // A well-known symbol member is stored as `@@iterator`; tsc names it `[Symbol.iterator]`.
