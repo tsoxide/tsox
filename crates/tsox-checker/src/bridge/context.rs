@@ -961,6 +961,15 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
             }
         }
         bindings.retain(|(id, _)| own.contains(id));
+        // Against a generic target a parameter nothing informed would be filled with its
+        // bound, which the target's own parameter is not: leave the two to be matched.
+        if !to.type_params.is_empty()
+            && own
+                .iter()
+                .any(|id| !bindings.iter().any(|(bound, _)| bound == id))
+        {
+            return source;
+        }
         // An inferred type that breaks its parameter's `extends` bound falls back to the
         // bound, which is what makes `<T extends string>(x: T)` fail against `(x: number)`.
         for parameter in &from.type_params {
