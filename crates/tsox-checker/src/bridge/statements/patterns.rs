@@ -65,6 +65,10 @@ fn check_param_default(
     };
     ctx.contextual = Some(target);
     let actual = infer_expression_type(default, scoping, ctx);
+    // `x: string | undefined = undefined` asks for no more than the annotation allows.
+    if ctx.is_assignable_instantiating(actual, declared) {
+        return;
+    }
     if !ctx.is_assignable_instantiating(actual, target) {
         let message = crate::diagnostic_messages::messages::declared_type_mismatch(
             &ctx.arena, actual, target,

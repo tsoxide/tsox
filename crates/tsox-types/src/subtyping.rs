@@ -572,6 +572,13 @@ fn is_subtype_uncached(
 
         (_, Type::Union(sup_members)) => {
             sup_members.contains(&sub)
+                // `boolean` is `true | false`.
+                || (matches!(arena.get(sub), Type::Boolean)
+                    && [true, false].iter().all(|&value| {
+                        sup_members.iter().any(|&m| {
+                            matches!(arena.get(m), Type::BooleanLiteral(b) if *b == value)
+                        })
+                    }))
                 || sup_members
                     .iter()
                     .any(|&member| is_subtype_inner(arena, sub, member, seen, binders))

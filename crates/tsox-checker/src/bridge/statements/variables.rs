@@ -62,6 +62,10 @@ fn check_identifier_declarator(
         None => AnnotationOutcome::Absent,
         Some(annotation) => {
             match resolve_type_annotation(annotation, &mut ctx.namespace, &mut ctx.arena) {
+                // `var c: typeof c` is circular: tsc reports that and reads `c` as `any`.
+                Some(_) if names_itself(declarator, annotation) => {
+                    AnnotationOutcome::Resolved(ctx.arena.error())
+                }
                 Some(type_id) => AnnotationOutcome::Resolved(type_id),
                 None => AnnotationOutcome::Unresolvable,
             }
@@ -329,6 +333,32 @@ fn literal_or_literal_union(arena: &crate::arena::TypeArena, type_id: TypeId) ->
     }
 }
 
+// Whether the annotation reads the declared name's own type outside any object or function
+// type, which is where the reference would be deferred.
+fn names_itself(
+    declarator: &VariableDeclarator,
+    annotation: &oxc_ast::ast::TSTypeAnnotation<'_>,
+) -> bool {
+    use oxc_ast_visit::Visit;
+    struct Finder<'n>(&'n str, bool);
+    impl<'a> Visit<'a> for Finder<'_> {
+        fn visit_ts_type_query(&mut self, query: &oxc_ast::ast::TSTypeQuery<'a>) {
+            if let oxc_ast::ast::TSTypeQueryExprName::IdentifierReference(id) = &query.expr_name {
+                self.1 |= id.name == self.0;
+            }
+        }
+        fn visit_ts_type_literal(&mut self, _: &oxc_ast::ast::TSTypeLiteral<'a>) {}
+        fn visit_ts_function_type(&mut self, _: &oxc_ast::ast::TSFunctionType<'a>) {}
+        fn visit_ts_constructor_type(&mut self, _: &oxc_ast::ast::TSConstructorType<'a>) {}
+    }
+    let BindingPattern::BindingIdentifier(id) = &declarator.id else {
+        return false;
+    };
+    let mut finder = Finder(&id.name, false);
+    finder.visit_ts_type_annotation(annotation);
+    finder.1
+}
+
 fn note_var_redeclaration(
     decl_kind: VariableDeclarationKind,
     id: &oxc_ast::ast::BindingIdentifier,
@@ -350,8 +380,15 @@ fn note_var_redeclaration(
     };
     let Some(&first) = ctx.var_annotations.get(&symbol_id).or(library.as_ref()) else {
         ctx.var_annotations.insert(symbol_id, declared);
+        if ctx.in_export_declaration {
+            ctx.exported_vars.insert(symbol_id);
+        }
         return;
     };
+    // In a namespace `export var b` and a later `var b` are two variables.
+    if !root && ctx.exported_vars.contains(&symbol_id) != ctx.in_export_declaration {
+        return;
+    }
     // `any` is assignable both ways and is identical to nothing but itself.
     let only_any = (first == ctx.arena.any()) != (declared == ctx.arena.any());
     // A type that failed to resolve has been reported where it failed.
@@ -410,6 +447,10 @@ fn check_destructured_declarator(
         None => AnnotationOutcome::Absent,
         Some(annotation) => {
             match resolve_type_annotation(annotation, &mut ctx.namespace, &mut ctx.arena) {
+                // `var c: typeof c` is circular: tsc reports that and reads `c` as `any`.
+                Some(_) if names_itself(declarator, annotation) => {
+                    AnnotationOutcome::Resolved(ctx.arena.error())
+                }
                 Some(type_id) => AnnotationOutcome::Resolved(type_id),
                 None => AnnotationOutcome::Unresolvable,
             }

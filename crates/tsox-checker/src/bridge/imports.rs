@@ -1333,7 +1333,8 @@ fn bind_import_types<'ast>(
 ) {
     let mut uses = ImportTypeUses::default();
     uses.visit_program(program);
-    for (specifier, span) in &uses.written {
+    // An argument that is not a string has no specifier, and its own error.
+    for (specifier, span) in uses.written.iter().filter(|(s, _)| !s.is_empty()) {
         report_missing_module(source, specifier, *span, false, ctx);
     }
     for specifier in &uses.modules {

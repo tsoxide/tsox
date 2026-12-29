@@ -141,6 +141,16 @@ impl Walker<'_, '_, '_, '_> {
         }
     }
 
+    // tsc hints at jQuery's types for `$` in a type position too.
+    fn type_name_message(
+        &self,
+        name: &str,
+    ) -> Option<crate::diagnostic_messages::DiagnosticMessage> {
+        matches!(name, "$" | "jQuery")
+            .then(|| crate::diagnostic_messages::messages::unresolved_identifier_hint(name))
+            .flatten()
+    }
+
     fn report_value(&mut self, id: &IdentifierReference) {
         if !self.value_unresolved(id) {
             return;
@@ -571,14 +581,16 @@ impl<'a> Visit<'a> for Walker<'_, '_, '_, '_> {
                 .ctx
                 .imports
                 .is_none_or(|source| !source.requires_registered_global_types());
-            let message = super::expressions::spelling::cannot_find_name(
-                id,
-                self.scoping,
-                true,
-                library_names,
-                &[],
-                &mut self.ctx.unresolved_name_sites,
-            );
+            let message = self.type_name_message(&id.name).unwrap_or_else(|| {
+                super::expressions::spelling::cannot_find_name(
+                    id,
+                    self.scoping,
+                    true,
+                    library_names,
+                    &[],
+                    &mut self.ctx.unresolved_name_sites,
+                )
+            });
             self.ctx.error(message, id.span);
         }
         // Type arguments (`Array<Missing>`) are references too.

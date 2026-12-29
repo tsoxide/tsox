@@ -113,7 +113,12 @@ impl Walker<'_, '_, '_> {
             self.ctx.error(messages::await_reserved_here(), span);
             return;
         }
-        if name == "await" && self.in_module && self.function_depth == 0 && self.ambient_depth == 0
+        if name == "await"
+            && self.in_module
+            && self.function_depth == 0
+            && self.ambient_depth == 0
+            // tsc is silent on a name spelled with escapes.
+            && span.size() as usize == name.len()
         {
             self.ctx
                 .error(messages::await_reserved_at_module_top(), span);
@@ -282,12 +287,14 @@ impl<'a> Visit<'a> for Walker<'_, '_, '_> {
         // while the declarator bindings are checked. Saved/restored so a nested declaration in
         // an initializer does not change the outer one's flag.
         let saved = self.var_decl_let_or_const;
+        self.ambient_depth += u32::from(it.declare);
         self.var_decl_let_or_const = matches!(
             it.kind,
             VariableDeclarationKind::Let | VariableDeclarationKind::Const
         );
         walk::walk_variable_declaration(self, it);
         self.var_decl_let_or_const = saved;
+        self.ambient_depth -= u32::from(it.declare);
     }
 
     fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {

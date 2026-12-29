@@ -203,6 +203,8 @@ pub struct CheckContext<'ast, 'src> {
     pub expandos: super::journal::TrialMap<SymbolId, Vec<String>>,
     // The annotated type of the first `var` declaration of each symbol, for TS2403.
     pub var_annotations: super::journal::TrialMap<oxc_semantic::SymbolId, TypeId>,
+    /// Variables whose first declaration was written with `export`.
+    pub exported_vars: std::collections::HashSet<oxc_semantic::SymbolId>,
     // The library's type of each `var` global this script file declares again.
     pub lib_var_types: super::journal::TrialMap<String, TypeId>,
     // True while the declaration behind an `export` is checked.
@@ -689,6 +691,7 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
             indirect_call_sequences: Default::default(),
             expandos: Default::default(),
             var_annotations: Default::default(),
+            exported_vars: Default::default(),
             lib_var_types: Default::default(),
             in_export_declaration: false,
             loop_probe: false,
