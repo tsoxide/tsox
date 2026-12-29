@@ -449,6 +449,15 @@ fn check_interface<'ast>(
         }) {
             continue;
         }
+        if let Some((name, private)) = redeclared_hidden_member(interface, base, ctx) {
+            ctx.error(
+                crate::diagnostic_messages::messages::interface_redeclares_hidden(
+                    &ctx.arena, &name, private, derived, base,
+                ),
+                interface.id.span,
+            );
+            continue;
+        }
         // Only a property both sides declare with conflicting types is reported. A base the
         // namespace models only partly (a class, say) can leave the derived shape without
         // members it really has, which must not read as a mismatch.
@@ -487,6 +496,33 @@ fn check_interface<'ast>(
             let _ = kind; // reported via the same message as a property mismatch
         }
     }
+}
+
+// A member written in the interface's own body that the base keeps private or protected, and
+// whether it is private.
+fn redeclared_hidden_member(
+    interface: &oxc_ast::ast::TSInterfaceDeclaration<'_>,
+    base: crate::arena::TypeId,
+    ctx: &CheckContext<'_, '_>,
+) -> Option<(String, bool)> {
+    use crate::types::{Access, Type};
+    use oxc_ast::ast::TSSignature;
+    let Type::Object(object) = ctx.arena.get(base) else {
+        return None;
+    };
+    interface.body.body.iter().find_map(|member| {
+        let key = match member {
+            TSSignature::TSPropertySignature(property) => &property.key,
+            TSSignature::TSMethodSignature(method) => &method.key,
+            _ => return None,
+        };
+        let name = key.static_name()?;
+        let inherited = object.properties.iter().find(|p| *p.name == *name)?;
+        match inherited.modifiers.access {
+            Access::Public => None,
+            access => Some((name.into_owned(), access == Access::Private)),
+        }
+    })
 }
 
 // The first index signature (string or number) the derived interface declares or inherits that

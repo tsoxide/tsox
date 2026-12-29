@@ -129,6 +129,31 @@ pub mod messages {
         )
     }
 
+    // TS2430 where an interface redeclares a member its base keeps private or protected.
+    pub fn interface_redeclares_hidden(
+        arena: &TypeArena,
+        property: &str,
+        private: bool,
+        derived: TypeId,
+        base: TypeId,
+    ) -> DiagnosticMessage {
+        let derived = crate::type_display::display_type(arena, derived);
+        let base = crate::type_display::display_type(arena, base);
+        let detail = if private {
+            format!(
+                "Property '{property}' is private in type '{base}' but not in type '{derived}'."
+            )
+        } else {
+            format!(
+                "Property '{property}' is protected but type '{derived}' is not a class derived from '{base}'."
+            )
+        };
+        DiagnosticMessage::new(
+            DiagnosticCode::InterfaceIncorrectlyExtends,
+            format!("Interface '{derived}' incorrectly extends interface '{base}'.\n  {detail}"),
+        )
+    }
+
     pub fn property_not_assignable_to_index(
         arena: &TypeArena,
         property: &str,
