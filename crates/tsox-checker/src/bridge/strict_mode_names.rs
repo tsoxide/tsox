@@ -82,6 +82,7 @@ pub fn report_strict_mode_names<'ast>(
         ambient_depth: 0,
         var_decl_let_or_const: false,
         await_context: false,
+        function_depth: 0,
     };
     walker.visit_program(program);
 }
@@ -102,12 +103,20 @@ struct Walker<'c, 'ast, 'src> {
     // Whether the names being visited belong to an `async` function: its parameters, its
     // body, and the name of an `async` function expression.
     await_context: bool,
+    // How many functions enclose the walk: `await` is reserved at a module's top level.
+    function_depth: u32,
 }
 
 impl Walker<'_, '_, '_> {
     fn check(&mut self, name: &str, span: Span) {
         if name == "await" && self.await_context {
             self.ctx.error(messages::await_reserved_here(), span);
+            return;
+        }
+        if name == "await" && self.in_module && self.function_depth == 0 && self.ambient_depth == 0
+        {
+            self.ctx
+                .error(messages::await_reserved_at_module_top(), span);
             return;
         }
         // Both the `eval`/`arguments` rule and the strict-mode reserved-word rule are binder
@@ -218,6 +227,20 @@ impl<'a> Visit<'a> for Walker<'_, '_, '_> {
         }
     }
 
+    fn visit_import_declaration(&mut self, it: &oxc_ast::ast::ImportDeclaration<'a>) {
+        use oxc_ast::ast::ImportDeclarationSpecifier as Specifier;
+        for specifier in it.specifiers.iter().flatten() {
+            let local = match specifier {
+                Specifier::ImportSpecifier(named) => &named.local,
+                Specifier::ImportDefaultSpecifier(default) => &default.local,
+                Specifier::ImportNamespaceSpecifier(namespace) => &namespace.local,
+            };
+            if local.name == "await" {
+                self.check(&local.name, local.span);
+            }
+        }
+    }
+
     fn visit_class(&mut self, it: &Class<'a>) {
         if let Some(id) = &it.id
             && is_predefined_type_name(id.name.as_str())
@@ -300,7 +323,9 @@ impl<'a> Visit<'a> for Walker<'_, '_, '_> {
         if let Some(rest) = &it.params.rest {
             self.check_pattern(&rest.rest.argument);
         }
+        self.function_depth += 1;
         walk::walk_function(self, it, flags);
+        self.function_depth -= 1;
         self.await_context = outer_await;
         self.ambient_depth -= u32::from(it.declare);
     }
@@ -312,7 +337,9 @@ impl<'a> Visit<'a> for Walker<'_, '_, '_> {
                 self.check_pattern(&parameter.pattern);
             }
         }
+        self.function_depth += 1;
         walk::walk_arrow_function_expression(self, it);
+        self.function_depth -= 1;
         self.await_context = outer;
     }
 

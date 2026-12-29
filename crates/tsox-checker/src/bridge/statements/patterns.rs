@@ -16,6 +16,7 @@ pub fn bind_params(
     ctx: &mut CheckContext<'_, '_>,
 ) {
     for (param, declared) in params.items.iter().zip(param_types) {
+        check_param_default(param, declared.type_id, scoping, ctx);
         let outer = std::mem::replace(
             &mut ctx.check_pattern_defaults,
             param.type_annotation.is_some(),
@@ -32,6 +33,43 @@ pub fn bind_params(
             // annotation alongside its binding pattern.
             bind_pattern(&rest.rest.argument, rest_param.type_id, scoping, ctx);
         }
+    }
+}
+
+// `(a: number = "s")`: a parameter's own default is checked against what it was declared as
+// (TS2322). Only a written annotation is a type the program asked for.
+fn check_param_default(
+    param: &oxc_ast::ast::FormalParameter<'_>,
+    declared: TypeId,
+    scoping: &Scoping,
+    ctx: &mut CheckContext<'_, '_>,
+) {
+    let (Some(_), Some(default)) = (&param.type_annotation, &param.initializer) else {
+        return;
+    };
+    if [ctx.arena.any(), ctx.arena.unknown(), ctx.arena.error()].contains(&declared) {
+        return;
+    }
+    // The default replaces `undefined`, so an optional parameter's added one is not asked for.
+    let target = match ctx.arena.get(declared) {
+        Type::Union(members) => {
+            let undefined = ctx.arena.undefined();
+            let kept = members
+                .iter()
+                .copied()
+                .filter(|&m| m != undefined)
+                .collect();
+            ctx.arena.alloc_union(kept)
+        }
+        _ => declared,
+    };
+    ctx.contextual = Some(target);
+    let actual = infer_expression_type(default, scoping, ctx);
+    if !ctx.is_assignable_instantiating(actual, target) {
+        let message = crate::diagnostic_messages::messages::declared_type_mismatch(
+            &ctx.arena, actual, target,
+        );
+        ctx.error_once(message, param.pattern.span());
     }
 }
 

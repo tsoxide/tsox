@@ -20,6 +20,30 @@ use super::super::context::CheckContext;
 // that is not a plain object type (a union, an unresolved generic parameter) is
 // skipped, which is always safe, just less precise.
 pub fn check_excess_properties(expr: &Expression, target: TypeId, ctx: &mut CheckContext<'_, '_>) {
+    // The target types each branch, and each element of an array literal.
+    match expr {
+        Expression::ParenthesizedExpression(inner) => {
+            return check_excess_properties(&inner.expression, target, ctx);
+        }
+        Expression::ConditionalExpression(conditional) => {
+            check_excess_properties(&conditional.consequent, target, ctx);
+            return check_excess_properties(&conditional.alternate, target, ctx);
+        }
+        Expression::ArrayExpression(array) => {
+            if let Type::Array(element) = ctx.arena.get(target) {
+                let element = *element;
+                for item in array
+                    .elements
+                    .iter()
+                    .filter_map(|item| item.as_expression())
+                {
+                    check_excess_properties(item, element, ctx);
+                }
+            }
+            return;
+        }
+        _ => {}
+    }
     let Expression::ObjectExpression(object) = expr else {
         return;
     };

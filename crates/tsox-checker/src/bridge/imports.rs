@@ -21,9 +21,9 @@ use oxc_span::{GetSpan, Span};
 
 use crate::diagnostic_messages::messages;
 use oxc_ast::ast::{
-    ImportDeclaration, ImportDeclarationSpecifier, ImportExpression, ImportOrExportKind,
-    ModuleExportName, Program, Statement, TSImportType, TSModuleReference, TSTypeQuery,
-    TSTypeQueryExprName,
+    Declaration, ImportDeclaration, ImportDeclarationSpecifier, ImportExpression,
+    ImportOrExportKind, ModuleExportName, Program, Statement, TSImportType, TSModuleReference,
+    TSTypeQuery, TSTypeQueryExprName,
 };
 use oxc_ast_visit::{Visit, walk};
 
@@ -131,6 +131,16 @@ pub(super) fn bind_imports<'ast>(
                     } else if decl.import_kind != ImportOrExportKind::Type {
                         bind_namespace_object(ctx, source, specifier, &decl.id);
                     }
+                }
+            }
+            // `export import x = require("m")`.
+            Statement::ExportDeclaration(export) => {
+                if let Declaration::TSImportEqualsDeclaration(decl) = &export.declaration
+                    && let TSModuleReference::ExternalModuleReference(reference) =
+                        &decl.module_reference
+                {
+                    let specifier = reference.expression.value.as_str();
+                    report_missing_module(source, specifier, reference.expression.span, false, ctx);
                 }
             }
             _ => {}
@@ -822,7 +832,10 @@ fn report_reference_directives<'ast>(
         let span = Span::new(directive.start as u32, directive.end as u32);
         let message = match directive.kind {
             DirectiveKind::Types => messages::type_definition_not_found(&directive.written),
-            DirectiveKind::Path => messages::referenced_file_not_found(&directive.written),
+            DirectiveKind::Path => messages::referenced_file_not_found(&referenced_path(
+                &ctx.file_name,
+                &directive.written,
+            )),
             // Library references are resolved by project module discovery against the bundled
             // TypeScript library directory. Their invalid-name diagnostic is added with the
             // project/configuration diagnostics in a later semantic phase.
@@ -942,6 +955,81 @@ fn report_standalone_imports<'ast>(program: &'ast Program<'ast>, ctx: &mut Check
     }
 }
 
+// The modules Node provides itself, for which tsc asks for its types instead.
+fn is_node_module(specifier: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "assert",
+        "async_hooks",
+        "buffer",
+        "child_process",
+        "cluster",
+        "console",
+        "constants",
+        "crypto",
+        "dgram",
+        "dns",
+        "domain",
+        "events",
+        "fs",
+        "http",
+        "http2",
+        "https",
+        "inspector",
+        "module",
+        "net",
+        "os",
+        "path",
+        "perf_hooks",
+        "process",
+        "punycode",
+        "querystring",
+        "readline",
+        "repl",
+        "stream",
+        "string_decoder",
+        "timers",
+        "tls",
+        "trace_events",
+        "tty",
+        "url",
+        "util",
+        "v8",
+        "vm",
+        "wasi",
+        "worker_threads",
+        "zlib",
+    ];
+    let bare = specifier.strip_prefix("node:").unwrap_or(specifier);
+    NAMES.contains(&bare.split('/').next().unwrap_or(bare))
+}
+
+fn without_extension(path: &str) -> &str {
+    [".d.ts", ".d.mts", ".d.cts", ".ts", ".tsx", ".mts", ".cts"]
+        .iter()
+        .find_map(|extension| path.strip_suffix(extension))
+        .unwrap_or(path)
+}
+
+// A `/// <reference path>` is relative to the file that writes it, and tsc names the joined path.
+fn referenced_path(from: &str, written: &str) -> String {
+    let written = written.replace('\\', "/");
+    let joined = std::path::Path::new(from)
+        .parent()
+        .map_or_else(|| written.clone().into(), |dir| dir.join(&written));
+    let mut parts: Vec<std::path::Component> = Vec::new();
+    for part in joined.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir if !parts.is_empty() => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    let path: std::path::PathBuf = parts.into_iter().collect();
+    path.to_string_lossy().into_owned()
+}
+
 // Reports TS2307, or TS2882 for a side-effect import, when no file of the project provides the specifier.
 fn report_missing_module<'ast>(
     source: &dyn ImportSource,
@@ -955,6 +1043,8 @@ fn report_missing_module<'ast>(
         ctx.error(
             if side_effect {
                 messages::side_effect_import_not_found(specifier)
+            } else if is_node_module(specifier) {
+                messages::node_module_not_found(specifier)
             } else if classic {
                 messages::module_not_found_classic_hint(specifier)
             } else {
@@ -962,6 +1052,18 @@ fn report_missing_module<'ast>(
             },
             span,
         );
+    } else if !side_effect
+        && ctx.option(crate::check_options::OptionField::NoImplicitAny)
+        && !matches!(
+            source.module_exports(specifier),
+            ModuleExports::Known { .. }
+        )
+        && let Some(path) = source.resolved_path(specifier)
+        && [".js", ".jsx"]
+            .iter()
+            .any(|extension| path.ends_with(extension))
+    {
+        ctx.error(messages::untyped_module(specifier, &path), span);
     }
 }
 
@@ -980,7 +1082,9 @@ fn report_missing_name<'ast>(
         return;
     }
     let message = if name == "default" {
-        messages::no_default_export(specifier)
+        // tsc names a file module by its path without the extension.
+        let named = source.resolved_path(specifier);
+        messages::no_default_export(named.as_deref().map_or(specifier, without_extension))
     } else {
         messages::no_exported_member(specifier, name)
     };
@@ -1174,6 +1278,8 @@ struct ImportTypeUses {
     names: std::collections::BTreeSet<(String, String)>,
     // (specifier, export name) of a `typeof import("x").y` query.
     values: std::collections::BTreeSet<(String, String)>,
+    // Every place a specifier is written, for TS2307.
+    written: Vec<(String, Span)>,
 }
 
 impl<'a> Visit<'a> for ImportTypeUses {
@@ -1194,6 +1300,8 @@ impl<'a> Visit<'a> for ImportTypeUses {
     }
 
     fn visit_ts_import_type(&mut self, import: &TSImportType<'a>) {
+        self.written
+            .push((import.source.value.to_string(), import.source.span));
         if let Some(qualifier) = &import.qualifier
             && let Some(text) = crate::type_annotation::import_qualifier_text(qualifier)
         {
@@ -1204,6 +1312,7 @@ impl<'a> Visit<'a> for ImportTypeUses {
 
     fn visit_import_expression(&mut self, import: &ImportExpression<'a>) {
         if let Some(specifier) = super::expressions::import_specifier_text(&import.source) {
+            self.written.push((specifier.clone(), import.source.span()));
             self.modules.insert(specifier);
         }
         walk::walk_import_expression(self, import);
@@ -1224,6 +1333,9 @@ fn bind_import_types<'ast>(
 ) {
     let mut uses = ImportTypeUses::default();
     uses.visit_program(program);
+    for (specifier, span) in &uses.written {
+        report_missing_module(source, specifier, *span, false, ctx);
+    }
     for specifier in &uses.modules {
         if let Some(object) = module_object(ctx, source, specifier) {
             let name = crate::type_annotation::typeof_import_name(specifier);

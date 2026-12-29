@@ -635,6 +635,53 @@ pub mod messages {
         )
     }
 
+    // TS7016: the specifier resolved to JavaScript that nothing types.
+    pub fn untyped_module(specifier: &str, path: &str) -> DiagnosticMessage {
+        let mut text = format!(
+            "Could not find a declaration file for module '{specifier}'. '{path}' implicitly has an 'any' type."
+        );
+        if !specifier.starts_with('.') && !specifier.starts_with('/') {
+            let mut parts = specifier.split('/');
+            let first = parts.next().unwrap_or(specifier);
+            let package = match first.strip_prefix('@') {
+                Some(scope) => format!("{scope}__{}", parts.next().unwrap_or_default()),
+                None => first.to_string(),
+            };
+            text.push_str(&format!(
+                "\n  Try `npm i --save-dev @types/{package}` if it exists or add a new declaration (.d.ts) file containing `declare module '{specifier}';`"
+            ));
+        }
+        DiagnosticMessage::new(DiagnosticCode::UntypedModule, text)
+    }
+
+    // TS1240, for a standard decorator on a class field.
+    pub fn property_decorator_signature(detail: &str) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::DecoratorSignature,
+            format!(
+                "Unable to resolve signature of property decorator when called as an expression.\n  {detail}"
+            ),
+        )
+    }
+
+    pub fn await_reserved_at_module_top() -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::AwaitReservedAtModuleTop,
+            "Identifier expected. 'await' is a reserved word at the top-level of a module."
+                .to_string(),
+        )
+    }
+
+    /// TS2591: an import of one of Node's own modules that nothing declares.
+    pub fn node_module_not_found(specifier: &str) -> DiagnosticMessage {
+        DiagnosticMessage::new(
+            DiagnosticCode::MissingNodeTypes,
+            format!(
+                "Cannot find name '{specifier}'. Do you need to install type definitions for node? Try `npm i --save-dev @types/node` and then add 'node' to the types field in your tsconfig."
+            ),
+        )
+    }
+
     pub fn yield_implicitly_any() -> DiagnosticMessage {
         DiagnosticMessage::new(
             DiagnosticCode::ImplicitAnyYield,
@@ -1644,7 +1691,7 @@ pub mod messages {
         DiagnosticMessage::new(
             DiagnosticCode::ExportStarAmbiguity,
             format!(
-                "Module '{specifier}' has already exported a member named '{name}'. Consider explicitly re-exporting to resolve the ambiguity."
+                "Module \"{specifier}\" has already exported a member named '{name}'. Consider explicitly re-exporting to resolve the ambiguity."
             ),
         )
     }

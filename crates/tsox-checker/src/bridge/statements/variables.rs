@@ -267,7 +267,9 @@ fn check_identifier_declarator(
                 .get()
                 .and_then(|sid| ctx.var_annotations.get(&sid).copied())
                 .is_some_and(|first| literal_or_literal_union(&ctx.arena, first));
-            if !init_is_call && !first_is_literal_union {
+            // An `any` read off an initializer is often only what tsox could not work out.
+            let inferred_any = registered_type == ctx.arena.any();
+            if !init_is_call && !first_is_literal_union && !inferred_any {
                 note_var_redeclaration(decl_kind, id, registered_type, scoping, ctx);
             }
             if let Some(symbol_id) = id.symbol_id.get() {
@@ -350,10 +352,12 @@ fn note_var_redeclaration(
         ctx.var_annotations.insert(symbol_id, declared);
         return;
     };
-    // `any` is assignable both ways and is not the library's type.
-    let only_any =
-        library == Some(first) && declared == ctx.arena.any() && first != ctx.arena.any();
+    // `any` is assignable both ways and is identical to nothing but itself.
+    let only_any = (first == ctx.arena.any()) != (declared == ctx.arena.any());
+    // A type that failed to resolve has been reported where it failed.
     if first == declared
+        || matches!(ctx.arena.get(first), Type::Error)
+        || matches!(ctx.arena.get(declared), Type::Error)
         || (!only_any
             && ctx.is_assignable_instantiating(declared, first)
             && ctx.is_assignable_instantiating(first, declared))
@@ -362,6 +366,11 @@ fn note_var_redeclaration(
     }
     let previous = crate::type_display::display_type(&ctx.arena, first);
     let current = crate::type_display::display_type(&ctx.arena, declared);
+    // The library's interface can be read twice and not relate to itself. TypeScript names
+    // one type one way, so the same name against the library's is the same type.
+    if library == Some(first) && previous == current {
+        return;
+    }
     ctx.error(
         crate::diagnostic_messages::messages::subsequent_variable_type(
             &id.name, &previous, &current,

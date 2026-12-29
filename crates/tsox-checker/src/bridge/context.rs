@@ -841,7 +841,7 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
                 &crate::type_display::display_type(&self.arena, target),
             );
         }
-        let text = self.message_text(message.code, message.text);
+        let text = well_known_symbols_as_written(self.message_text(message.code, message.text));
         self.diagnostics.push(Diagnostic {
             severity: Severity::Error,
             code: message.code,
@@ -1011,6 +1011,25 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
             end: span.end,
         });
     }
+}
+
+// A well-known symbol member is stored as `@@iterator`; tsc names it `[Symbol.iterator]`.
+fn well_known_symbols_as_written(text: String) -> String {
+    if !text.contains("@@") {
+        return text;
+    }
+    let mut parts = text.split("@@");
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let end = part
+            .find(|c: char| !c.is_ascii_alphanumeric())
+            .unwrap_or(part.len());
+        out.push_str("[Symbol.");
+        out.push_str(&part[..end]);
+        out.push(']');
+        out.push_str(&part[end..]);
+    }
+    out
 }
 
 #[cfg(test)]

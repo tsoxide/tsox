@@ -590,27 +590,45 @@ pub fn collect_exports<'ast>(
 
 // A module for the checker's purposes: it has `import` or `export` syntax, or the project asks for
 // `moduleDetection: "force"` and the file is not a declaration file (those stay scripts).
+fn reads_import_meta(program: &Program<'_>) -> bool {
+    use oxc_ast_visit::Visit;
+    struct Finder(bool);
+    impl<'a> Visit<'a> for Finder {
+        fn visit_import_meta(&mut self, _: &oxc_ast::ast::ImportMeta) {
+            self.0 = true;
+        }
+    }
+    let mut finder = Finder(false);
+    // The text test spares the walk in the files that cannot have one.
+    if program.source_text.contains("import.meta") {
+        finder.visit_program(program);
+    }
+    finder.0
+}
+
 pub(super) fn is_module_file(program: &Program<'_>, module_detection_force: bool) -> bool {
     is_external_module(program)
         || (module_detection_force && !program.source_type.is_typescript_definition())
 }
 
-// Whether the file has `import` or `export` syntax, which makes it a module and not a script.
+// Whether the file has `import` or `export` syntax or reads `import.meta`, which makes it a
+// module and not a script.
 pub(super) fn is_external_module(program: &Program<'_>) -> bool {
-    program.body.iter().any(|stmt| {
-        matches!(
-            stmt,
-            Statement::ImportDeclaration(_)
-                | Statement::ExportDeclaration(_)
-                | Statement::ExportNamedDeclaration(_)
-                | Statement::ExportDefaultDeclaration(_)
-                | Statement::ExportAllDeclaration(_)
-                | Statement::ExportFromDeclaration(_)
-                | Statement::TSExportAssignment(_)
-                | Statement::TSNamespaceExportDeclaration(_)
-                | Statement::TSImportEqualsDeclaration(_)
-        )
-    })
+    reads_import_meta(program)
+        || program.body.iter().any(|stmt| {
+            matches!(
+                stmt,
+                Statement::ImportDeclaration(_)
+                    | Statement::ExportDeclaration(_)
+                    | Statement::ExportNamedDeclaration(_)
+                    | Statement::ExportDefaultDeclaration(_)
+                    | Statement::ExportAllDeclaration(_)
+                    | Statement::ExportFromDeclaration(_)
+                    | Statement::TSExportAssignment(_)
+                    | Statement::TSNamespaceExportDeclaration(_)
+                    | Statement::TSImportEqualsDeclaration(_)
+            )
+        })
 }
 
 // The members of each `declare global { ... }` block of a module. The declare pass registered

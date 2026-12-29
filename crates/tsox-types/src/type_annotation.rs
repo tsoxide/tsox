@@ -1794,12 +1794,14 @@ fn resolve_method_signature(
         PropertyKey::StaticIdentifier(key) if !method.computed => key.name.to_string().into(),
         other => well_known_symbol_key(other)?.into(),
     };
-    let return_annotation = method.return_type.as_ref()?;
-
     let scope = namespace.push_decl_type_params(arena, method.type_parameters.as_deref());
     namespace.note_implicit_any_params(&method.params);
     let params = resolve_params_with_any_fallback(&method.params, namespace, arena);
-    let return_type = resolve_type_annotation(return_annotation, namespace, arena);
+    // A method that writes no return type returns `any`.
+    let return_type = match &method.return_type {
+        Some(annotation) => resolve_type_annotation(annotation, namespace, arena),
+        None => Some(arena.any()),
+    };
     let type_params =
         resolve_function_type_params(method.type_parameters.as_deref(), namespace, arena);
     namespace.pop_type_params(scope);

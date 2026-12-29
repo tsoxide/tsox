@@ -2220,8 +2220,13 @@ fn is_special_specifier(specifier: &str) -> bool {
         "worker_threads",
         "zlib",
     ];
-    if specifier.contains(':') || specifier.starts_with('/') || specifier.starts_with('#') {
+    if specifier.starts_with('/') || specifier.starts_with('#') {
         return true;
+    }
+    // A scheme names no package: only the built-ins behind `node:` are answered elsewhere.
+    if let Some((scheme, rest)) = specifier.split_once(':') {
+        let first = rest.split('/').next().unwrap_or(rest);
+        return scheme == "node" && BUILTINS.contains(&first);
     }
     let first = specifier.split('/').next().unwrap_or(specifier);
     BUILTINS.contains(&first)
@@ -2724,6 +2729,15 @@ impl ImportSource for ImportsOf<'_> {
             .into_iter()
             .filter(|(name, _)| name != "default" && name.starts_with(prefix))
             .collect()
+    }
+
+    fn resolved_path(&self, specifier: &str) -> Option<String> {
+        if self.project.globals.ambient_entry(specifier).is_some() {
+            return None;
+        }
+        let target = self.edge_for(specifier)?.target?;
+        let path = self.project.graph.files().path(target);
+        Some(path?.to_string_lossy().into_owned())
     }
 
     fn module_exports(&self, specifier: &str) -> ModuleExports {

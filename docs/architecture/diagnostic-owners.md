@@ -73,6 +73,7 @@ the message function that builds it, and the code areas that call that function 
 | TSR1238 | `MissingGlobalType` | TS2318 | `missing_global_type` | `tsox-checker/bridge/statements` |
 | TSR1239 | `OverloadNotCompatible` | TS2394 | `overload_not_compatible` | `tsox-checker/bridge/overload_compat` |
 | TSR1240 | `AwaitReservedHere` | TS1359 | `await_reserved_here` | `tsox-checker/bridge/strict_mode_names` |
+| TSR1241 | `AwaitReservedAtModuleTop` | TS1262 | `await_reserved_at_module_top` | `tsox-checker/bridge/strict_mode_names` |
 | TSR1300 | `ModuleNotFoundClassicHint` | TS2792 | `module_not_found_classic_hint` | `tsox-checker/bridge/imports` |
 | TSR1301 | `ArrayDestructuringRequiresArray` | TS2488 | `array_destructuring_requires_array` | `tsox-checker/bridge/statements` |
 | TSR1401 | `ImplicitAnyParameter` | TS7006 | `parameter_implicitly_any` | `tsox-checker/bridge/expressions`, `tsox-checker/bridge/implicit_any`, `tsox-checker/bridge/mod`, `tsox-checker/bridge/statements` |
@@ -114,7 +115,7 @@ the message function that builds it, and the code areas that call that function 
 | TSR1804 | `TupleOptionalAfterRest` | TS1266 | `tuple_optional_after_rest` | `tsox-checker/bridge/tuple_grammar` |
 | TSR1805 | `TupleNegativeIndex` | TS2514 | `tuple_negative_index` | `tsox-checker/bridge/expressions` |
 | TSR1806 | `ExcessiveComplexity` | TS2859 | `excessive_complexity` | `tsox-checker/bridge/context` |
-| TSR1807 | `MissingNodeTypes` | TS2591 | `unresolved_identifier_hint` | `tsox-checker/bridge/experiments`, `tsox-checker/bridge/expressions`, `tsox-checker/bridge/unresolved_names` |
+| TSR1807 | `MissingNodeTypes` | TS2591 | `node_module_not_found`, `unresolved_identifier_hint` | `tsox-checker/bridge/experiments`, `tsox-checker/bridge/expressions`, `tsox-checker/bridge/imports`, `tsox-checker/bridge/unresolved_names` |
 | TSR1808 | `MissingJqueryTypes` | TS2592 | `unresolved_identifier_hint` | `tsox-checker/bridge/expressions`, `tsox-checker/bridge/unresolved_names` |
 | TSR1809 | `MissingTestRunnerTypes` | TS2593 | `unresolved_identifier_hint` | `tsox-checker/bridge/expressions`, `tsox-checker/bridge/unresolved_names` |
 | TSR1810 | `ImplicitAnyVariable` | TS7005 | `variable_implicitly_any` | `tsox-checker/bridge/statements` |
@@ -122,6 +123,8 @@ the message function that builds it, and the code areas that call that function 
 | TSR1812 | `SubsequentVariableType` | TS2403 | `subsequent_variable_type` | `tsox-checker/bridge/statements` |
 | TSR1813 | `RedeclareExportedVariable` | TS2323 | - | (none found) |
 | TSR1814 | `ValueCannotBeUsedHere` | TS18050 | `value_cannot_be_used_here` | `tsox-checker/bridge/expressions` |
+| TSR1815 | `UntypedModule` | TS7016 | `untyped_module` | `tsox-checker/bridge/imports` |
+| TSR1816 | `DecoratorSignature` | TS1240 | `property_decorator_signature` | `tsox-checker/bridge/statements` |
 | TSR1901 | `GlobalAugmentationOutsideModule` | TS2669 | `global_augmentation_outside_module` | `tsox-checker/bridge/ambient_checks` |
 | TSR1902 | `InvalidModuleNameInAugmentation` | TS2664 | `invalid_module_name_in_augmentation` | `tsox-checker/bridge/ambient_checks` |
 | TSR1903 | `AmbientModuleRelativeName` | TS2436 | `ambient_module_relative_name` | `tsox-checker/bridge/ambient_checks` |

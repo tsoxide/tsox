@@ -313,8 +313,15 @@ fn export_names_a_type(
         Some(symbol) => ctx
             .symbol_capabilities
             .get(&symbol)
-            .is_some_and(|spaces| spaces.has_type && !spaces.has_value),
-        None => ctx.namespace.contains(&ident.name),
+            // An `import type` name may be exported on: that is not a use of its value.
+            .is_some_and(|spaces| {
+                !spaces.value_available && (spaces.has_value || spaces.has_type)
+                    || spaces.has_type && !spaces.has_value
+            }),
+        None => {
+            ctx.type_only_value_names.contains(ident.name.as_str())
+                || ctx.namespace.contains(&ident.name)
+        }
     }
 }
 

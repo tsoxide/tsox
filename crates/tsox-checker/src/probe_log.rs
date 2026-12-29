@@ -313,6 +313,10 @@ impl ImportSource for RecordingImports<'_> {
         answer
     }
 
+    fn resolved_path(&self, specifier: &str) -> Option<String> {
+        self.inner.resolved_path(specifier)
+    }
+
     fn module_exports(&self, specifier: &str) -> ModuleExports {
         let answer = self.inner.module_exports(specifier);
         self.note(

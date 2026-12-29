@@ -221,11 +221,10 @@ impl Walker<'_, '_, '_> {
     fn check_type_parameters(&mut self, list: &TSTypeParameterDeclaration<'_>) {
         for (index, parameter) in list.params.iter().enumerate() {
             let name = parameter.name.name.as_str();
-            let repeated = list
-                .params
+            // Only the later ones: the first is the declaration.
+            let repeated = list.params[..index]
                 .iter()
-                .enumerate()
-                .any(|(other, p)| other != index && p.name.name == name);
+                .any(|earlier| earlier.name.name == name);
             if repeated {
                 self.report(name, parameter.name.span);
             }

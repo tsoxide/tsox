@@ -289,7 +289,28 @@ fn write_signature(
             out.push('?');
         }
         out.push_str(": ");
-        write_type(arena, param.type_id, out, depth);
+        // Under `strictNullChecks` an optional parameter also takes `undefined`, and tsc
+        // writes it.
+        let takes_undefined = param.optional
+            && !param.rest
+            && !arena.nullish_everywhere()
+            && match arena.get(param.type_id) {
+                Type::Any | Type::Unknown | Type::Undefined => false,
+                Type::Union(members) => !members
+                    .iter()
+                    .any(|&member| matches!(arena.get(member), Type::Undefined)),
+                _ => true,
+            };
+        if takes_undefined && matches!(arena.get(param.type_id), Type::Function(_)) {
+            out.push('(');
+            write_type(arena, param.type_id, out, depth);
+            out.push(')');
+        } else {
+            write_type(arena, param.type_id, out, depth);
+        }
+        if takes_undefined {
+            out.push_str(" | undefined");
+        }
     }
     out.push(')');
     out.push_str(if is_method { ": " } else { " => " });

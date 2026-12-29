@@ -466,9 +466,11 @@ function runTsox(extraArgs, { measure }) {
     for (const entry of fs.readdirSync(target, { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
       // A case with only declaration files has nothing for tsox to select.
-      if (collectProjectFiles(path.join(target, entry.name)).length === 0) continue;
+      const roots = collectProjectFiles(path.join(target, entry.name));
+      if (roots.length === 0) continue;
       const config = path.join(target, entry.name, ".compare-tsconfig.json");
-      fs.writeFileSync(config, tsoxConfig());
+      // The same roots tsc is given: a declaration file is read only when one of them reaches it.
+      fs.writeFileSync(config, tsoxConfig({ files: roots.map((f) => path.resolve(f)) }));
       const run = runMeasured([tsoxBin, "--project", config, ...flatArgs, ...extraArgs], {
         measure,
         label: `tsox (${entry.name})`,
@@ -665,7 +667,10 @@ const differences = []; // --differ: one entry per line where the two sides disa
 let exactFiles = 0,
   exactLines = 0,
   comparedLines = 0;
-const lineKey = (d) => `${d.code} ${d.message}`;
+// tsc names corpus files by where the reference was generated; keep only the part below the
+// corpus, so a message does not depend on the machine.
+const portable = (message) => message.replace(/[^'"\s]*typescript-6\.0\.3\//g, "<corpus>/");
+const lineKey = (d) => `${d.code} ${portable(d.message)}`;
 const lineIsExact = (rust, tsc) =>
   rust.length === tsc.length &&
   rust.every((d, i) => lineKey(d) === lineKey(tsc[i]));
@@ -833,8 +838,8 @@ function renderFile(file, tsoxLines, tscLines) {
         line: ln,
         kind: r === "gap" ? "GAP" : r === "fp" ? "FALSE POSITIVE" : "MISMATCH",
         ...(r === "message" || r === "code" ? { mismatch: r } : {}),
-        tsc: right.map((d) => `${d.code} ${d.message}`),
-        tsox: left.map((d) => `${d.code} ${d.message}`),
+        tsc: right.map(lineKey),
+        tsox: left.map(lineKey),
         tsoxTsr: left.map((d) => d.tsr || null),
       });
     }
@@ -877,10 +882,10 @@ function renderFile(file, tsoxLines, tscLines) {
         exact: lineResult.get(ln) === "exact",
         result: lineResult.get(ln),
         tsox: (tsoxLines.get(ln) || []).map(
-          (d) => `${d.code} ${d.message}`,
+          lineKey,
         ),
         tsoxTsr: (tsoxLines.get(ln) || []).map((d) => d.tsr || null),
-        tsc: (tscLines.get(ln) || []).map((d) => `${d.code} ${d.message}`),
+        tsc: (tscLines.get(ln) || []).map(lineKey),
       })),
     };
     report.push(fileReport);

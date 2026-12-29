@@ -206,6 +206,64 @@ pub(in crate::bridge) fn report_class_surface(
     ctx.namespace.pop_type_params(type_param_scope);
 }
 
+// TS1240: a standard field decorator is called with `(undefined, context)`. Only the two
+// failures whose message is certain are reported: it asks for more than two arguments, or its
+// first parameter is an object type, which `undefined` is not.
+fn check_field_decorators(
+    class: &oxc_ast::ast::Class<'_>,
+    scoping: &Scoping,
+    ctx: &mut CheckContext<'_, '_>,
+) {
+    use crate::check_options::OptionField;
+    if class.declare || ctx.ambient_depth > 0 || ctx.option(OptionField::ExperimentalDecorators) {
+        return;
+    }
+    for element in &class.body.body {
+        let ClassElement::PropertyDefinition(prop) = element else {
+            continue;
+        };
+        if prop.declare || prop.r#type.is_abstract() {
+            continue;
+        }
+        for decorator in &prop.decorators {
+            let type_id = infer_expression_type(&decorator.expression, scoping, ctx);
+            let Type::Function(function) = ctx.arena.get(type_id).clone() else {
+                continue;
+            };
+            if function.construct || function.is_untyped {
+                continue;
+            }
+            let required = function
+                .params
+                .iter()
+                .filter(|param| !param.optional && !param.rest)
+                .count();
+            let detail = if required > 2 {
+                format!(
+                    "The runtime will invoke the decorator with 2 arguments, but the decorator expects {required}."
+                )
+            } else {
+                let Some(first) = function.params.first() else {
+                    continue;
+                };
+                let found = crate::type_display::display_type(&ctx.arena, first.type_id);
+                if !ctx.option(OptionField::StrictNullChecks)
+                    || !["Object", "object", "{}", "Function"].contains(&found.as_str())
+                {
+                    continue;
+                }
+                format!(
+                    "Argument of type 'undefined' is not assignable to parameter of type '{found}'."
+                )
+            };
+            ctx.error(
+                crate::diagnostic_messages::messages::property_decorator_signature(&detail),
+                decorator.expression.span(),
+            );
+        }
+    }
+}
+
 // TS2464: a computed member name must be a string, number, symbol or any.
 fn check_computed_member_names(
     class: &oxc_ast::ast::Class<'_>,
@@ -246,6 +304,7 @@ pub(super) fn check_class_declaration(
 ) {
     report_class_surface(class, ctx);
     check_computed_member_names(class, scoping, ctx);
+    check_field_decorators(class, scoping, ctx);
 
     let Some(name) = class.id.as_ref() else {
         return;

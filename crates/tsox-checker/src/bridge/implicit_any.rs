@@ -36,6 +36,7 @@ pub fn report_implicit_any<'ast>(program: &Program<'ast>, ctx: &mut CheckContext
         class_declarations: Vec::new(),
         generators: Vec::new(),
         yield_parent: YieldParent::Unknown,
+        contextless_functions: Vec::new(),
     };
     walker.visit_program(program);
 }
@@ -126,6 +127,8 @@ struct Walker<'c, 'ast, 'src> {
     // What the expression about to be visited sits under, set by the parent just before it
     // visits that child and taken by `visit_expression`.
     yield_parent: YieldParent,
+    // Where the function expressions that nothing types start.
+    contextless_functions: Vec<u32>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -164,6 +167,47 @@ fn key_name(key: &PropertyKey<'_>, source: &str) -> Option<String> {
 }
 
 impl<'c, 'ast, 'src> Walker<'c, 'ast, 'src> {
+    // An expression nothing gives a type to: a function it evaluates to takes `any`
+    // parameters. Only the forms that pass "no contextual type" on are followed.
+    fn contextless(&mut self, expr: &oxc_ast::ast::Expression<'_>) {
+        use oxc_ast::ast::{Expression, LogicalOperator};
+        if super::declare::is_javascript_file(&self.ctx.file_name) {
+            return;
+        }
+        match expr {
+            Expression::ParenthesizedExpression(inner) => self.contextless(&inner.expression),
+            Expression::ConditionalExpression(conditional) => {
+                self.contextless(&conditional.consequent);
+                self.contextless(&conditional.alternate);
+            }
+            Expression::SequenceExpression(sequence) => {
+                for part in &sequence.expressions {
+                    self.contextless(part);
+                }
+            }
+            // The right side of `||` and `??` is typed from the left one.
+            Expression::LogicalExpression(logical) => {
+                self.contextless(&logical.left);
+                if logical.operator == LogicalOperator::And {
+                    self.contextless(&logical.right);
+                }
+            }
+            Expression::ArrowFunctionExpression(arrow) => {
+                self.params(&arrow.params);
+                if arrow.return_type.is_none()
+                    && let Some(body) = arrow.body.as_expression()
+                {
+                    self.contextless(body);
+                }
+            }
+            Expression::FunctionExpression(func) => {
+                self.contextless_functions.push(func.span.start);
+                self.params(&func.params);
+            }
+            _ => {}
+        }
+    }
+
     fn already(&self, code: DiagnosticCode, start: u32) -> bool {
         self.ctx
             .diagnostics
@@ -235,6 +279,19 @@ impl<'c, 'ast, 'src> Walker<'c, 'ast, 'src> {
 impl<'a> Visit<'a> for Walker<'_, '_, '_> {
     fn visit_class(&mut self, class: &oxc_ast::ast::Class<'a>) {
         let ambient = class.declare;
+        // Nothing types the `yield` of a heritage clause.
+        if let Some(heritage) = &class.heritage
+            && let oxc_ast::ast::Expression::YieldExpression(yielded) =
+                heritage.expression.without_parentheses()
+            && !yielded.delegate
+            && self.generators.last().copied().unwrap_or(false)
+        {
+            self.report(
+                DiagnosticCode::ImplicitAnyYield,
+                messages::yield_implicitly_any(),
+                yielded.span,
+            );
+        }
         self.ambient += u32::from(ambient);
         let mut assigned = ThisAssignments::default();
         let mut last_ctor_sig_span: Option<Span> = None;
@@ -374,6 +431,7 @@ impl<'a> Visit<'a> for Walker<'_, '_, '_> {
 
     fn visit_expression_statement(&mut self, statement: &oxc_ast::ast::ExpressionStatement<'a>) {
         self.yield_parent = YieldParent::Unused;
+        self.contextless(&statement.expression);
         self.visit_expression(&statement.expression);
     }
 
@@ -405,6 +463,14 @@ impl<'a> Visit<'a> for Walker<'_, '_, '_> {
             } else {
                 YieldParent::NoContext
             };
+            if declarator.type_annotation.is_none()
+                && matches!(
+                    declarator.id,
+                    oxc_ast::ast::BindingPattern::BindingIdentifier(_)
+                )
+            {
+                self.contextless(init);
+            }
             self.visit_expression(init);
         }
     }
@@ -436,9 +502,44 @@ impl<'a> Visit<'a> for Walker<'_, '_, '_> {
     fn visit_template_literal(&mut self, template: &oxc_ast::ast::TemplateLiteral<'a>) {
         self.visit_template_elements(&template.quasis);
         for expression in &template.expressions {
+            self.contextless(expression);
             self.yield_parent = YieldParent::NoContext;
             self.visit_expression(expression);
         }
+    }
+
+    // A tag types its substitutions, so they are not the untagged template's.
+    fn visit_tagged_template_expression(
+        &mut self,
+        tagged: &oxc_ast::ast::TaggedTemplateExpression<'a>,
+    ) {
+        self.visit_expression(&tagged.tag);
+        for expression in &tagged.quasi.expressions {
+            self.visit_expression(expression);
+        }
+    }
+
+    fn visit_unary_expression(&mut self, unary: &oxc_ast::ast::UnaryExpression<'a>) {
+        if unary.operator == oxc_ast::ast::UnaryOperator::Void {
+            self.contextless(&unary.argument);
+        }
+        walk::walk_unary_expression(self, unary);
+    }
+
+    fn visit_sequence_expression(&mut self, sequence: &oxc_ast::ast::SequenceExpression<'a>) {
+        if let Some((_, discarded)) = sequence.expressions.split_last() {
+            for part in discarded {
+                self.contextless(part);
+            }
+        }
+        walk::walk_sequence_expression(self, sequence);
+    }
+
+    fn visit_logical_expression(&mut self, logical: &oxc_ast::ast::LogicalExpression<'a>) {
+        if logical.operator == oxc_ast::ast::LogicalOperator::And {
+            self.contextless(&logical.left);
+        }
+        walk::walk_logical_expression(self, logical);
     }
 
     fn visit_object_property(&mut self, property: &oxc_ast::ast::ObjectProperty<'a>) {
@@ -461,8 +562,10 @@ impl<'a> Visit<'a> for Walker<'_, '_, '_> {
         // A function expression or an object method can be typed from where it is used
         // (`f(function* () { const a = yield 0 })`), so only a declaration or a class method
         // is known to have no contextual return type.
+        let untyped =
+            declaration || is_method || self.contextless_functions.contains(&func.span.start);
         self.generators
-            .push(func.generator && func.return_type.is_none() && (declaration || is_method));
+            .push(func.generator && func.return_type.is_none() && untyped);
         self.context_free_returns
             .push((declaration || is_method) && func.return_type.is_none());
         if func.body.is_none() {
@@ -501,6 +604,7 @@ impl<'a> Visit<'a> for Walker<'_, '_, '_> {
                 Some(Expression::FunctionExpression(func)) => self.params(&func.params),
                 _ => {}
             }
+            self.yield_parent = YieldParent::NoContext;
         }
         walk::walk_return_statement(self, statement);
     }

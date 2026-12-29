@@ -1022,6 +1022,11 @@ pub trait ImportSource: DeclProvider {
     /// What is known about the module a specifier names, so an import can tell a typo
     /// from an export this checker cannot read yet. The default knows nothing, which
     /// reports nothing.
+    /// The file `specifier` resolves to, when one file answers it.
+    fn resolved_path(&self, _specifier: &str) -> Option<String> {
+        None
+    }
+
     fn module_exports(&self, _specifier: &str) -> ModuleExports {
         ModuleExports::Unknown
     }

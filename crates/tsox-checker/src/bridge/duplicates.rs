@@ -737,6 +737,24 @@ impl Walker {
     }
 
     fn declare_params(&mut self, params: &oxc_ast::ast::FormalParameters<'_>) {
+        // Two parameters of one name conflict, at both.
+        let mut names = Vec::new();
+        for param in &params.items {
+            binding_names(&param.pattern, &mut names);
+        }
+        if let Some(rest) = &params.rest {
+            binding_names(&rest.rest.argument, &mut names);
+        }
+        for (name, span) in &names {
+            if names.iter().filter(|(other, _)| other == name).count() > 1 {
+                self.found.push(Found {
+                    name: name.clone(),
+                    span: *span,
+                    block_scoped: false,
+                    enum_merge: false,
+                });
+            }
+        }
         for param in &params.items {
             self.declare_pattern(&param.pattern, FUNCTION_SCOPED, false);
         }
