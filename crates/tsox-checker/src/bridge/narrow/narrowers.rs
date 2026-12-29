@@ -215,6 +215,30 @@ fn binary(
     if let Some(pair) = narrow_by_constructor(bin, negated, scoping, ctx) {
         return Some(pair);
     }
+    let strict = matches!(
+        bin.operator,
+        BinaryOperator::StrictEquality | BinaryOperator::StrictInequality
+    );
+    if strict {
+        // `isError(x) === false` is the test itself, or its negation.
+        if let Expression::BooleanLiteral(wanted) = skip_parens_expr(&bin.right)
+            && matches!(
+                skip_parens_expr(&bin.left),
+                Expression::CallExpression(_) | Expression::BinaryExpression(_)
+            )
+        {
+            let (yes, no) = narrow_condition(&bin.left, scoping, ctx);
+            // `!== true` and `=== false` swap; the two together do not.
+            return Some(if wanted.value != negated {
+                (yes, no)
+            } else {
+                (no, yes)
+            });
+        }
+        if let Some(pair) = narrow_unknown_by_variable(bin, negated, scoping, ctx) {
+            return Some(pair);
+        }
+    }
     Some(equality::narrow_equality(bin, negated, scoping, ctx))
 }
 
@@ -261,6 +285,32 @@ fn logical(
         }
         LogicalOperator::Coalesce => empty_pair(),
     })
+}
+
+// `u === aString` where `u` is `unknown`: on the equal side `u` has `aString`'s type.
+fn narrow_unknown_by_variable(
+    bin: &oxc_ast::ast::BinaryExpression<'_>,
+    negated: bool,
+    scoping: &Scoping,
+    ctx: &mut CheckContext<'_, '_>,
+) -> Option<(NarrowState, NarrowState)> {
+    let symbol_of = |expr: &Expression<'_>| match skip_parens_expr(expr) {
+        Expression::Identifier(id) => id
+            .reference_id
+            .get()
+            .and_then(|reference| scoping.get_reference(reference).symbol_id()),
+        _ => None,
+    };
+    let (left, right) = (symbol_of(&bin.left)?, symbol_of(&bin.right)?);
+    let unknown = ctx.arena.unknown();
+    let (subject, other) = match (current_type(ctx, left)?, current_type(ctx, right)?) {
+        (a, b) if a == unknown && b != unknown => (left, b),
+        (a, b) if b == unknown && a != unknown => (right, a),
+        _ => return None,
+    };
+    Some(by_symbol(ctx, subject, move |_, current, want_true| {
+        if want_true != negated { other } else { current }
+    }))
 }
 
 fn not(
