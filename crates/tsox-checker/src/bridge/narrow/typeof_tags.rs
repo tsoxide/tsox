@@ -13,6 +13,24 @@ pub(super) fn is_known_typeof_tag(tag: &str) -> bool {
 // arrays here rather than with the primitives, and a `typeof x === "object"`
 // check therefore does not remove null from x.
 pub(super) fn matches_typeof_tag(arena: &TypeArena, id: TypeId, tag: &str) -> bool {
+    // A branded primitive (`string & { __brand }`) answers as its primitive does.
+    if let Type::Intersection(parts) = arena.get(id) {
+        let primitive = parts.iter().find(|&&part| {
+            matches!(
+                arena.get(part),
+                Type::String
+                    | Type::StringLiteral(_)
+                    | Type::Number
+                    | Type::NumberLiteral(_)
+                    | Type::Boolean
+                    | Type::BooleanLiteral(_)
+                    | Type::BigInt
+            )
+        });
+        if let Some(&primitive) = primitive {
+            return matches_typeof_tag(arena, primitive, tag);
+        }
+    }
     matches!(
         (arena.get(id), tag),
         (Type::String | Type::StringLiteral(_), "string")
@@ -86,7 +104,10 @@ pub(super) fn narrow_by_typeof(
         // remove it (`{} | string[]` after an early return for objects still holds the `{}` a
         // string would be).
         let empty_object = matches!(arena.get(member), Type::Object(object)
-            if object.properties.is_empty()
+            if object
+                .properties
+                .iter()
+                .all(|p| want_match && matches!(&*p.name, "toString" | "valueOf" | "toLocaleString"))
                 && object.string_index.is_none()
                 && object.number_index.is_none());
         if empty_object && want_match && matches!(tag, "string" | "number" | "boolean" | "bigint") {

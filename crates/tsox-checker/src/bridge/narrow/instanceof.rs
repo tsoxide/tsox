@@ -24,6 +24,56 @@ pub(super) fn narrow_by_instanceof(
     let Expression::Identifier(class) = &bin.right else {
         return empty_pair();
     };
+    narrow_to_class(value, class, scoping, ctx)
+}
+
+// `x.constructor === C` (or `x["constructor"]`): where it holds, `x` is an instance of `C`. Where
+// it does not, `x` may still be one of a subclass, so that branch is left alone.
+pub(super) fn narrow_by_constructor(
+    bin: &BinaryExpression,
+    negated: bool,
+    scoping: &Scoping,
+    ctx: &mut CheckContext<'_, '_>,
+) -> Option<(NarrowState, NarrowState)> {
+    let (object, class) = [(&bin.left, &bin.right), (&bin.right, &bin.left)]
+        .into_iter()
+        .find_map(|(read, class)| {
+            let object = match read {
+                Expression::StaticMemberExpression(member)
+                    if member.property.name == "constructor" =>
+                {
+                    &member.object
+                }
+                Expression::ComputedMemberExpression(member)
+                    if matches!(&member.expression, Expression::StringLiteral(key)
+                        if key.value == "constructor") =>
+                {
+                    &member.object
+                }
+                _ => return None,
+            };
+            match (object, class) {
+                (Expression::Identifier(object), Expression::Identifier(class)) => {
+                    Some((object, class))
+                }
+                _ => None,
+            }
+        })?;
+    let (holds, _) = narrow_to_class(object, class, scoping, ctx);
+    let (_, unchanged) = empty_pair();
+    Some(if negated {
+        (unchanged, holds)
+    } else {
+        (holds, unchanged)
+    })
+}
+
+fn narrow_to_class(
+    value: &oxc_ast::ast::IdentifierReference,
+    class: &oxc_ast::ast::IdentifierReference,
+    scoping: &Scoping,
+    ctx: &mut CheckContext<'_, '_>,
+) -> (NarrowState, NarrowState) {
     let Some(symbol_id) = resolve_symbol_id(value, scoping) else {
         return empty_pair();
     };
@@ -32,7 +82,36 @@ pub(super) fn narrow_by_instanceof(
     // otherwise be read as a class the file declares.
     if matches!(&*class.name, "Object" | "Function") && resolve_symbol_id(class, scoping).is_none()
     {
-        return empty_pair();
+        // `instanceof Object` does rule the primitives out where it holds.
+        let Some(members) = current_type(ctx, symbol_id)
+            .filter(|_| &*class.name == "Object")
+            .and_then(|current| union_members(&ctx.arena, current))
+        else {
+            return empty_pair();
+        };
+        let objects: Vec<_> = members
+            .into_iter()
+            .filter(|&member| {
+                !matches!(
+                    ctx.arena.get(member),
+                    Type::String
+                        | Type::StringLiteral(_)
+                        | Type::Number
+                        | Type::NumberLiteral(_)
+                        | Type::Boolean
+                        | Type::BooleanLiteral(_)
+                        | Type::BigInt
+                        | Type::Null
+                        | Type::Undefined
+                )
+            })
+            .collect();
+        if objects.is_empty() {
+            return empty_pair();
+        }
+        let holds = ctx.arena.alloc_union(objects);
+        let (_, unchanged) = empty_pair();
+        return (NarrowState::from_single(symbol_id, holds), unchanged);
     }
     // A local binding of the name that is not a class (`function f(x, Promise: any)`) is a variable that
     // holds a constructor: it says nothing about the type, whatever a library declares under the
@@ -49,7 +128,11 @@ pub(super) fn narrow_by_instanceof(
         // A name the file binds itself (a variable holding a constructor) says nothing
         // about the type; one it does not bind may be a standard library class.
         if resolve_symbol_id(class, scoping).is_some() {
-            return empty_pair();
+            // What a variable constructs is not followed here: `any` where it holds, so no
+            // member is reported missing from the type it had.
+            let holds = ctx.arena.any();
+            let (_, unchanged) = empty_pair();
+            return (NarrowState::from_single(symbol_id, holds), unchanged);
         }
         return narrow_by_lib_instanceof(&class.name, symbol_id, ctx);
     };

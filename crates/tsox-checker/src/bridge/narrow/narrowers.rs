@@ -212,6 +212,9 @@ fn binary(
     if !is_equality {
         return Some(empty_pair());
     }
+    if let Some(pair) = narrow_by_constructor(bin, negated, scoping, ctx) {
+        return Some(pair);
+    }
     Some(equality::narrow_equality(bin, negated, scoping, ctx))
 }
 
