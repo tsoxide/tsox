@@ -433,8 +433,17 @@ fn infer_expression_type_inner(
         // Cost: a template with no interpolation and a bad escape (no cooked text)
         // falls back to string.
         Expression::TemplateLiteral(template) => {
-            for inner in &template.expressions {
-                infer_expression_type(inner, scoping, ctx);
+            let parts: Vec<TypeId> = template
+                .expressions
+                .iter()
+                .map(|inner| infer_expression_type(inner, scoping, ctx))
+                .collect();
+            // `\`${"s"}\`` where a literal is expected is the literal it spells.
+            if !parts.is_empty()
+                && expected.is_some_and(|context| wants_string_literal(context, ctx))
+                && let Some(folded) = fold_template(template, &parts, ctx)
+            {
+                return ctx.arena.alloc(Type::StringLiteral(folded));
             }
             if template.expressions.is_empty()
                 && let Some(only) = template.quasis.first()
@@ -874,4 +883,33 @@ fn has_jsx_factory_pragma(source: &str) -> bool {
         }
         false
     })
+}
+
+fn wants_string_literal(context: TypeId, ctx: &CheckContext<'_, '_>) -> bool {
+    match ctx.arena.get(context) {
+        Type::StringLiteral(_) => true,
+        Type::Union(members) => members
+            .iter()
+            .any(|&m| matches!(ctx.arena.get(m), Type::StringLiteral(_))),
+        _ => false,
+    }
+}
+
+// The string a template spells when every interpolation is a string literal.
+fn fold_template(
+    template: &oxc_ast::ast::TemplateLiteral,
+    parts: &[TypeId],
+    ctx: &CheckContext<'_, '_>,
+) -> Option<String> {
+    let mut out = String::new();
+    for (index, quasi) in template.quasis.iter().enumerate() {
+        out.push_str(quasi.value.cooked.as_ref()?);
+        if let Some(&part) = parts.get(index) {
+            let Type::StringLiteral(text) = ctx.arena.get(part) else {
+                return None;
+            };
+            out.push_str(text);
+        }
+    }
+    Some(out)
 }
