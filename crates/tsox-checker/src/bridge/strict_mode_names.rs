@@ -118,7 +118,7 @@ impl Walker<'_, '_, '_> {
             && self.function_depth == 0
             && self.ambient_depth == 0
             // tsc is silent on a name spelled with escapes.
-            && span.size() as usize == name.len()
+            && !(self.ctx.source_text.get(span.start as usize..)).is_some_and(|text| text.starts_with('\\'))
         {
             self.ctx
                 .error(messages::await_reserved_at_module_top(), span);
