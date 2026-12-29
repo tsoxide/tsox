@@ -233,6 +233,23 @@ pub(super) fn items_in<'a>(statements: &'a [Statement<'a>]) -> Vec<(TopLevelItem
 pub fn declare_top_level<'ast>(program: &'ast Program<'ast>, ctx: &mut CheckContext<'ast, '_>) {
     let items = items_in(&program.body);
     declare_types(&items, ctx);
+    // `import I = N.Ifc` is not read yet. As a type it is `any`, so that a declaration
+    // naming it is still built: a module augmentation was otherwise lost whole.
+    for statement in &program.body {
+        if let Statement::TSImportEqualsDeclaration(alias) = statement
+            && matches!(
+                alias.module_reference,
+                oxc_ast::ast::TSModuleReference::QualifiedName(_)
+            )
+            && matches!(
+                ctx.namespace.resolve(&alias.id.name, &mut ctx.arena),
+                crate::namespace::Resolution::NotFound
+            )
+        {
+            let any = ctx.arena.any();
+            ctx.namespace.insert_resolved(&alias.id.name, any);
+        }
+    }
     super::imports::merge_own_global_interfaces(program, ctx);
     super::ambient_checks::check(program, ctx);
     super::decorators::check(program, ctx);

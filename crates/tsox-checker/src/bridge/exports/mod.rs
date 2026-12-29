@@ -807,6 +807,17 @@ fn collect_ambient<'ast>(
             let key = ModuleKey::ambient_child(&name, module_key, 0);
             ctx.namespace
                 .push_scope(&super::declare::module_scope(&name));
+            // What the outer block imports is not bound here. Read as `any`, so that a
+            // member naming it does not lose the whole augmentation.
+            for statement in &body.body {
+                let Statement::ImportDeclaration(import) = statement else {
+                    continue;
+                };
+                for specifier in import.specifiers.iter().flatten() {
+                    let any = ctx.arena.any();
+                    ctx.namespace.insert_resolved(&specifier.local().name, any);
+                }
+            }
             let table = collect_in(&nested_body.body, true, true, scoping, ctx, key);
             ctx.namespace.pop_scope();
             augmentations.push((name, table));
