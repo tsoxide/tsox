@@ -795,6 +795,22 @@ fn collect_ambient<'ast>(
             ctx,
             module_key,
         );
+        // `module "x"` written inside an ambient block augments `x`.
+        for inner in body.body.iter().filter(|_| !is_module) {
+            let Statement::TSExternalModuleDeclaration(nested) = inner else {
+                continue;
+            };
+            let Some(nested_body) = &nested.body else {
+                continue;
+            };
+            let name = nested.id.value.to_string();
+            let key = ModuleKey::ambient_child(&name, module_key, 0);
+            ctx.namespace
+                .push_scope(&super::declare::module_scope(&name));
+            let table = collect_in(&nested_body.body, true, true, scoping, ctx, key);
+            ctx.namespace.pop_scope();
+            augmentations.push((name, table));
+        }
         ctx.namespace.pop_scope();
         if is_module {
             augmentations.push((specifier, table));
