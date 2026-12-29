@@ -491,6 +491,16 @@ fn bind_array_pattern(
         {
             (ctx.arena.any(), false)
         }
+        // A union of arrays and tuples is iterable (`options || []`), and so is a type
+        // parameter whose constraint is one. Their elements are not worked out here.
+        Type::Union(members)
+            if members.iter().all(|&m| is_array_like(&ctx.arena, m)) =>
+        {
+            (ctx.arena.any(), false)
+        }
+        Type::GenericParameter(_, _, Some(bound)) if is_array_like(&ctx.arena, *bound) => {
+            (ctx.arena.any(), false)
+        }
         // Problem: `var [a, [b]] = [1, ["x"]]` reported TS2488 on the inner pattern. With no
         // tuple type, the literal is `(number | string[])[]`, so the inner pattern's source
         // is a union with `number` in it; tsc has `[number, string[]]` and sees the array.
@@ -627,4 +637,12 @@ fn report_missing_index_signature(
         key_expression.span(),
     );
     true
+}
+
+fn is_array_like(arena: &crate::arena::TypeArena, id: TypeId) -> bool {
+    match arena.get(id) {
+        Type::Array(_) | Type::Tuple(_) | Type::Variadic(_) | Type::Never => true,
+        Type::Union(members) => members.iter().all(|&m| is_array_like(arena, m)),
+        _ => false,
+    }
 }

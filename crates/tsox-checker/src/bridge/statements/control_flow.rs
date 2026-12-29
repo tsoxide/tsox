@@ -264,8 +264,12 @@ pub(super) fn check_try_statement(
     check_block_statements(&try_stmt.block.body, scoping, ctx);
     if let Some(handler) = &try_stmt.handler {
         if let Some(param) = &handler.param {
+            // `catch (e: any)` says which; the two are the only annotations allowed.
+            let written = param.type_annotation.as_ref().map(|a| &a.type_annotation);
             let catch_type =
-                if ctx.option(crate::check_options::OptionField::UseUnknownInCatchVariables) {
+                if matches!(written, Some(oxc_ast::ast::TSType::TSAnyKeyword(_))) {
+                    ctx.arena.any()
+                } else if ctx.option(crate::check_options::OptionField::UseUnknownInCatchVariables) {
                     ctx.arena.unknown()
                 } else {
                     ctx.arena.any()
