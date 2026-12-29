@@ -1372,16 +1372,11 @@ fn check_callable(
 
     // A generic function passed as an argument keeps its own type parameters to itself:
     // one that leaked into a binding (`T = U` from `<U>(x: U) => ''`) is no candidate.
-    let arguments_own: Vec<_> = arg_types
-        .iter()
-        .flatten()
-        .filter_map(|&argument| match ctx.arena.get(argument) {
-            Type::Function(function) => Some(function.type_params.iter().map(|p| p.id)),
-            _ => None,
-        })
-        .flatten()
-        .filter(|id| !function_type.type_params.iter().any(|p| p.id == *id))
-        .collect();
+    let mut arguments_own = Vec::new();
+    for &argument in arg_types.iter().flatten() {
+        generic_function_params(&ctx.arena, argument, 3, &mut arguments_own);
+    }
+    arguments_own.retain(|id| !function_type.type_params.iter().any(|p| p.id == *id));
     if !arguments_own.is_empty() {
         for (_, bound) in &mut bindings {
             if GenericSolver::mentions_any_param(&ctx.arena, *bound, &arguments_own) {
@@ -1686,4 +1681,29 @@ fn instantiate_generic_argument(
         return arg_type;
     }
     ctx.instantiate_for_message(arg_type, contextual)
+}
+
+// The type parameters of the generic functions in a type, looking `depth` levels into what
+// an object holds and a function returns (`wrap(<T>(x: T) => x)`, `() => ({ f: id })`).
+fn generic_function_params(
+    arena: &crate::arena::TypeArena,
+    id: TypeId,
+    depth: u8,
+    out: &mut Vec<crate::types::TypeParameterId>,
+) {
+    let Some(depth) = depth.checked_sub(1) else {
+        return;
+    };
+    match arena.get(id) {
+        Type::Function(function) => {
+            out.extend(function.type_params.iter().map(|p| p.id));
+            generic_function_params(arena, function.return_type, depth, out);
+        }
+        Type::Object(object) => {
+            for property in object.properties.iter() {
+                generic_function_params(arena, property.type_id, depth, out);
+            }
+        }
+        _ => {}
+    }
 }

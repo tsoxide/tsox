@@ -935,7 +935,10 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
         // A generic target's own parameters stay opaque: the source is instantiated with
         // them, as tsc does (`<S extends X[]>(x: S)` against `<T extends X>(x: T[])`).
         if from.type_params.is_empty()
-            || to.type_params.iter().any(|p| from.type_params.iter().any(|own| own.id == p.id))
+            || to
+                .type_params
+                .iter()
+                .any(|p| from.type_params.iter().any(|own| own.id == p.id))
         {
             return source;
         }
