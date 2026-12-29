@@ -979,14 +979,20 @@ pub(super) fn infer_type_param_bindings_uncached(
             let remainder = if remaining.len() == 1 {
                 remaining[0]
             } else {
-                arena.alloc_union(remaining)
+                arena.alloc_union(remaining.clone())
             };
+            // `U | Foo<U>` against `V | Foo<V>`: the `Foo` of the argument is read through
+            // `Foo<U>`, and only what is left goes to the bare `U`.
+            let unmatched = unmatched_by_instances(arena, &param_members, &remaining);
             for &member in &param_members {
                 if contains_type_param(arena, member) {
+                    let Some(share) = share_of(arena, member, remainder, unmatched) else {
+                        continue;
+                    };
                     infer_type_param_bindings_inner(
                         arena,
                         member,
-                        remainder,
+                        share,
                         bindings,
                         locked,
                         cache,
@@ -1440,12 +1446,18 @@ pub(super) fn collect_inference_candidates_inner(
             let remainder = if remaining.len() == 1 {
                 remaining[0]
             } else {
-                arena.alloc_union(remaining)
+                arena.alloc_union(remaining.clone())
             };
+            // `U | Foo<U>` against `V | Foo<V>`: the `Foo` of the argument is read through
+            // `Foo<U>`, and only what is left goes to the bare `U`.
+            let unmatched = unmatched_by_instances(arena, &param_members, &remaining);
             for member in param_members {
                 if contains_type_param(arena, member) {
+                    let Some(share) = share_of(arena, member, remainder, unmatched) else {
+                        continue;
+                    };
                     collect_inference_candidates_inner(
-                        arena, member, remainder, locked, variance, top_level, out, cache, seen,
+                        arena, member, share, locked, variance, top_level, out, cache, seen,
                     );
                 }
             }
@@ -1600,4 +1612,67 @@ pub(super) fn variadic_split(
     }
     let middle = arena.alloc_tuple(arg[at..arg.len() - after].to_vec());
     Some((pairs, (spread.type_id, middle)))
+}
+
+// The argument members that no `Foo<...>` member of the parameter accounts for, as one type;
+// `None` when they are all accounted for.
+fn unmatched_by_instances(
+    arena: &mut TypeArena,
+    param_members: &[TypeId],
+    arg_members: &[TypeId],
+) -> Option<TypeId> {
+    let shapes: Vec<_> = param_members
+        .iter()
+        .filter_map(|&m| instance_shape(arena, m))
+        .collect();
+    let rest: Vec<TypeId> = arg_members
+        .iter()
+        .copied()
+        .filter(|&m| instance_shape(arena, m).is_none_or(|shape| !shapes.contains(&shape)))
+        .collect();
+    match rest.len() {
+        0 => None,
+        1 => Some(rest[0]),
+        _ => Some(arena.alloc_union(rest)),
+    }
+}
+
+// What tells one generic declaration's instances apart: its slot, or for an instance already
+// written out, the names of its members.
+fn instance_shape(
+    arena: &TypeArena,
+    id: TypeId,
+) -> Option<(Option<crate::arena::DeclSlot>, Vec<std::sync::Arc<str>>)> {
+    match arena.get(id) {
+        Type::App(slot, _, _) => Some((Some(*slot), Vec::new())),
+        Type::Named(_, body) => instance_shape(arena, *body),
+        Type::Ref(_) => arena
+            .decl_parts(id)
+            .and_then(|(_, body)| instance_shape(arena, body)),
+        Type::Object(object) if !object.properties.is_empty() => {
+            let mut names: Vec<std::sync::Arc<str>> = object
+                .properties
+                .iter()
+                .map(|p| p.name.to_string().into())
+                .collect();
+            names.sort();
+            Some((None, names))
+        }
+        _ => None,
+    }
+}
+
+// What a parameter member is inferred from: a bare type parameter takes only what the
+// `Foo<...>` members leave over.
+fn share_of(
+    arena: &TypeArena,
+    member: TypeId,
+    remainder: TypeId,
+    unmatched: Option<TypeId>,
+) -> Option<TypeId> {
+    if matches!(arena.get(member), Type::GenericParameter(..)) {
+        unmatched
+    } else {
+        Some(remainder)
+    }
 }
