@@ -476,6 +476,11 @@ pub(super) fn infer_member_access_type_with_optional(
     span: Span,
     ctx: &mut CheckContext<'_, '_>,
 ) -> TypeId {
+    // tsc's report for `a.b` on `unknown` is TS18046, never a missing property. Here it is
+    // mostly an inference that found nothing. (Destructuring `unknown` is reported.)
+    if object_type == ctx.arena.unknown() {
+        return ctx.arena.error();
+    }
     if !optional {
         return infer_member_access_type(object_type, property_name, span, ctx);
     }

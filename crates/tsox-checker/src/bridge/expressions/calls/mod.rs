@@ -319,8 +319,12 @@ fn member_callee(
     let object_type = infer_expression_type(&member.object, scoping, ctx);
     let (object_type, _) =
         super::members::strip_nullish_object(&member.object, object_type, member.optional, ctx);
-    let property_type =
-        infer_member_access_type(object_type, &member.property.name, member.span(), ctx);
+    // As in any other member access: no missing property on `unknown`.
+    let property_type = if object_type == ctx.arena.unknown() {
+        ctx.arena.error()
+    } else {
+        infer_member_access_type(object_type, &member.property.name, member.span(), ctx)
+    };
     super::super::probe::offer(ctx, member.span(), property_type);
     (property_type, member.property.name.to_string())
 }

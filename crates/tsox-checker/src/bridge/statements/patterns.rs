@@ -493,9 +493,7 @@ fn bind_array_pattern(
         }
         // A union of arrays and tuples is iterable (`options || []`), and so is a type
         // parameter whose constraint is one. Their elements are not worked out here.
-        Type::Union(members)
-            if members.iter().all(|&m| is_array_like(&ctx.arena, m)) =>
-        {
+        Type::Union(members) if members.iter().all(|&m| is_array_like(&ctx.arena, m)) => {
             (ctx.arena.any(), false)
         }
         Type::GenericParameter(_, _, Some(bound)) if is_array_like(&ctx.arena, *bound) => {
