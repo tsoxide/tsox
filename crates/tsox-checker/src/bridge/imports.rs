@@ -1084,6 +1084,15 @@ fn report_missing_name<'ast>(
     let message = if name == "default" {
         // tsc names a file module by its path without the extension.
         let named = source.resolved_path(specifier);
+        // A declaration file may describe a CommonJS module, whose whole export object a
+        // default import reads.
+        if named.as_deref().is_some_and(|path| {
+            [".d.ts", ".d.mts", ".d.cts"]
+                .iter()
+                .any(|extension| path.ends_with(extension))
+        }) {
+            return;
+        }
         messages::no_default_export(named.as_deref().map_or(specifier, without_extension))
     } else {
         messages::no_exported_member(specifier, name)

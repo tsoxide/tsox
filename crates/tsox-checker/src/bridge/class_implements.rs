@@ -845,6 +845,10 @@ fn report_missing_overrides<'ast>(
     ctx: &mut CheckContext<'ast, '_>,
 ) {
     use oxc_ast::ast::{ClassElement, MethodDefinitionKind};
+    // An ambient class only describes members; nothing in it overrides.
+    if class.declare {
+        return;
+    }
     let crate::types::Type::Object(base_object) = ctx.arena.get(base) else {
         return;
     };
@@ -857,7 +861,9 @@ fn report_missing_overrides<'ast>(
     let base_shown = crate::type_display::display_type(&ctx.arena, base);
     for element in &class.body.body {
         let (key, is_static, has_override, skip) = match element {
-            ClassElement::PropertyDefinition(p) => (&p.key, p.r#static, p.r#override, false),
+            ClassElement::PropertyDefinition(p) => {
+                (&p.key, p.r#static, p.r#override, p.declare)
+            }
             ClassElement::MethodDefinition(m) => (
                 &m.key,
                 m.r#static,

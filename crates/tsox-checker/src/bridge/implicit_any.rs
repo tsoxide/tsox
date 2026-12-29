@@ -297,6 +297,11 @@ impl<'a> Visit<'a> for Walker<'_, '_, '_> {
         let mut last_ctor_sig_span: Option<Span> = None;
         let mut has_ctor_impl = false;
         for element in &class.body.body {
+            if let oxc_ast::ast::ClassElement::StaticBlock(block) = element {
+                for statement in &block.body {
+                    assigned.visit_statement(statement);
+                }
+            }
             if let oxc_ast::ast::ClassElement::MethodDefinition(method) = element
                 && method.kind == MethodDefinitionKind::Constructor
             {
@@ -631,7 +636,8 @@ impl<'a> Visit<'a> for Walker<'_, '_, '_> {
 
     fn visit_property_definition(&mut self, property: &PropertyDefinition<'a>) {
         let exempt = self.ambient > 0
-            && property.accessibility == Some(oxc_ast::ast::TSAccessibility::Private);
+            && (property.accessibility == Some(oxc_ast::ast::TSAccessibility::Private)
+                || matches!(property.key, PropertyKey::PrivateIdentifier(_)));
         if !exempt
             && property.type_annotation.is_none()
             && property.value.is_none()
@@ -742,6 +748,11 @@ impl<'a> Visit<'a> for ThisAssignments {
                 if matches!(member.object, Expression::ThisExpression(_)) =>
             {
                 self.names.insert(member.property.name.to_string());
+            }
+            AssignmentTarget::PrivateFieldExpression(member)
+                if matches!(member.object, Expression::ThisExpression(_)) =>
+            {
+                self.names.insert(format!("#{}", member.field.name));
             }
             AssignmentTarget::ComputedMemberExpression(member)
                 if matches!(member.object, Expression::ThisExpression(_)) =>
