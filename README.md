@@ -73,10 +73,10 @@ of what `tsc` says:
 <!-- corpus-status:start -->
 | | |
 | --- | --- |
-| Tests where tsox and tsc agree exactly | **7,612 of 12,139** (62.7%) |
-| Lines with a diagnostic from either side | 40,825, of which 24,326 agree |
-| Gaps (tsc reports, tsox misses) | 11,454 lines; most often TS2322 (1111), TS7006 (610), TS7026 (603), TS1005 (577), TS2339 (538) |
-| False positives (tsox reports, tsc does not) | 1,496 lines; most often TS2322 (535), TS2339 (264), TS2345 (231), TS18048 (49), TS2349 (28) |
+| Tests where tsox and tsc agree exactly | **7,646 of 12,139** (63.0%) |
+| Lines with a diagnostic from either side | 40,694, of which 24,339 agree |
+| Gaps (tsc reports, tsox misses) | 11,489 lines; most often TS2322 (1128), TS7006 (610), TS7026 (603), TS1005 (577), TS2339 (539) |
+| False positives (tsox reports, tsc does not) | 1,365 lines; most often TS2322 (507), TS2339 (252), TS2345 (204), TS18048 (36), TS2349 (27) |
 | Corpus | TypeScript v6.0.3, recorded in `tests/corpus/typescript-6.0.3` |
 <!-- corpus-status:end -->
 
