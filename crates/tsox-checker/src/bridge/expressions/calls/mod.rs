@@ -1370,6 +1370,28 @@ fn check_callable(
     }
     let mut bindings = inference.finish(&mut ctx.arena, &mut ctx.relation_cache);
 
+    // A generic function passed as an argument keeps its own type parameters to itself:
+    // one that leaked into a binding (`T = U` from `<U>(x: U) => ''`) is no candidate.
+    let arguments_own: Vec<_> = arg_types
+        .iter()
+        .flatten()
+        .filter_map(|&argument| match ctx.arena.get(argument) {
+            Type::Function(function) => Some(function.type_params.iter().map(|p| p.id)),
+            _ => None,
+        })
+        .flatten()
+        .filter(|id| !function_type.type_params.iter().any(|p| p.id == *id))
+        .collect();
+    if !arguments_own.is_empty() {
+        for (_, bound) in &mut bindings {
+            if GenericSolver::mentions_any_param(&ctx.arena, *bound, &arguments_own) {
+                // tsc would generalise the result over them (higher-order inference), which
+                // is not done here: `any` keeps the call from reporting on a guess.
+                *bound = ctx.arena.any();
+            }
+        }
+    }
+
     // Defaults are consulted only after argument inference: an inferred candidate wins,
     // an explicit argument is already locked, and a parameter with no candidate receives
     // its default. Processing in declaration order lets `<T, U = T>` substitute T before
