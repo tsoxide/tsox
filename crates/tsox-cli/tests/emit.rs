@@ -91,3 +91,28 @@ fn declarations_take_inferred_types_from_the_check() {
     assert!(dts.contains("twice(n: number): number"), "{dts}");
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn declarations_name_types_from_other_modules() {
+    let (code, root) = run(
+        "named",
+        r#""declaration":true,"outDir":"out","rootDir":"src""#,
+        "import { make } from \"./b\";\nexport function one() { return make(); }\n",
+    );
+    let _ = code;
+    fs::write(
+        root.join("src/b.ts"),
+        "export interface U { n: number }\nexport function make(): U { return { n: 1 }; }\n",
+    )
+    .unwrap();
+    let status = Command::new(env!("CARGO_BIN_EXE_tsox"))
+        .arg("--project")
+        .arg(root.join("tsconfig.json"))
+        .args(["--emit", "--no-lib-cache"])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let dts = read(&root, "out/a.d.ts").expect("out/a.d.ts");
+    assert!(dts.contains("one(): import(\"./b\").U"), "{dts}");
+    let _ = fs::remove_dir_all(root);
+}

@@ -78,14 +78,11 @@ fn annotated(source: &str, file_name: &str, inferred: &HashMap<String, String>) 
         match declaration_of(statement) {
             Some(Declaration::FunctionDeclaration(f)) => {
                 let Some(id) = &f.id else { continue };
-                if f.return_type.is_some()
-                    || f.generator
-                    || f.r#async
-                    || overloaded.contains(id.name.as_str())
-                {
+                if f.return_type.is_some() || f.generator || overloaded.contains(id.name.as_str()) {
                     continue;
                 }
-                if let Some(ty) = inferred.get(id.name.as_str()) {
+                let fits = |ty: &&String| !f.r#async || ty.starts_with("Promise<");
+                if let Some(ty) = inferred.get(id.name.as_str()).filter(fits) {
                     insertions.push((f.params.span.end as usize, format!(": {ty}")));
                 }
             }

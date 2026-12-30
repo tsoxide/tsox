@@ -223,6 +223,8 @@ pub fn emit_js(
 
 mod declarations;
 pub use declarations::emit_dts;
+mod facts;
+pub use facts::{ModuleFacts, module_facts};
 mod helper_table;
 mod helpers;
 mod model_pass;

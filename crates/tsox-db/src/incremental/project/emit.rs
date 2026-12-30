@@ -3,9 +3,10 @@
 // Picked: one query per file, on the same inputs as the check, and a driver that asks it for
 // each source of the graph. The check's report is read only for a file that declares a
 // `const enum`, so every other file's output depends on its own text alone.
-// Cost: the output is a strip of the types: no downlevel to an older `target`, no CommonJS
-// from `import`, and no declaration files.
+// Cost: a declaration file is printed only when every export's type is written or can be named
+// exactly; there are no declaration maps.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -15,13 +16,14 @@ use tsox_model::SemanticModel;
 
 use super::{Bundle, FileRef, IncrementalProject, ProjectInput, SccKey, check_scc, file_report};
 use crate::incremental::IncrementalDb;
-use crate::keys::DeclKind;
 use crate::keys::ModuleKey;
 use crate::module_resolution::{Json, package_json_type_is_module};
-use crate::portable::{PNode, PortableDecl};
 use crate::types::FileId;
 use tsox_base::host::Host;
-use tsox_base::stable_hash::Prim;
+
+#[path = "emit_types.rs"]
+mod types_text;
+use types_text::Printer;
 
 /// The options that change what a file prints to.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -33,6 +35,7 @@ pub struct EmitSettings {
     pub legacy_decorators: bool,
     pub decorator_metadata: bool,
     pub assign_class_fields: bool,
+    pub js_extensions: bool,
 }
 
 #[salsa::interned(debug)]
@@ -84,6 +87,7 @@ fn emit_declarations<'db>(
     db: &'db dyn IncrementalDb,
     project: ProjectInput,
     file: FileRef<'db>,
+    key: EmitKey<'db>,
 ) -> Option<Arc<Result<String, String>>> {
     let _timer = db.metrics().time("emit_declarations");
     db.note("emit_declarations");
@@ -93,106 +97,35 @@ fn emit_declarations<'db>(
     let mut printed = emit_dts(&text, &name, &HashMap::new());
     if printed.is_err() {
         let unit = *bundle.file_scc.get(id.index() as usize)?;
-        let key = SccKey::new(db, bundle.sccs[unit].key, file.env(db));
-        let output = check_scc(db, project, key);
+        let scc = SccKey::new(db, bundle.sccs[unit].key, file.env(db));
+        let output = check_scc(db, project, scc);
+        // An enum member's type reads as its value here, so check whether the enum is in scope.
+        let enums = bundle.sccs[unit]
+            .dependencies
+            .iter()
+            .chain([&unit])
+            .flat_map(|&u| bundle.graph.sccs()[u].iter().copied())
+            .filter(|&member| !bundle.graph.is_dependency_declaration(member))
+            .filter_map(|member| bundle.text(db, member))
+            .any(|source| source.contains("enum "));
+        let printer = Printer {
+            db,
+            bundle: &bundle,
+            file: id,
+            extensions: key.settings(db).js_extensions,
+            enums,
+            facts: RefCell::default(),
+        };
         let inferred: HashMap<String, String> = output
             .shared
             .iter()
             .filter(|(owner, _)| *owner == id)
             .flat_map(|(_, exports)| exports.decls.iter())
-            .filter_map(|decl| Some((decl.name.to_string(), inferred_type(decl)?)))
+            .filter_map(|decl| Some((decl.name.to_string(), printer.inferred(decl)?)))
             .collect();
         printed = emit_dts(&text, &name, &inferred);
     }
     Some(Arc::new(printed.map_err(|error| error.to_string())))
-}
-
-// What an annotation on the declaration would say: the variable's type, or what the function
-// returns.
-fn inferred_type(decl: &PortableDecl) -> Option<String> {
-    let nodes = &decl.body.nodes;
-    let root = nodes.get(decl.body.root as usize)?;
-    match root {
-        PNode::Function {
-            ret,
-            is_untyped: false,
-            construct: false,
-            ..
-        } if decl.kind == DeclKind::Function => print_type(nodes, *ret, 0),
-        _ if decl.kind == DeclKind::Var => print_type(nodes, decl.body.root, 0),
-        _ => None,
-    }
-}
-
-// A type that names nothing, as source text. `None` for anything else, including `any`: the
-// checker says `any` where it gave up, and a declaration file must not copy that.
-fn print_type(nodes: &[PNode], at: u32, depth: u32) -> Option<String> {
-    if depth > 8 {
-        return None;
-    }
-    let inner = |at: u32| print_type(nodes, at, depth + 1);
-    Some(match nodes.get(at as usize)? {
-        PNode::Prim(prim) => match prim {
-            Prim::Number => "number",
-            Prim::String => "string",
-            Prim::Boolean => "boolean",
-            Prim::Null => "null",
-            Prim::Undefined => "undefined",
-            Prim::Unknown => "unknown",
-            Prim::Never => "never",
-            Prim::Void => "void",
-            Prim::BigInt => "bigint",
-            Prim::NonPrimitive => "object",
-            Prim::Any | Prim::Error => return None,
-        }
-        .to_owned(),
-        PNode::StrLit(value) => format!("{value:?}"),
-        PNode::NumLit(bits) => {
-            let value = f64::from_bits(*bits);
-            if !value.is_finite() {
-                return None;
-            }
-            value.to_string()
-        }
-        PNode::BoolLit(value) => value.to_string(),
-        PNode::Array(element) => {
-            let element_type = inner(*element)?;
-            match nodes.get(*element as usize)? {
-                PNode::Union(..) => format!("({element_type})[]"),
-                _ => format!("{element_type}[]"),
-            }
-        }
-        PNode::Union(members, _) => members
-            .iter()
-            .map(|m| inner(*m))
-            .collect::<Option<Vec<_>>>()?
-            .join(" | "),
-        PNode::Object { props, flags: 0 } => {
-            let mut out = String::from("{ ");
-            let mut written: Vec<_> = props.iter().collect();
-            written.sort_by_key(|prop| prop.order.0);
-            for prop in written {
-                if prop.is_method || prop.modifiers != Default::default() {
-                    return None;
-                }
-                let optional = if prop.optional { "?" } else { "" };
-                let name = &*prop.name;
-                let plain = name.starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '$')
-                    && name
-                        .chars()
-                        .all(|c| c.is_alphanumeric() || c == '_' || c == '$');
-                let name = if plain {
-                    name.to_owned()
-                } else {
-                    format!("{name:?}")
-                };
-                out.push_str(&format!("{name}{optional}: {}; ", inner(prop.ty)?));
-            }
-            out.push('}');
-            out
-        }
-        _ => return None,
-    })
 }
 
 /// One output file, to be written.
@@ -269,6 +202,7 @@ impl IncrementalProject {
             decorator_metadata: flag("emitDecoratorMetadata") == Some(true),
             assign_class_fields: !flag("useDefineForClassFields").unwrap_or(!old_target),
             target,
+            js_extensions: matches!(module.as_str(), "node16" | "node18" | "node20" | "nodenext"),
         };
         let out_dir = config.and_then(|c| c.out_dir()).map(Path::to_path_buf);
         let declarations = flag("declaration") == Some(true) || flag("composite") == Some(true);
@@ -299,7 +233,8 @@ impl IncrementalProject {
                     Some("cts") => "d.cts",
                     _ => "d.ts",
                 };
-                match emit_declarations(db, self.project, file).as_deref() {
+                let key = EmitKey::new(db, settings.clone());
+                match emit_declarations(db, self.project, file, key).as_deref() {
                     Some(Ok(code)) => match placed(source, &declaration_dir, &root_dir) {
                         Some(path) => result.files.push(Emitted {
                             source: source.to_path_buf(),
