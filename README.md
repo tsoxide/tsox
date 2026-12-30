@@ -116,11 +116,11 @@ a [Zed extension](editors/zed) start it for you; any editor that can launch `tso
 **JavaScript and the browser**
 
 ```js
-import init, { TsoxChecker } from "tsox";
+import init, { TsoxProject } from "tsox";
 await init();
-const checker = new TsoxChecker();
-console.log(checker.checkSource("let a: string = 1;", "a.ts"));
-// [{ severity: "Error", message: "Type 'number' is not assignable to type 'string'.", ... }]
+const project = new TsoxProject({ "/project/a.ts": "let a: string = 1;" });
+console.log(project.diagnostics("/project/a.ts"));
+// [{ severity: "Error", message: "Type 'number' is not assignable to type 'string'.", file_name: "/project/a.ts", ... }]
 ```
 
 More in the [guide](https://tsoxide.github.io/tsox/guide/install).

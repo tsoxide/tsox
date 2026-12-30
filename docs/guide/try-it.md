@@ -44,7 +44,7 @@ Windows may warn about an unsigned program the first time: **More info → Run a
 ```sh
 mkdir try-tsox && cd try-tsox && npm init -y
 npm install /path/to/tsox-0.1.0.tgz
-node -e 'const {TsoxChecker}=require("tsox"); console.log(new TsoxChecker().checkSource("let a: string = 1;","a.ts"))'
+node -e 'const {TsoxProject}=require("tsox"); console.log(new TsoxProject({"/project/a.ts":"let a: string = 1;"}).diagnostics("/project/a.ts"))'
 ```
 
 It prints one diagnostic, `Type 'number' is not assignable to type 'string'.`, at line 1,

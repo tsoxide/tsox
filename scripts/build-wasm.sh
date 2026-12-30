@@ -15,6 +15,16 @@ if [ "$want" != "$have" ]; then
   exit 1
 fi
 
+# The build id names this build for the library cache (see crates/tsox-wasm/src/library_cache.rs):
+# the commit and the content of every Rust source and manifest, committed or not (docs do not count). A tree with no git history
+# gets none, and the host must then name its own fingerprint.
+if commit=$(git rev-parse HEAD 2>/dev/null); then
+  build_id=$({ echo "$commit"; git ls-files -c -o --exclude-standard -- '*.rs' Cargo.toml Cargo.lock | sort | xargs -r sha256sum 2>/dev/null; } | sha256sum | cut -c1-32)
+else
+  build_id=""
+fi
+export TSOX_WASM_BUILD_ID="$build_id"
+
 cargo build --profile wasm-release -p tsox-wasm --target wasm32-unknown-unknown
 wasm=target/wasm32-unknown-unknown/wasm-release/tsox_wasm.wasm
 rm -rf npm/tsox/node npm/tsox/web

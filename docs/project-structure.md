@@ -26,7 +26,7 @@ crates/
 ├── tsox-ir/               # a typed mid-level IR skeleton; nothing lowers into it yet
 ├── tsox-cli/              # the `tsox` command line (binary `tsox`) and its integration tests
 ├── tsox-lsp/              # the language server (`tsox-lsp`)
-├── tsox-wasm/             # the browser front end (wasm-bindgen): `TsoxChecker`
+├── tsox-wasm/             # the browser front end (wasm-bindgen): `TsoxProject`
 ├── tsox-emit/             # JavaScript emit over Oxc; reads the model for import elision
 └── tsox-xtask/            # the `harness` and `compare-tsc` binaries, and `cargo xtask`
 

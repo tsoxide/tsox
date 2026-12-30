@@ -1,9 +1,10 @@
 export type Severity = "Error" | "Warning";
 
-/** One problem found in the checked source. Lines and columns are one-based; columns count UTF-16 units. */
+/** One problem found in a project file. Lines and columns are one-based; columns count UTF-16 units. */
 export interface Diagnostic {
   severity: Severity;
   message: string;
+  /** The file the problem is in, as the project keys it: an absolute path such as `/project/a.ts`. */
   file_name: string;
   start_line: number;
   start_column: number;
@@ -17,34 +18,8 @@ export interface Diagnostic {
   text: string;
 }
 
-/**
- * Compiler options, with tsconfig's names. Every value is a boolean. `strict` turns on the strict
- * family unless a member is set explicitly. A name outside this list makes the constructor throw.
- */
-export interface CheckerOptions {
-  strict?: boolean;
-  noImplicitAny?: boolean;
-  strictNullChecks?: boolean;
-  strictFunctionTypes?: boolean;
-  strictBindCallApply?: boolean;
-  strictPropertyInitialization?: boolean;
-  useUnknownInCatchVariables?: boolean;
-  noUncheckedIndexedAccess?: boolean;
-  exactOptionalPropertyTypes?: boolean;
-  noImplicitOverride?: boolean;
-  noImplicitReturns?: boolean;
-  noFallthroughCasesInSwitch?: boolean;
-  noPropertyAccessFromIndexSignature?: boolean;
-  experimentalDecorators?: boolean;
-}
-
-export class TsoxChecker {
-  /** With no options the checker keeps its historical defaults. Throws a string for an unknown option name. */
-  constructor(options?: CheckerOptions);
-  /** Checks one TypeScript source text. Throws a string if it cannot be checked at all. */
-  checkSource(source: string, fileName: string): Diagnostic[];
-  free(): void;
-}
+/** Compiler options, with tsconfig's names and values. Without `compilerOptions`, tsc's own defaults apply. */
+export type CompilerOptions = Record<string, unknown>;
 
 export interface ProjectOptions {
   /** The project root, an absolute path. Default `/project`. */
@@ -52,8 +27,29 @@ export interface ProjectOptions {
   /** The path of a tsconfig inside `files`. With none, one is made from `compilerOptions`. */
   tsconfig?: string;
   /** The `compilerOptions` of a tsconfig, as an object (any tsconfig name and value). */
-  compilerOptions?: Record<string, unknown>;
+  compilerOptions?: CompilerOptions;
+  /** With `true`, every change drops the project and the next `diagnostics` call checks from nothing. */
+  cold?: boolean;
+  /** Bytes the embedder has free. It lowers the memory budget reported by `stats()`. */
+  availableMemory?: number;
+  /**
+   * The cache of checked files, which a host can keep across instances: the bundled libraries and
+   * the project's own files. A stored file is used only when every answer it relied on holds
+   * for this project. The fingerprint names the build the entries came from (default: `buildId()`);
+   * entries from another fingerprint are never read. Give `entries` from `takeLibraryEntries()`.
+   */
+  libraryCache?: { fingerprint?: string; entries?: Array<[string, Uint8Array]> };
 }
+
+/** The build this module was made from. `unversioned` when it was built without scripts/build-wasm.sh. */
+export declare function buildId(): string;
+
+/**
+ * The files this module instance checked since the last call, as `[key, bytes]` pairs. Keep
+ * them, and pass them back in `libraryCache.entries` of a later instance to skip checking those
+ * libraries again. Lives in this instance only; nothing is written to disk.
+ */
+export declare function takeLibraryEntries(): Array<[string, Uint8Array]>;
 
 /** What a project has done, so a caller can see that work follows demand. */
 export interface ProjectStats {
@@ -61,20 +57,23 @@ export interface ProjectStats {
   reads: number;
   /** Module graphs built. */
   builds: number;
-  /** Times the checker ran over a graph. */
+  /** Units the checker ran for. A unit answered from its memo is not counted. */
   checks: number;
-  /** Recorded changes applied to the files. */
-  applied: number;
-  /** Recorded changes not yet applied. */
-  pending: number;
   /** Files in the current graph, libraries included; 0 before the first check. */
   files_in_graph: number;
+  /** Estimated bytes the results hold. */
+  result_bytes: number;
+  /** The budget for those results. */
+  budget_bytes: number;
+  /** The module's linear WebAssembly memory, in bytes. It never shrinks, so this is also its peak. */
+  wasm_memory_bytes: number;
 }
 
 /**
- * A project of files held in memory, checked on demand. Nothing is read or checked until
- * `diagnostics` asks for a file, and then only that file's imports are followed. `setFile` and
- * `removeFile` only record a change; the next `diagnostics` call applies the batch.
+ * A project of files held in memory, checked incrementally. Only the files in the project are
+ * checked, and imports between them are followed. `setFile` and `removeFile` write the file map and
+ * do no work; the next `diagnostics` call refreshes the project and rechecks only what the change
+ * reaches. The first `diagnostics` call checks every file the project reaches, once.
  *
  * After any call throws a `RuntimeError` or a `RangeError` (the host's stack ran out), discard
  * the module instance: a trap leaves its stack unusable.
@@ -90,5 +89,5 @@ export class TsoxProject {
   free(): void;
 }
 
-/** Browsers and bundlers: call once, with the wasm URL or bytes, before `new TsoxChecker()`. */
+/** Browsers and bundlers: call once, with the wasm URL or bytes, before `new TsoxProject()`. */
 export default function init(module?: unknown): Promise<unknown>;

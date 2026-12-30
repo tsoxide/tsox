@@ -10,3 +10,5 @@ bash scripts/build-wasm.sh
 export TSOX_WASM="$PWD/npm/tsox/node/tsox.js"
 node crates/tsox-wasm/test/smoke.cjs
 node crates/tsox-wasm/test/limits.cjs
+node crates/tsox-wasm/test/library_cache.cjs
+node crates/tsox-wasm/test/project_cache.cjs
