@@ -116,3 +116,19 @@ fn declarations_name_types_from_other_modules() {
     assert!(dts.contains("one(): import(\"./b\").U"), "{dts}");
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn declarations_of_a_script_use_the_inferred_types() {
+    let (code, root) = run(
+        "inferred",
+        r#""declaration":true,"outDir":"out","rootDir":"src""#,
+        "function f() { return 1; }\nclass C { a = f(); m() { return \"s\"; } }\n\
+         namespace N { export var y = f(); }\n",
+    );
+    assert_eq!(code, 0);
+    let dts = read(&root, "out/a.d.ts").expect("out/a.d.ts");
+    for part in ["f(): number", "a: number", "m(): string", "var y: number"] {
+        assert!(dts.contains(part), "{dts}");
+    }
+    let _ = fs::remove_dir_all(root);
+}

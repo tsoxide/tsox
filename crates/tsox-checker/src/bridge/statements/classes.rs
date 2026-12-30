@@ -477,7 +477,7 @@ pub(super) fn check_class_declaration(
                 bind_params(&method.value.params, &method_type.params, scoping, ctx);
                 let return_scope = ctx.enter_function_return_scope(
                     Some(method_type.return_type),
-                    false,
+                    method.value.return_type.is_none(),
                     method.value.r#async,
                 );
                 let outer_narrow = std::mem::take(&mut ctx.narrow);
@@ -485,7 +485,10 @@ pub(super) fn check_class_declaration(
                     check_statement(body_stmt, scoping, ctx);
                 }
                 ctx.narrow = outer_narrow;
-                ctx.leave_return_scope(return_scope);
+                let returned = ctx.leave_return_scope(return_scope);
+                if method.value.return_type.is_none() {
+                    ctx.method_returns.insert(method.value.span.start, returned);
+                }
                 ctx.note_function_return(
                     method.value.span.start,
                     method
@@ -530,8 +533,11 @@ pub(super) fn check_class_declaration(
                     method.value.return_type.as_ref().and_then(|rt| {
                         resolve_type_annotation(rt, &mut ctx.namespace, &mut ctx.arena)
                     });
-                let return_scope =
-                    ctx.enter_function_return_scope(return_type, false, method.value.r#async);
+                let return_scope = ctx.enter_function_return_scope(
+                    return_type,
+                    method.value.return_type.is_none(),
+                    method.value.r#async,
+                );
                 // `this` inside a static method is not the instance; tsc types
                 // it as the class's constructor type, which this checker does
                 // not model. Clearing current_class_instance to None for just
@@ -562,7 +568,10 @@ pub(super) fn check_class_declaration(
                 }
                 ctx.narrow = outer_narrow;
                 ctx.current_class_instance = outer_class_instance_for_this;
-                ctx.leave_return_scope(return_scope);
+                let returned = ctx.leave_return_scope(return_scope);
+                if method.value.return_type.is_none() {
+                    ctx.method_returns.insert(method.value.span.start, returned);
+                }
                 ctx.note_function_return(
                     method.value.span.start,
                     return_type,
@@ -589,6 +598,10 @@ pub(super) fn check_class_declaration(
                 let outer_class_instance_for_this = ctx.current_class_instance.take();
                 ctx.current_class_instance = static_this;
                 let actual = infer_expression_type(initializer, scoping, ctx);
+                if prop.type_annotation.is_none() {
+                    let held = crate::types::widen(&ctx.arena, actual);
+                    ctx.method_returns.insert(prop.span.start, vec![held]);
+                }
                 ctx.current_class_instance = outer_class_instance_for_this;
                 if let Some(annotation) = &prop.type_annotation {
                     if let Some(declared) =
@@ -615,6 +628,10 @@ pub(super) fn check_class_declaration(
                     continue;
                 };
                 let actual = infer_expression_type(initializer, scoping, ctx);
+                if prop.type_annotation.is_none() {
+                    let held = crate::types::widen(&ctx.arena, actual);
+                    ctx.method_returns.insert(prop.span.start, vec![held]);
+                }
                 if let Some(annotation) = &prop.type_annotation
                     && let Some(declared) =
                         resolve_type_annotation(annotation, &mut ctx.namespace, &mut ctx.arena)

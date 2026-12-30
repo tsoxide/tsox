@@ -225,19 +225,59 @@ pub(super) fn enum_typed(
     arena: &crate::arena::TypeArena,
 ) -> Vec<(String, String)> {
     let mut found: Vec<(String, String)> = scoping
-        .iter_bindings_in(scoping.root_scope_id())
+        .symbol_ids()
         .filter_map(|symbol| {
+            let flags = scoping.symbol_flags(symbol);
+            if !flags.is_function() && !flags.is_variable() {
+                return None;
+            }
             let held = symbols.get(symbol)?;
+            // A function is annotated with what it returns, a variable with all it holds.
             let ty = match arena.get(held) {
-                crate::types::Type::Function(f) => f.return_type,
+                crate::types::Type::Function(f) if flags.is_function() => f.return_type,
                 _ => held,
             };
             let ty = arena.enum_of_member(ty).unwrap_or(ty);
-            if !arena.is_enum(ty) {
+            let text = if arena.is_enum(ty) {
+                arena.display_name(ty)?.to_owned()
+            } else {
+                crate::type_display::display_type(arena, ty)
+            };
+            // A top-level name is looked up by name, one in a namespace by where it is.
+            let key = if scoping.symbol_scope_id(symbol) == scoping.root_scope_id() {
+                scoping.symbol_name(symbol).to_owned()
+            } else {
+                format!("@{}", scoping.symbol_span(symbol).start)
+            };
+            Some((key, text))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+/// What each function and method without an annotation returns, keyed `@` and its start.
+pub(super) fn returned_types<'a>(
+    returns: impl Iterator<Item = (&'a u32, &'a [crate::arena::TypeId])>,
+    arena: &crate::arena::TypeArena,
+) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = returns
+        .filter_map(|(key, returned)| {
+            let mut parts: Vec<String> = Vec::new();
+            for &ty in returned {
+                let text = crate::type_display::display_type(arena, ty);
+                if !parts.contains(&text) {
+                    parts.push(text);
+                }
+            }
+            // A function type in a union needs parentheses, so that one is left out.
+            if parts.len() > 1 && parts.iter().any(|part| part.contains("=>")) {
                 return None;
             }
-            let name = arena.display_name(ty)?;
-            Some((scoping.symbol_name(symbol).to_owned(), name.to_owned()))
+            if parts.is_empty() {
+                parts.push("void".to_owned());
+            }
+            Some((format!("@{key}"), parts.join(" | ")))
         })
         .collect();
     found.sort();

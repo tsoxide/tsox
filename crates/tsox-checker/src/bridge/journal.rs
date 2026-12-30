@@ -35,6 +35,10 @@ impl<K: Eq + Hash + Clone, V: Clone, S: BuildHasher + Default> TrialMap<K, V, S>
         Self::default()
     }
 
+    pub fn iter(&self) -> impl Iterator<Item = (&K, &V)> {
+        self.map.iter()
+    }
+
     pub fn insert(&mut self, key: K, value: V) -> Option<V> {
         if self.trials == 0 {
             return self.map.insert(key, value);

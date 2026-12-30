@@ -10,7 +10,7 @@
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::Statement;
-use oxc_codegen::{Codegen, CodegenOptions};
+use oxc_codegen::{Codegen, CodegenOptions, IndentChar};
 use oxc_parser::Parser;
 use oxc_semantic::SemanticBuilder;
 use oxc_span::SourceType;
@@ -178,7 +178,7 @@ pub fn emit_js(
     let printed = Codegen::new()
         .with_options(CodegenOptions {
             source_map_path: options.source_map.then(|| path.to_path_buf()),
-            ..CodegenOptions::default()
+            ..layout()
         })
         .build(&program);
     let mut code = printed.code;
@@ -351,5 +351,14 @@ mod tests {
         )
         .unwrap();
         assert!(out.code.contains("E"), "{}", out.code);
+    }
+}
+
+// tsc indents by four spaces.
+pub(crate) fn layout() -> CodegenOptions {
+    CodegenOptions {
+        indent_char: IndentChar::Space,
+        indent_width: 4,
+        ..CodegenOptions::default()
     }
 }

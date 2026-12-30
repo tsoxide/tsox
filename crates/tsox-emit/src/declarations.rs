@@ -52,7 +52,10 @@ fn declarations_of(source: &str, file_name: &str) -> Result<String, EmitError> {
         messages.dedup();
         return Err(EmitError::Declaration(messages.join("; ")));
     }
-    Ok(Codegen::new().build(&built.program).code)
+    Ok(Codegen::new()
+        .with_options(crate::layout())
+        .build(&built.program)
+        .code)
 }
 
 fn annotated(source: &str, file_name: &str, inferred: &HashMap<String, String>) -> String {
@@ -60,11 +63,29 @@ fn annotated(source: &str, file_name: &str, inferred: &HashMap<String, String>) 
     let program = Parser::new(&allocator, source, source_type(file_name))
         .parse()
         .program;
-    let declarations: Vec<&Statement<'_>> = program.body.iter().collect();
+    let mut insertions: Vec<(usize, String)> = Vec::new();
+    annotate(&program.body, source, inferred, true, &mut insertions);
+    insertions.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    let mut out = source.to_owned();
+    for (at, text) in insertions {
+        out.insert_str(at, &text);
+    }
+    out
+}
+
+// The annotations one statement list lacks. A top-level name is looked up by name; anything
+// inside a namespace or a class by where it starts.
+fn annotate(
+    statements: &[Statement<'_>],
+    source: &str,
+    inferred: &HashMap<String, String>,
+    top: bool,
+    insertions: &mut Vec<(usize, String)>,
+) {
     // An overloaded function's implementation signature is not part of its type.
     let mut seen = HashSet::new();
     let mut overloaded = HashSet::new();
-    for statement in &declarations {
+    for statement in statements {
         if let Some(Declaration::FunctionDeclaration(f)) = declaration_of(statement) {
             if let Some(id) = &f.id {
                 if !seen.insert(id.name.as_str()) {
@@ -73,17 +94,50 @@ fn annotated(source: &str, file_name: &str, inferred: &HashMap<String, String>) 
             }
         }
     }
-    let mut insertions: Vec<(usize, String)> = Vec::new();
-    for statement in &declarations {
+    let look = |name: &str, at: u32| {
+        if top {
+            inferred.get(name)
+        } else {
+            inferred.get(&format!("@{at}"))
+        }
+    };
+    for statement in statements {
         match declaration_of(statement) {
             Some(Declaration::FunctionDeclaration(f)) => {
                 let Some(id) = &f.id else { continue };
-                if f.return_type.is_some() || f.generator || overloaded.contains(id.name.as_str()) {
+                if overloaded.contains(id.name.as_str()) {
                     continue;
                 }
-                let fits = |ty: &&String| !f.r#async || ty.starts_with("Promise<");
-                if let Some(ty) = inferred.get(id.name.as_str()).filter(fits) {
-                    insertions.push((f.params.span.end as usize, format!(": {ty}")));
+                let found = if top {
+                    inferred.get(id.name.as_str())
+                } else {
+                    None
+                };
+                annotate_return(f, found, inferred, insertions);
+            }
+            Some(Declaration::ClassDeclaration(class)) => {
+                for element in &class.body.body {
+                    if let ClassElement::PropertyDefinition(prop) = element {
+                        annotate_property(prop, source, inferred, insertions);
+                    }
+                    let ClassElement::MethodDefinition(method) = element else {
+                        continue;
+                    };
+                    if matches!(
+                        method.kind,
+                        MethodDefinitionKind::Method | MethodDefinitionKind::Get
+                    ) {
+                        annotate_return(&method.value, None, inferred, insertions);
+                    }
+                }
+            }
+            Some(Declaration::TSNamespaceDeclaration(namespace)) => {
+                let mut body = &namespace.body;
+                while let TSNamespaceDeclarationBody::TSNamespaceDeclaration(inner) = body {
+                    body = &inner.body;
+                }
+                if let TSNamespaceDeclarationBody::TSModuleBlock(block) = body {
+                    annotate(&block.body, source, inferred, false, insertions);
                 }
             }
             Some(Declaration::VariableDeclaration(v)) => {
@@ -95,7 +149,7 @@ fn annotated(source: &str, file_name: &str, inferred: &HashMap<String, String>) 
                     if d.type_annotation.is_some() || literal {
                         continue;
                     }
-                    if let Some(ty) = inferred.get(id.name.as_str()) {
+                    if let Some(ty) = look(id.name.as_str(), id.span.start) {
                         // `const v = E.A` is the member's own type, not the whole enum's.
                         let member = d
                             .init
@@ -119,12 +173,55 @@ fn annotated(source: &str, file_name: &str, inferred: &HashMap<String, String>) 
             _ => {}
         }
     }
-    insertions.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
-    let mut out = source.to_owned();
-    for (at, text) in insertions {
-        out.insert_str(at, &text);
+}
+
+fn annotate_property(
+    prop: &PropertyDefinition<'_>,
+    source: &str,
+    inferred: &HashMap<String, String>,
+    insertions: &mut Vec<(usize, String)>,
+) {
+    if prop.type_annotation.is_some() || prop.value.as_ref().is_none_or(Expression::is_literal) {
+        return;
     }
-    out
+    let Some(ty) = inferred.get(&format!("@{}", prop.span.start)) else {
+        return;
+    };
+    // After the name, and after `?` or `!` where there is one.
+    let mut at = prop.key.span().end as usize;
+    if prop.computed {
+        return;
+    }
+    if source[at..].starts_with(['?', '!']) {
+        at += 1;
+    }
+    insertions.push((at, format!(": {ty}")));
+}
+
+// `named` is what the export pass says the function returns; the body pass answers otherwise.
+fn annotate_return(
+    f: &Function<'_>,
+    named: Option<&String>,
+    inferred: &HashMap<String, String>,
+    insertions: &mut Vec<(usize, String)>,
+) {
+    if f.return_type.is_some() || f.generator || f.body.is_none() {
+        return;
+    }
+    let ty = match named {
+        Some(ty) if !f.r#async || ty.starts_with("Promise<") => ty.clone(),
+        _ => {
+            let Some(ty) = inferred.get(&format!("@{}", f.span.start)) else {
+                return;
+            };
+            if f.r#async && !ty.starts_with("Promise<") {
+                format!("Promise<{ty}>")
+            } else {
+                ty.clone()
+            }
+        }
+    };
+    insertions.push((f.params.span.end as usize, format!(": {ty}")));
 }
 
 fn declaration_of<'a, 'b>(statement: &'b Statement<'a>) -> Option<&'b Declaration<'a>> {

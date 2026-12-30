@@ -7,7 +7,7 @@
 // exactly; there are no declaration maps.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -126,16 +126,82 @@ fn emit_declarations<'db>(
         let mut inferred = inferred;
         if let Some(view) = file_report(db, project, file) {
             let here = module_facts(&text, &name);
-            for (binding, enum_name) in &view.report.enum_typed {
-                // Named only where the file itself can name the enum.
-                if here.declared.contains(enum_name) {
-                    inferred.insert(binding.clone(), enum_name.clone());
+            for (binding, ty) in &view.report.enum_typed {
+                // Only what the file itself can name. An enum imported from elsewhere reads
+                // as its values' type here, so that one is not repeated either.
+                let lost = enums && !here.imports.is_empty() && !here.declared.contains(ty);
+                if !lost && writable(ty, &here.declared) {
+                    inferred
+                        .entry(binding.clone())
+                        .or_insert_with(|| ty.clone());
                 }
             }
         }
         printed = emit_dts(&text, &name, &inferred);
     }
     Some(Arc::new(printed.map_err(|error| error.to_string())))
+}
+
+// Whether a type as the checker prints it can stand in this file: every name in it is a
+// keyword, a standard type, the file's own declaration or the name of a property or parameter.
+// `any` marks where the checker gave up, and `...` marks where the text was cut short.
+fn writable(ty: &str, declared: &HashSet<String>) -> bool {
+    const KNOWN: &[&str] = &[
+        "number",
+        "string",
+        "boolean",
+        "bigint",
+        "symbol",
+        "object",
+        "void",
+        "null",
+        "undefined",
+        "never",
+        "unknown",
+        "true",
+        "false",
+        "readonly",
+        "new",
+        "typeof",
+        "Array",
+        "ReadonlyArray",
+        "Promise",
+        "Date",
+        "RegExp",
+        "Error",
+        "Map",
+        "Set",
+    ];
+    let mut chars = ty.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        if c == '"' || c == '\'' {
+            let mut escaped = false;
+            for (_, next) in chars.by_ref() {
+                if next == c && !escaped {
+                    break;
+                }
+                escaped = next == '\\' && !escaped;
+            }
+        } else if c == '<' && ty[at..].starts_with("<error") {
+            return false;
+        } else if c.is_alphabetic() || c == '_' || c == '$' {
+            let mut end = at + c.len_utf8();
+            while let Some(&(next_at, next)) = chars.peek() {
+                if !(next.is_alphanumeric() || next == '_' || next == '$') {
+                    break;
+                }
+                end = next_at + next.len_utf8();
+                chars.next();
+            }
+            let word = &ty[at..end];
+            let rest = ty[end..].trim_start();
+            let member = rest.starts_with(':') || rest.starts_with("?:");
+            if !member && !KNOWN.contains(&word) && !declared.contains(word) {
+                return false;
+            }
+        }
+    }
+    !ty.contains("...") || ty.contains("...args")
 }
 
 /// One output file, to be written.

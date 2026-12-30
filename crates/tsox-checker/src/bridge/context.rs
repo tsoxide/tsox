@@ -108,6 +108,9 @@ pub struct CheckContext<'ast, 'src> {
     // the declared type if it has an annotation, and the types its body returned when this
     // checker collected them. The return-path report pairs these with the flow's facts.
     pub function_returns: super::journal::TrialMap<u32, FunctionReturn>,
+    /// What each unannotated class method returns and property starts with, for declaration
+    /// emit only: their types stay what they were declared as for checking.
+    pub method_returns: super::journal::TrialMap<u32, Vec<TypeId>>,
 
     // The backward flow walk that answers reads of variables. Set for every checked file.
     pub flow_walk: Option<Box<super::flow_walk::FlowWalk<'ast>>>,
@@ -672,6 +675,7 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
             never_functions: std::collections::HashSet::new(),
             abstract_classes: Default::default(),
             function_returns: Default::default(),
+            method_returns: Default::default(),
             flow_walk: None,
             relation_cache: RelationCache::default(),
             probe: None,

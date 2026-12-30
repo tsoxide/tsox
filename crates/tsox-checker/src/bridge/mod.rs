@@ -230,6 +230,18 @@ pub fn check_file(
     exports.node_types = model::node_types(&exports.decls);
     exports.node_symbols = model::node_symbols(&semantic, &program, &exports.decls);
     exports.enum_typed = model::enum_typed(semantic.scoping(), &ctx.symbols, &ctx.arena);
+    exports.enum_typed.extend(model::returned_types(
+        ctx.function_returns
+            .iter()
+            .filter(|(_, info)| info.declared.is_none())
+            .filter_map(|(key, info)| Some((key, info.returned.as_deref()?)))
+            .chain(
+                ctx.method_returns
+                    .iter()
+                    .map(|(key, all)| (key, all.as_slice())),
+            ),
+        &ctx.arena,
+    ));
     if let Some(module) = module {
         exports.const_values = ctx
             .enum_values
