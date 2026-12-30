@@ -254,11 +254,17 @@ impl IncrementalProject {
         let module = text("module").unwrap_or_default();
         if module == "system" {
             return EmitResult {
-                refused: Some("\"module\": \"system\" is not supported".to_owned()),
+                refused: Some("\"module\": \"system\" is deprecated and not supported".to_owned()),
                 ..EmitResult::default()
             };
         }
         let target = text("target");
+        if matches!(target.as_deref(), Some("es3" | "es5")) {
+            return EmitResult {
+                refused: Some("\"target\": \"es5\" is deprecated and not supported".to_owned()),
+                ..EmitResult::default()
+            };
+        }
         // Class fields are defined, as the language does, from ES2022 on.
         let old_target = matches!(
             target.as_deref(),

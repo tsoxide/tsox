@@ -424,6 +424,35 @@ fn check_incremental(_: &Options, _: Option<&tsox::ProjectConfig>) -> Result<Tal
     Err("this build has no `incremental` feature; rebuild with --features incremental".to_owned())
 }
 
+// tsc points each at the value in the configuration that names the project.
+#[cfg(all(feature = "module-resolution", feature = "incremental"))]
+fn report_deprecations(config: &tsox::ProjectConfig, tally: &mut Tally) {
+    let path = config.config_file();
+    let text = fs::read_to_string(path).unwrap_or_default();
+    for deprecation in config.deprecations() {
+        let key = format!("\"{}\"", deprecation.option);
+        let at = text.find(&key).and_then(|key_at| {
+            let after = key_at + key.len();
+            Some(after + text[after..].find('"')?)
+        });
+        // A value inherited from a configuration this one extends has no place here.
+        let (line, column) = at.map_or((1, 1), |at| {
+            let before = &text[..at];
+            let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+            (
+                before.matches('\n').count() + 1,
+                before[line_start..].chars().count() + 1,
+            )
+        });
+        println!(
+            "{}:{line}:{column}: error: TS5107 {}",
+            path.display(),
+            deprecation.message()
+        );
+        tally.errors += 1;
+    }
+}
+
 // The query layer: the same checker, with every unit's result kept, so a later check runs only
 // what an edit reaches. By itself (`--incremental`) one run is the first run and costs more than
 // the default; `--watch` is where it pays, checking again whenever a file changes.
@@ -449,6 +478,7 @@ fn check_incremental(
     let bundle = project.graph();
     #[cfg_attr(not(feature = "emit"), allow(unused_mut))]
     let mut tally = report_project(bundle.module_graph(), &report, options);
+    report_deprecations(config, &mut tally);
     #[cfg(feature = "emit")]
     if options.emit {
         write_emit(&mut project, config, &mut tally);

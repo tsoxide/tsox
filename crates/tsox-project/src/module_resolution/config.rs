@@ -382,7 +382,58 @@ pub struct ProjectConfig {
     root_dir: Option<PathBuf>,
 }
 
+/// An option value TypeScript 6.0 reports as deprecated (TS5107).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deprecation {
+    pub option: &'static str,
+    /// The value as tsc spells it in the message.
+    pub value: &'static str,
+}
+
+impl Deprecation {
+    pub fn message(&self) -> String {
+        format!(
+            "Option '{}={}' is deprecated and will stop functioning in TypeScript 7.0. \
+             Specify compilerOption '\"ignoreDeprecations\": \"6.0\"' to silence this error.",
+            self.option, self.value
+        )
+    }
+}
+
 impl ProjectConfig {
+    /// The deprecated values this configuration sets. Empty under `ignoreDeprecations: "6.0"`.
+    pub fn deprecations(&self) -> Vec<Deprecation> {
+        let text = |name: &str| match self.compiler_options.get(name) {
+            Some(Json::String(value)) => Some(value.to_ascii_lowercase()),
+            _ => None,
+        };
+        if text("ignoredeprecations").as_deref() == Some("6.0")
+            || text("ignoreDeprecations").as_deref() == Some("6.0")
+        {
+            return Vec::new();
+        }
+        let target = match text("target").as_deref() {
+            Some("es5") => Some("ES5"),
+            _ => None,
+        };
+        let module = match text("module").as_deref() {
+            Some("none") => Some("None"),
+            Some("amd") => Some("AMD"),
+            Some("umd") => Some("UMD"),
+            Some("system") => Some("System"),
+            _ => None,
+        };
+        [("target", target), ("module", module)]
+            .into_iter()
+            .filter_map(|(option, value)| {
+                Some(Deprecation {
+                    option,
+                    value: value?,
+                })
+            })
+            .collect()
+    }
+
     /// The `rootDir` the configuration names, made absolute, or `None` when it names none.
     pub fn root_dir(&self) -> Option<&Path> {
         self.root_dir.as_deref()

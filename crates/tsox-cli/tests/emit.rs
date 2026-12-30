@@ -132,3 +132,19 @@ fn declarations_of_a_script_use_the_inferred_types() {
     }
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn deprecated_options_are_reported_until_silenced() {
+    for (name, options, code_wanted) in [
+        ("amd", r#""module":"amd","outDir":"out""#, 1),
+        (
+            "amd-ignored",
+            r#""module":"amd","ignoreDeprecations":"6.0","outDir":"out""#,
+            0,
+        ),
+    ] {
+        let (code, root) = run(name, options, "export const v = 1;\n");
+        assert_eq!(code, code_wanted, "{name}");
+        let _ = fs::remove_dir_all(root);
+    }
+}
