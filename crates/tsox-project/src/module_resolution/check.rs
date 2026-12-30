@@ -3035,7 +3035,7 @@ fn dependency_cache_key(
     source: &str,
 ) -> Option<(&'static dyn super::library_cache::LibraryUnitCache, u128)> {
     let cache = super::library_cache::installed()?;
-    if !project.graph.is_dependency_declaration(id) {
+    if !project.graph.is_dependency_declaration(id) && !cache.stores_project_units() {
         return None;
     }
     let module = project.graph.module_key(id).map(|module| module.as_u128());

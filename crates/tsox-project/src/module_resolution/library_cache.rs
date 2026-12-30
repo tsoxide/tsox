@@ -50,6 +50,13 @@ pub trait LibraryUnitCache: Send + Sync {
     /// Identity of the program that writes and reads entries: a different value means the
     /// checker may behave differently, so no entry of the other value may be read.
     fn fingerprint(&self) -> u128;
+    /// Whether project files (not only library declarations) are stored too. A stored result
+    /// is used only when every question it asked of the project gets the same answer,
+    /// which is what makes it safe to keep past the instance that checked it. Off by default:
+    /// a disk cache keeps library files only.
+    fn stores_project_units(&self) -> bool {
+        false
+    }
 }
 
 static CACHE: OnceLock<Box<dyn LibraryUnitCache>> = OnceLock::new();
