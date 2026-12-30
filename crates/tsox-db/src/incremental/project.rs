@@ -818,23 +818,24 @@ impl ProviderSet {
     }
 
     fn new(graph: &ModuleGraph, units: Vec<(FileId, UnitExports)>) -> Self {
-        let mut text = String::new();
+        // The digest is taken as the text is written, so the whole text is never held: the same
+        // bytes, hashed in the same order, give the same environment key.
+        let mut hasher = xxhash_rust::xxh3::Xxh3::new();
         let mut signature_bytes = 0u64;
         for (id, exports) in &units {
             let signature = export_signature(exports);
             signature_bytes += signature.len() as u64;
-            text.push_str(&format!(
-                "{}|{}|{:?};",
-                id.index(),
-                signature,
-                graph.edges(*id),
-            ));
+            std::fmt::Write::write_fmt(
+                &mut HashSink(&mut hasher),
+                format_args!("{}|{}|{:?};", id.index(), signature, graph.edges(*id)),
+            )
+            .expect("hashing never fails");
         }
         let env = if units.is_empty() {
             0
         } else {
             // Never 0, which is the key of "no providers".
-            xxhash_rust::xxh3::xxh3_64(text.as_bytes()) | 1
+            hasher.digest() | 1
         };
         Self {
             env,
@@ -842,6 +843,16 @@ impl ProviderSet {
             signature_bytes,
             base: std::sync::OnceLock::new(),
         }
+    }
+}
+
+// Formatted text straight into a hash, so the text itself is never built.
+struct HashSink<'a>(&'a mut xxhash_rust::xxh3::Xxh3);
+
+impl std::fmt::Write for HashSink<'_> {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        self.0.update(text.as_bytes());
+        Ok(())
     }
 }
 

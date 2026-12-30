@@ -186,7 +186,10 @@ fn library_round_key(
     hasher.update(&(library.len() as u64).to_le_bytes());
     for (id, exports) in library {
         hasher.update(&id.index().to_le_bytes());
-        hasher.update(format!("{exports:?}").as_bytes());
+        // Formatted into the hash directly: the Debug text of a library's exports is large, and it
+        // is only ever hashed.
+        std::fmt::Write::write_fmt(&mut HashSink(&mut hasher), format_args!("{exports:?}"))
+            .expect("hashing never fails");
     }
     hasher.update(&(ids.len() as u64).to_le_bytes());
     for id in ids {
@@ -204,6 +207,16 @@ fn library_round_key(
         }
     }
     Some(hasher.digest128())
+}
+
+// Formatted text straight into a hash (see `library_round_key`).
+struct HashSink<'a>(&'a mut xxhash_rust::xxh3::Xxh3);
+
+impl std::fmt::Write for HashSink<'_> {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        self.0.update(text.as_bytes());
+        Ok(())
+    }
 }
 
 // Checks `ids` in a library round, or answers from the memo when it holds a result for `key`.
