@@ -13,6 +13,7 @@ description = "JavaScript emit: strips types and prints JavaScript with source m
 workspace = true
 
 [dependencies]
+oxc_sourcemap = "8"
 tsox-base = { workspace = true }
 tsox-model = { workspace = true }
 oxc_allocator = { workspace = true }

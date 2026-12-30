@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
-use oxc_codegen::Codegen;
+use oxc_codegen::{Codegen, CodegenOptions};
 use oxc_isolated_declarations::{IsolatedDeclarations, IsolatedDeclarationsOptions};
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType};
@@ -23,19 +23,36 @@ pub fn emit_dts(
     source: &str,
     file_name: &str,
     inferred: &HashMap<String, String>,
-) -> Result<String, EmitError> {
-    let first = declarations_of(source, file_name);
+    source_map: bool,
+) -> Result<Declarations, EmitError> {
+    let first = declarations_of(source, file_name, source_map);
     if first.is_ok() || inferred.is_empty() {
         return first;
     }
-    declarations_of(&annotated(source, file_name, inferred), file_name)
+    declarations_of(
+        &annotated(source, file_name, inferred),
+        file_name,
+        source_map,
+    )
 }
 
 fn source_type(file_name: &str) -> SourceType {
     SourceType::from_path(file_name).unwrap_or_else(|_| SourceType::default().with_typescript(true))
 }
 
-fn declarations_of(source: &str, file_name: &str) -> Result<String, EmitError> {
+/// A declaration file and, when asked for, its source map. Columns after an annotation the
+/// checker supplied are those of the annotated line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Declarations {
+    pub code: String,
+    pub map: Option<String>,
+}
+
+fn declarations_of(
+    source: &str,
+    file_name: &str,
+    source_map: bool,
+) -> Result<Declarations, EmitError> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, source_type(file_name)).parse();
     if parsed.diagnostics.has_errors() {
@@ -52,10 +69,16 @@ fn declarations_of(source: &str, file_name: &str) -> Result<String, EmitError> {
         messages.dedup();
         return Err(EmitError::Declaration(messages.join("; ")));
     }
-    Ok(Codegen::new()
-        .with_options(crate::layout())
-        .build(&built.program)
-        .code)
+    let printed = Codegen::new()
+        .with_options(CodegenOptions {
+            source_map_path: source_map.then(|| file_name.into()),
+            ..crate::layout()
+        })
+        .build(&built.program);
+    Ok(Declarations {
+        code: printed.code,
+        map: printed.map.map(|map| map.to_json_string()),
+    })
 }
 
 fn annotated(source: &str, file_name: &str, inferred: &HashMap<String, String>) -> String {

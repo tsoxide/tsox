@@ -11,7 +11,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use tsox_emit::{EmitOptions, EmitOutput, Jsx, ModuleFormat, emit_dts, emit_js, module_facts};
+use tsox_emit::{
+    Declarations, EmitOptions, EmitOutput, Jsx, ModuleFormat, emit_dts, emit_js, module_facts,
+    relocate_map,
+};
 use tsox_model::SemanticModel;
 
 use super::{Bundle, FileRef, IncrementalProject, ProjectInput, SccKey, check_scc, file_report};
@@ -29,6 +32,7 @@ use types_text::Printer;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct EmitSettings {
     pub source_map: bool,
+    pub declaration_map: bool,
     pub jsx: Jsx,
     pub format: ModuleFormat,
     pub target: Option<String>,
@@ -88,13 +92,14 @@ fn emit_declarations<'db>(
     project: ProjectInput,
     file: FileRef<'db>,
     key: EmitKey<'db>,
-) -> Option<Arc<Result<String, String>>> {
+) -> Option<Arc<Result<Declarations, String>>> {
     let _timer = db.metrics().time("emit_declarations");
     db.note("emit_declarations");
     let bundle = Arc::clone(project.bundle(db));
     let (id, path, text) = bundle.source_of(db, file.key(db))?;
     let name = path.to_string_lossy();
-    let mut printed = emit_dts(&text, &name, &HashMap::new());
+    let maps = key.settings(db).declaration_map;
+    let mut printed = emit_dts(&text, &name, &HashMap::new(), maps);
     if printed.is_err() {
         let unit = *bundle.file_scc.get(id.index() as usize)?;
         let scc = SccKey::new(db, bundle.sccs[unit].key, file.env(db));
@@ -137,7 +142,7 @@ fn emit_declarations<'db>(
                 }
             }
         }
-        printed = emit_dts(&text, &name, &inferred);
+        printed = emit_dts(&text, &name, &inferred, maps);
     }
     Some(Arc::new(printed.map_err(|error| error.to_string())))
 }
@@ -272,6 +277,7 @@ impl IncrementalProject {
         );
         let settings = EmitSettings {
             source_map: flag("sourceMap") == Some(true),
+            declaration_map: flag("declarationMap") == Some(true),
             jsx,
             format: ModuleFormat::Esm,
             legacy_decorators: flag("experimentalDecorators") == Some(true),
@@ -311,13 +317,25 @@ impl IncrementalProject {
                 };
                 let key = EmitKey::new(db, settings.clone());
                 match emit_declarations(db, self.project, file, key).as_deref() {
-                    Some(Ok(code)) => match placed(source, &declaration_dir, &root_dir) {
-                        Some(path) => result.files.push(Emitted {
-                            source: source.to_path_buf(),
-                            path: path.with_extension(suffix),
-                            code: code.clone(),
-                            map: None,
-                        }),
+                    Some(Ok(output)) => match placed(source, &declaration_dir, &root_dir) {
+                        Some(path) => {
+                            let path = path.with_extension(suffix);
+                            let mut code = output.code.clone();
+                            if output.map.is_some() {
+                                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                                code.push_str(&format!(
+                                    "//# sourceMappingURL={name}.map
+"
+                                ));
+                            }
+                            let path_of_map = path.clone();
+                            result.files.push(Emitted {
+                                source: source.to_path_buf(),
+                                path,
+                                code,
+                                map: relocated(output.map.as_deref(), source, &path_of_map),
+                            });
+                        }
                         None => result.failed.push(outside_root(source)),
                     },
                     Some(Err(why)) => result.failed.push((source.to_path_buf(), why.clone())),
@@ -351,9 +369,9 @@ impl IncrementalProject {
                     }
                     result.files.push(Emitted {
                         source: source.to_path_buf(),
+                        map: relocated(output.map.as_deref(), source, &target),
                         path: target,
                         code,
-                        map: output.map.clone(),
                     });
                 }
                 Err(why) => result.failed.push((source.to_path_buf(), why.clone())),
@@ -361,6 +379,21 @@ impl IncrementalProject {
         }
         result
     }
+}
+
+// The map with its source named relative to the output it sits beside.
+fn relocated(map: Option<&str>, source: &Path, output: &Path) -> Option<String> {
+    let map = map?;
+    let from: Vec<_> = output.parent()?.components().collect();
+    let to: Vec<_> = source.components().collect();
+    let shared = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    let mut parts = vec!["..".to_owned(); from.len() - shared];
+    parts.extend(
+        to[shared..]
+            .iter()
+            .map(|part| part.as_os_str().to_string_lossy().into_owned()),
+    );
+    relocate_map(map, &parts.join("/"))
 }
 
 // Where a source's output goes before its extension changes: beside it, or at the same place

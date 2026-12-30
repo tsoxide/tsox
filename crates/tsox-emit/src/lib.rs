@@ -222,7 +222,7 @@ pub fn emit_js(
 }
 
 mod declarations;
-pub use declarations::emit_dts;
+pub use declarations::{Declarations, emit_dts};
 mod facts;
 pub use facts::{ModuleFacts, module_facts};
 mod helper_table;
@@ -352,6 +352,15 @@ mod tests {
         .unwrap();
         assert!(out.code.contains("E"), "{}", out.code);
     }
+}
+
+/// A source map as tsc writes one: its source named from where the map is, and not carried
+/// inside it. `None` if the map does not read back.
+pub fn relocate_map(map: &str, source: &str) -> Option<String> {
+    let mut map = oxc_sourcemap::SourceMap::from_json_string(map).ok()?;
+    map.set_sources([source]);
+    map.set_source_contents(Vec::new());
+    Some(map.to_json_string())
 }
 
 // tsc indents by four spaces.
