@@ -89,29 +89,39 @@ fn narrow_to_class(
         else {
             return empty_pair();
         };
-        let objects: Vec<_> = members
-            .into_iter()
-            .filter(|&member| {
-                !matches!(
-                    ctx.arena.get(member),
-                    Type::String
-                        | Type::StringLiteral(_)
-                        | Type::Number
-                        | Type::NumberLiteral(_)
-                        | Type::Boolean
-                        | Type::BooleanLiteral(_)
-                        | Type::BigInt
-                        | Type::Null
-                        | Type::Undefined
-                )
-            })
-            .collect();
+        // Where it does not hold, the check falls back to the primitives.
+        let (objects, others): (Vec<_>, Vec<_>) = members.into_iter().partition(|&member| {
+            !matches!(
+                ctx.arena.get(member),
+                Type::String
+                    | Type::StringLiteral(_)
+                    | Type::Number
+                    | Type::NumberLiteral(_)
+                    | Type::Boolean
+                    | Type::BooleanLiteral(_)
+                    | Type::BigInt
+                    | Type::Null
+                    | Type::Undefined
+            )
+        });
         if objects.is_empty() {
             return empty_pair();
         }
+        // A type parameter or `any` may hold either, so it stays on both sides.
+        let mut others = others;
+        others.extend(objects.iter().copied().filter(|&member| {
+            matches!(
+                ctx.arena.get(member),
+                Type::Any | Type::Unknown | Type::Error | Type::GenericParameter(..)
+            )
+        }));
         let holds = ctx.arena.alloc_union(objects);
-        let (_, unchanged) = empty_pair();
-        return (NarrowState::from_single(symbol_id, holds), unchanged);
+        let rest = if others.is_empty() {
+            empty_pair().1
+        } else {
+            NarrowState::from_single(symbol_id, ctx.arena.alloc_union(others))
+        };
+        return (NarrowState::from_single(symbol_id, holds), rest);
     }
     // A local binding of the name that is not a class (`function f(x, Promise: any)`) is a variable that
     // holds a constructor: it says nothing about the type, whatever a library declares under the
