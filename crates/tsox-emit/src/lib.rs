@@ -9,11 +9,14 @@
 // decision 5); this crate keeps that choice behind `emit_js` so callers do not change.
 
 use oxc_allocator::Allocator;
+use oxc_ast::ast::Statement;
 use oxc_codegen::{Codegen, CodegenOptions};
 use oxc_parser::Parser;
 use oxc_semantic::SemanticBuilder;
 use oxc_span::SourceType;
-use oxc_transformer::{JsxOptions, JsxRuntime, TransformOptions, Transformer};
+use oxc_transformer::{
+    EnvOptions, HelperLoaderMode, JsxOptions, JsxRuntime, Module, TransformOptions, Transformer,
+};
 use thiserror::Error;
 use tsox_model::SemanticModel;
 
@@ -25,6 +28,25 @@ pub struct EmitOptions {
     /// constant values cannot be looked up and `const enum` references are left alone.
     pub module: Option<tsox_base::keys::ModuleKey>,
     pub jsx: Jsx,
+    pub format: ModuleFormat,
+    /// The `target` option, lowercase. `None` keeps the newest syntax.
+    pub target: Option<String>,
+    /// `experimentalDecorators` and `emitDecoratorMetadata`.
+    pub legacy_decorators: bool,
+    pub decorator_metadata: bool,
+    /// Class fields are assigned in the constructor, not defined: `useDefineForClassFields`
+    /// false, which a `target` below ES2022 implies.
+    pub assign_class_fields: bool,
+}
+
+/// What the `module` option asks of this file.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ModuleFormat {
+    #[default]
+    Esm,
+    CommonJs,
+    Amd,
+    Umd,
 }
 
 /// What the `jsx` compiler option asks for.
@@ -39,17 +61,36 @@ pub enum Jsx {
     Automatic { development: bool },
 }
 
-fn transform_options(jsx: Jsx) -> TransformOptions {
-    let mut options = TransformOptions::default();
-    match jsx {
-        Jsx::Preserve => options.jsx = JsxOptions::disable(),
-        Jsx::Classic => options.jsx.runtime = JsxRuntime::Classic,
+fn transform_options(options: &EmitOptions) -> Result<TransformOptions, EmitError> {
+    let mut transform = TransformOptions::default();
+    if let Some(target) = options.target.as_deref().filter(|t| *t != "esnext") {
+        if matches!(target, "es3" | "es5") {
+            return Err(EmitError::Transform(format!(
+                "target {target} is not supported; the oldest is es2015"
+            )));
+        }
+        transform.env = EnvOptions::from_target(target).map_err(EmitError::Transform)?;
+    }
+    if options.format != ModuleFormat::Esm {
+        // Lets the TypeScript transform print `export =` and `import x = require()`.
+        transform.env.module = Module::CommonJS;
+    }
+    transform.helper_loader.mode = HelperLoaderMode::External;
+    transform.decorator.legacy = options.legacy_decorators;
+    transform.decorator.emit_decorator_metadata = options.decorator_metadata;
+    if options.assign_class_fields {
+        transform.assumptions.set_public_class_fields = true;
+        transform.typescript.remove_class_fields_without_initializer = true;
+    }
+    match options.jsx {
+        Jsx::Preserve => transform.jsx = JsxOptions::disable(),
+        Jsx::Classic => transform.jsx.runtime = JsxRuntime::Classic,
         Jsx::Automatic { development } => {
-            options.jsx.runtime = JsxRuntime::Automatic;
-            options.jsx.development = development;
+            transform.jsx.runtime = JsxRuntime::Automatic;
+            transform.jsx.development = development;
         }
     }
-    options
+    Ok(transform)
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -65,6 +106,8 @@ pub enum EmitError {
     Parse(String),
     #[error("the transform failed: {0}")]
     Transform(String),
+    #[error("{0}")]
+    Declaration(String),
 }
 
 /// Strips the types from one TypeScript file and prints JavaScript. `model` is what the checker
@@ -90,6 +133,14 @@ pub fn emit_js(
         ));
     }
     let mut program = parsed.program;
+    let module_syntax = program
+        .body
+        .iter()
+        .any(|s| s.as_module_declaration().is_some());
+    let assigns_exports = program
+        .body
+        .iter()
+        .any(|s| matches!(s, Statement::TSExportAssignment(_)));
     if let Some(model) = model {
         model_pass::apply(&allocator, &mut program, model, options.module);
     }
@@ -99,7 +150,7 @@ pub fn emit_js(
         .semantic
         .into_scoping();
     let path = std::path::Path::new(file_name);
-    let transformed = Transformer::new(&allocator, path, &transform_options(options.jsx))
+    let transformed = Transformer::new(&allocator, path, &transform_options(options)?)
         .build_with_scoping(scoping, &mut program);
     if transformed.diagnostics.has_errors() {
         return Err(EmitError::Transform(
@@ -111,19 +162,71 @@ pub fn emit_js(
                 .join("; "),
         ));
     }
+    let mut wrap = None;
+    if options.format != ModuleFormat::Esm {
+        let rewritten =
+            module_format::to_commonjs(&allocator, &mut program, module_syntax, assigns_exports)
+                .map_err(EmitError::Transform)?;
+        if rewritten.module && options.format != ModuleFormat::CommonJs {
+            wrap = Some(module_format::wrapper(
+                options.format == ModuleFormat::Amd,
+                &rewritten.specifiers,
+                assigns_exports,
+            ));
+        }
+    }
     let printed = Codegen::new()
         .with_options(CodegenOptions {
             source_map_path: options.source_map.then(|| path.to_path_buf()),
             ..CodegenOptions::default()
         })
         .build(&program);
-    Ok(EmitOutput {
-        code: printed.code,
-        map: printed.map.map(|map| map.to_json_string()),
-    })
+    let mut code = printed.code;
+    let mut map = printed.map.map(|map| map.to_json_string());
+    // Lines put ahead of the printed code, which the source map has to skip.
+    let mut added = 0;
+    let helpers = helpers::definitions(&code).map_err(EmitError::Transform)?;
+    if !helpers.is_empty() {
+        let at = if code.starts_with("\"use strict\";\n") {
+            "\"use strict\";\n".len()
+        } else {
+            0
+        };
+        added += helpers.matches('\n').count();
+        code.insert_str(at, &helpers);
+    }
+    if options.format != ModuleFormat::Esm {
+        // Anything with no CommonJS form, such as a top-level `await`, fails here.
+        let check = Allocator::default();
+        let checked = Parser::new(&check, &code, SourceType::cjs().with_jsx(true)).parse();
+        if checked.diagnostics.has_errors() {
+            return Err(EmitError::Transform(
+                "the file uses something CommonJS cannot express, such as top-level await".into(),
+            ));
+        }
+    }
+    if let Some((before, after)) = wrap {
+        added += before.matches('\n').count();
+        code = format!("{before}{code}{after}");
+    }
+    if added > 0 {
+        map = map.map(|map| {
+            map.replacen(
+                "\"mappings\":\"",
+                &format!("\"mappings\":\"{}", ";".repeat(added)),
+                1,
+            )
+        });
+    }
+    Ok(EmitOutput { code, map })
 }
 
+mod declarations;
+pub use declarations::emit_dts;
+mod helper_table;
+mod helpers;
 mod model_pass;
+mod module_format;
 
 #[cfg(test)]
 mod tests {

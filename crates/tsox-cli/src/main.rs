@@ -525,21 +525,10 @@ fn write_emit(
     if on("noEmit") || (on("noEmitOnError") && tally.errors > 0) {
         return;
     }
-    // A CommonJS or older module format needs `import` rewritten, which emit does not do.
-    // Printing ES modules under that setting would be wrong output, so nothing is written.
-    if let Some(tsox::Json::String(module)) = config.compiler_option("module") {
-        let module = module.to_ascii_lowercase();
-        if matches!(
-            module.as_str(),
-            "commonjs" | "amd" | "umd" | "system" | "none"
-        ) {
-            tally.fail(&format!(
-                "--emit does not support \"module\": \"{module}\" yet"
-            ));
-            return;
-        }
-    }
     let result = project.emit();
+    if let Some(why) = &result.refused {
+        tally.fail(&format!("--emit: {why}"));
+    }
     for (source, why) in &result.failed {
         tally.fail(&format!("could not emit {}: {why}", source.display()));
     }
@@ -884,8 +873,9 @@ fn print_help() {
          --report-submit     Post that issue with the GitHub CLI after showing the exact\n                         \
          text and asking y/N (--yes answers it). Falls back to the link.\n    \
          --emit              After checking, write JavaScript (types stripped), to outDir if set.\n                         \
-         Honors noEmit, noEmitOnError, sourceMap and jsx. No downlevel,\n                         \
-         no CommonJS rewrite and no declaration files.\n    \
+         Honors noEmit, noEmitOnError, sourceMap, jsx, target (es2015\n                         \
+         and newer), module (not system) experimentalDecorators,\n                         \
+         declaration, emitDeclarationOnly and declarationDir.\n    \
          --incremental       The default; the flag stays for scripts.\n    \
          --watch             Check, then check again whenever a file changes, running only\n                         \
          what the change reaches (implies --incremental).\n    \

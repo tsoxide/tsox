@@ -52,9 +52,42 @@ fn no_emit_on_error_writes_nothing() {
 }
 
 #[test]
-fn common_js_is_refused_rather_than_printed_wrong() {
-    let (code, root) = run("cjs", r#""module":"commonjs""#, "export const v = 1;\n");
-    assert_eq!(code, 2);
-    assert!(read(&root, "src/a.js").is_none());
+fn common_js_exports_are_read_through_exports() {
+    let (code, root) = run(
+        "cjs",
+        r#""module":"commonjs","outDir":"out","rootDir":"src""#,
+        "export const v = 1;\nexport default function () { return v; }\n",
+    );
+    assert_eq!(code, 0);
+    let js = read(&root, "out/a.js").expect("out/a.js");
+    assert!(js.contains("\"use strict\""), "{js}");
+    assert!(js.contains("Object.defineProperty(exports, \"v\""), "{js}");
+    assert!(!js.contains("export "), "{js}");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn an_older_target_carries_its_helpers() {
+    let (code, root) = run(
+        "down",
+        r#""target":"es2015","outDir":"out","rootDir":"src""#,
+        "export async function f() { await 1; }\n",
+    );
+    assert_eq!(code, 0);
+    let js = read(&root, "out/a.js").expect("out/a.js");
+    assert!(js.contains("babelHelpers.asyncToGenerator = "), "{js}");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn declarations_take_inferred_types_from_the_check() {
+    let (code, root) = run(
+        "dts",
+        r#""declaration":true,"outDir":"out","rootDir":"src""#,
+        "const base = 2;\nexport function twice(n: number) { return n * base; }\n",
+    );
+    assert_eq!(code, 0);
+    let dts = read(&root, "out/a.d.ts").expect("out/a.d.ts");
+    assert!(dts.contains("twice(n: number): number"), "{dts}");
     let _ = fs::remove_dir_all(root);
 }
