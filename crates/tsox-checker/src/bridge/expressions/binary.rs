@@ -634,14 +634,14 @@ fn widen_for_comparison(ctx: &CheckContext<'_, '_>, id: TypeId) -> TypeId {
     if let Type::Union(members) = ctx.arena.get(id) {
         let widened = members
             .iter()
-            .map(|&m| crate::types::widen(&ctx.arena, m))
+            .map(|&m| crate::types::widen_to_primitive(&ctx.arena, m))
             .collect::<Vec<_>>();
         if widened.iter().all(|&w| w == widened[0]) {
             return widened[0];
         }
         return id;
     }
-    crate::types::widen(&ctx.arena, id)
+    crate::types::widen_to_primitive(&ctx.arena, id)
 }
 
 // Both mismatch sites above (`+` and the arithmetic group) need the same

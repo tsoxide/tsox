@@ -96,6 +96,22 @@ fn annotated(source: &str, file_name: &str, inferred: &HashMap<String, String>) 
                         continue;
                     }
                     if let Some(ty) = inferred.get(id.name.as_str()) {
+                        // `const v = E.A` is the member's own type, not the whole enum's.
+                        let member = d
+                            .init
+                            .as_ref()
+                            .filter(|_| v.kind.is_const())
+                            .map(|init| {
+                                &source[init.span().start as usize..init.span().end as usize]
+                            })
+                            .filter(|text| {
+                                text.strip_prefix(ty.as_str())
+                                    .and_then(|rest| rest.strip_prefix('.'))
+                                    .is_some_and(|m| {
+                                        m.chars().all(|c| c.is_alphanumeric() || c == '_')
+                                    })
+                            });
+                        let ty = member.unwrap_or(ty);
                         insertions.push((id.span().end as usize, format!(": {ty}")));
                     }
                 }

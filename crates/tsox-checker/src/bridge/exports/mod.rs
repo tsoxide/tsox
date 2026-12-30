@@ -154,6 +154,8 @@ pub struct ExportTable {
     pub node_types: Vec<(tsox_model::NodeKey, tsox_model::TypeFact)>,
     pub node_symbols: Vec<(tsox_model::NodeKey, crate::keys::DeclKey)>,
     pub const_values: Vec<(crate::keys::DeclKey, tsox_model::ConstValue)>,
+    /// Top-level names that hold, or return, an enum, with the enum's name.
+    pub enum_typed: Vec<(String, String)>,
     /// The compiler options the check read (see `CheckContext::option`).
     pub options_read: crate::check_options::OptionReads,
     pub decls: Vec<PortableDecl>,

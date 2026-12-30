@@ -402,8 +402,8 @@ fn write_type(arena: &TypeArena, type_id: TypeId, out: &mut String, depth: usize
             // `A | B[]` reads as `A | (B[])`, not what an array of a union means, and
             // `(A & B)[]` is not `A & B[]` either. A named intersection prints as its name.
             let needs_parens = match arena.get(*element) {
-                Type::Union(_) | Type::Conditional(_) => true,
-                Type::Intersection(_) => !arena.is_named(*element),
+                Type::Conditional(_) => true,
+                Type::Union(_) | Type::Intersection(_) => !arena.is_named(*element),
                 _ => false,
             };
             if needs_parens {

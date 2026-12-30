@@ -206,6 +206,8 @@ pub struct FileReport {
     /// The values of the file's enum members, which emit inlines for `const enum` reads. Empty
     /// for a result replayed from a stored one: emit then keeps the enum, which runs at run time.
     pub const_values: Vec<(DeclKey, tsox_model::ConstValue)>,
+    /// Top-level names that hold, or return, an enum, for declaration emit.
+    pub enum_typed: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1512,6 +1514,7 @@ fn failed_report(id: FileId, text: &str) -> FileReport {
         options_read: tsox_base::check_options::OptionReads::all(),
         incomplete_reasons: Vec::new(),
         const_values: Vec::new(),
+        enum_typed: Vec::new(),
     }
 }
 
@@ -2983,6 +2986,7 @@ fn check_file(project: &Project<'_>, worker: &mut Worker, id: FileId) -> Checked
     let mut options_read = tsox_base::check_options::OptionReads::all();
     let mut incomplete_reasons = Vec::new();
     let mut const_values = Vec::new();
+    let mut enum_typed = Vec::new();
     let outcome = match graph.files().path(id) {
         None => FileOutcome::ReadFailed(format!("no path recorded for file {}", id.index())),
         Some(path) => match match project.texts.and_then(|texts| texts(id)) {
@@ -3101,6 +3105,12 @@ fn check_file(project: &Project<'_>, worker: &mut Worker, id: FileId) -> Checked
                     Ok(output) => {
                         options_read = output.options_read;
                         incomplete_reasons = output.incomplete_reasons.clone();
+                        enum_typed = output
+                            .model
+                            .enum_typed
+                            .iter()
+                            .map(|(k, v)| (k.clone(), v.clone()))
+                            .collect();
                         const_values = output
                             .model
                             .const_values
@@ -3150,6 +3160,7 @@ fn check_file(project: &Project<'_>, worker: &mut Worker, id: FileId) -> Checked
             options_read,
             incomplete_reasons,
             const_values,
+            enum_typed,
         },
         unit_exports,
     )

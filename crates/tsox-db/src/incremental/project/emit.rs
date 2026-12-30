@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use tsox_emit::{EmitOptions, EmitOutput, Jsx, ModuleFormat, emit_dts, emit_js};
+use tsox_emit::{EmitOptions, EmitOutput, Jsx, ModuleFormat, emit_dts, emit_js, module_facts};
 use tsox_model::SemanticModel;
 
 use super::{Bundle, FileRef, IncrementalProject, ProjectInput, SccKey, check_scc, file_report};
@@ -123,6 +123,16 @@ fn emit_declarations<'db>(
             .flat_map(|(_, exports)| exports.decls.iter())
             .filter_map(|decl| Some((decl.name.to_string(), printer.inferred(decl)?)))
             .collect();
+        let mut inferred = inferred;
+        if let Some(view) = file_report(db, project, file) {
+            let here = module_facts(&text, &name);
+            for (binding, enum_name) in &view.report.enum_typed {
+                // Named only where the file itself can name the enum.
+                if here.declared.contains(enum_name) {
+                    inferred.insert(binding.clone(), enum_name.clone());
+                }
+            }
+        }
         printed = emit_dts(&text, &name, &inferred);
     }
     Some(Arc::new(printed.map_err(|error| error.to_string())))

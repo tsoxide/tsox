@@ -229,6 +229,7 @@ pub fn check_file(
     exports.import_uses = model::import_uses(&program, semantic.scoping());
     exports.node_types = model::node_types(&exports.decls);
     exports.node_symbols = model::node_symbols(&semantic, &program, &exports.decls);
+    exports.enum_typed = model::enum_typed(semantic.scoping(), &ctx.symbols, &ctx.arena);
     if let Some(module) = module {
         exports.const_values = ctx
             .enum_values

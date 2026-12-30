@@ -70,7 +70,6 @@ impl Printer<'_> {
         let inner = |at: u32| self.print(nodes, at, depth + 1);
         Some(match nodes.get(at as usize)? {
             PNode::Prim(prim) => match prim {
-                Prim::Number | Prim::String if self.enums => return None,
                 Prim::Number => "number",
                 Prim::String => "string",
                 Prim::Boolean => "boolean",
@@ -84,6 +83,8 @@ impl Printer<'_> {
                 Prim::Any | Prim::Error => return None,
             }
             .to_owned(),
+            // An enum's value reads as its literal in the exported form.
+            PNode::StrLit(_) | PNode::NumLit(_) if self.enums => return None,
             PNode::StrLit(value) => format!("{value:?}"),
             PNode::NumLit(bits) => {
                 let value = f64::from_bits(*bits);

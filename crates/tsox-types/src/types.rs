@@ -630,6 +630,15 @@ impl PropModifiers {
 }
 
 pub fn widen(arena: &TypeArena, type_id: TypeId) -> TypeId {
+    // `let m = Color.Red` is a `Color`, not a `number`.
+    if let Some(whole) = arena.enum_of_member(type_id) {
+        return whole;
+    }
+    widen_to_primitive(arena, type_id)
+}
+
+/// A literal as its primitive, an enum member included: what a comparison or an operator sees.
+pub fn widen_to_primitive(arena: &TypeArena, type_id: TypeId) -> TypeId {
     match arena.get(type_id) {
         Type::StringLiteral(_) => arena.string(),
         Type::NumberLiteral(_) => arena.number(),

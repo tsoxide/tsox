@@ -402,6 +402,7 @@ fn model_of(table: &ExportTable) -> tsox_model::SemanticModel {
         node_type: table.node_types.iter().cloned().collect(),
         node_symbol: table.node_symbols.iter().cloned().collect(),
         const_values: table.const_values.iter().cloned().collect(),
+        enum_typed: table.enum_typed.iter().cloned().collect(),
         module_info: tsox_model::ModuleInfo { exports, imports },
         ..Default::default()
     }

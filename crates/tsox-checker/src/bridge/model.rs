@@ -216,3 +216,30 @@ mod tests {
         assert_eq!(got["unused"], ImportUse::TypeOnly);
     }
 }
+
+/// The top-level variables that hold an enum value and functions that return one, with the
+/// enum's name. The exported form of a type does not keep it, and a declaration file needs it.
+pub(super) fn enum_typed(
+    scoping: &Scoping,
+    symbols: &crate::symbol_map::SymbolTypeMap,
+    arena: &crate::arena::TypeArena,
+) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = scoping
+        .iter_bindings_in(scoping.root_scope_id())
+        .filter_map(|symbol| {
+            let held = symbols.get(symbol)?;
+            let ty = match arena.get(held) {
+                crate::types::Type::Function(f) => f.return_type,
+                _ => held,
+            };
+            let ty = arena.enum_of_member(ty).unwrap_or(ty);
+            if !arena.is_enum(ty) {
+                return None;
+            }
+            let name = arena.display_name(ty)?;
+            Some((scoping.symbol_name(symbol).to_owned(), name.to_owned()))
+        })
+        .collect();
+    found.sort();
+    found
+}

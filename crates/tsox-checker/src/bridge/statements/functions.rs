@@ -168,7 +168,7 @@ fn check_function_declaration_inner(
         let inferred = if returned.is_empty() {
             ctx.arena.void()
         } else {
-            ctx.arena.alloc_union(returned)
+            union_of_returns(returned, ctx)
         };
         // An async function returns a Promise of what the body returns, and a returned
         // Promise is awaited.
@@ -264,7 +264,7 @@ fn check_anonymous_function_body(
         if returned.is_empty() {
             ctx.arena.void()
         } else {
-            ctx.arena.alloc_union(returned)
+            union_of_returns(returned, ctx)
         }
     } else {
         function_type.return_type
@@ -287,6 +287,18 @@ fn check_anonymous_function_body(
 // checked, because function declarations hoist: `helper()` may be called above the
 // line that declares it. Top-level functions were declared by the declare pass, so
 // only a function without a type yet is declared here.
+// A type returned from every path is the return type itself: a union of that alone would
+// take an enum apart into its members' values.
+fn union_of_returns(
+    returned: Vec<crate::arena::TypeId>,
+    ctx: &mut CheckContext<'_, '_>,
+) -> crate::arena::TypeId {
+    match returned.first() {
+        Some(&first) if returned.iter().all(|&t| t == first) => first,
+        _ => ctx.arena.alloc_union(returned),
+    }
+}
+
 pub(super) fn hoist_function_declarations(
     statements: &[Statement],
     ctx: &mut CheckContext<'_, '_>,

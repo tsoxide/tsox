@@ -316,6 +316,8 @@ pub struct TypeArena {
     enum_types: Vec<TypeId>,
     // Each enum type by name and members, for the relation between two enums (`enum_related`).
     enum_members: FxHashMap<TypeId, (String, Vec<(String, TypeId)>)>,
+    // The enum each member's own type widens to.
+    enum_of_member: FxHashMap<TypeId, TypeId>,
 
     // What a Ref reads as while its declaration has no body. Kept here so get() can hand
     // out a reference to it instead of building one per call.
@@ -380,6 +382,7 @@ impl TypeArena {
             enum_name_slots: Vec::new(),
             enum_types: Vec::new(),
             enum_members: FxHashMap::default(),
+            enum_of_member: FxHashMap::default(),
             empty_object: Type::Object(ObjectType::new(Vec::new())),
             failed_decl: Type::Any,
         };
@@ -1473,7 +1476,11 @@ impl TypeArena {
             .map(|(member, type_id)| crate::types::PropertyEntry {
                 order: Default::default(),
                 name: member.into(),
-                type_id: self.alloc_named(enum_name, type_id),
+                type_id: {
+                    let own = self.alloc_named(enum_name, type_id);
+                    self.enum_of_member.insert(own, type_position);
+                    own
+                },
                 optional: false,
                 is_method: false,
                 modifiers: Default::default(),
@@ -1486,6 +1493,22 @@ impl TypeArena {
         let object_name = self.alloc_name(format!("typeof {name}"));
         let value_type = self.alloc_named(object_name, value_type);
         (type_position, value_type)
+    }
+
+    /// The enum `member` is the type of a member of, as read off the enum object.
+    pub fn enum_of_member(&self, member: TypeId) -> Option<TypeId> {
+        self.enum_of_member.get(&member).copied()
+    }
+
+    /// Makes the members of `value` widen to `whole`, for an enum declared in several blocks.
+    pub fn join_enum_members(&mut self, value: TypeId, whole: TypeId) {
+        let members: Vec<TypeId> = match self.get(value) {
+            Type::Object(object) => object.properties.iter().map(|p| p.type_id).collect(),
+            _ => return,
+        };
+        for member in members {
+            self.enum_of_member.insert(member, whole);
+        }
     }
 
     pub fn mark_enum(&mut self, type_id: TypeId) {
@@ -1890,6 +1913,7 @@ impl TypeArena {
         self.variance_active.get_mut().clear();
         self.enum_types.clear();
         self.enum_members.clear();
+        self.enum_of_member.clear();
         self.builtin_slots.clear();
         self.interned.clear();
         self.collided.clear();

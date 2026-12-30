@@ -111,6 +111,8 @@ pub struct SemanticModel {
     pub flow_facts: BTreeMap<NodeKey, TypeFact>,
     /// The value of a constant declaration.
     pub const_values: BTreeMap<DeclKey, ConstValue>,
+    /// Top-level names that hold, or return, an enum, with the enum's name.
+    pub enum_typed: BTreeMap<String, String>,
     pub module_info: ModuleInfo,
 }
 
@@ -120,6 +122,7 @@ impl SemanticModel {
             && self.node_symbol.is_empty()
             && self.flow_facts.is_empty()
             && self.const_values.is_empty()
+            && self.enum_typed.is_empty()
             && self.module_info == ModuleInfo::default()
     }
 

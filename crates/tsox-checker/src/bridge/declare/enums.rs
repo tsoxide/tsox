@@ -78,6 +78,9 @@ pub(in crate::bridge) fn declare_enum(
             }
         }
     }
+    if previous_enum.is_some() {
+        ctx.arena.join_enum_members(value_type, type_position);
+    }
     ctx.namespace
         .insert_enum(&decl.id.name, type_position, decl.id.span);
     ctx.declare_value(symbol_id, &decl.id.name, value_type);
