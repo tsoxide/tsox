@@ -1,11 +1,12 @@
 // Project checking for the wasm front end, on a file map the caller supplies.
 //
-// The engine is the incremental checker (`tsox::IncrementalProject`, the same query layer the CLI
-// uses by default), opened over an in-memory host. A change (`set_file`, `remove_file`) is only
-// recorded; the next `diagnostics` call applies the batch, refreshes the project and checks it.
-// Only the units a change reaches are checked again; a file with an unchanged result is a lookup.
-// The engine is plain Rust (no JavaScript types) so it runs under `cargo test`; `TsoxProject` in
-// `lib.rs` is the thin JavaScript wrapper.
+// The engine is the query layer the CLI and the language server use (`tsox::IncrementalProject`),
+// opened over an in-memory host that stands in for the file system. `set_file` and `remove_file`
+// write that map and do no checking. The next `diagnostics` call refreshes the project from the
+// map: the layer reads what changed, rechecks only the units the change reaches, and answers the
+// rest from its memos. A file added or removed rebuilds the module graph, since a new file can
+// satisfy an import that was missing. The engine is plain Rust (no JavaScript types) so it runs
+// under `cargo test`; `TsoxProject` in `lib.rs` is the thin JavaScript wrapper.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -53,15 +54,11 @@ impl Host for Counting {
 pub struct Stats {
     /// Reads of the project's own files (not the embedded libraries).
     pub reads: usize,
-    /// Times the module graph was built: once when the project opens, and again whenever a
-    /// change touched the graph (an import, a file added or removed, the config).
+    /// Module graphs built: once when the project opens, and again whenever the graph changed (a
+    /// file added or removed, an import, the config).
     pub builds: usize,
     /// Units the checker ran for (a unit answered from its memo is not counted).
     pub checks: usize,
-    /// Recorded changes applied to the file map.
-    pub applied: usize,
-    /// Recorded changes not yet applied.
-    pub pending: usize,
     /// Files in the current graph, libraries included; zero before the first check.
     pub files_in_graph: usize,
     /// Estimated bytes the results hold, and the budget for them.
@@ -69,24 +66,27 @@ pub struct Stats {
     pub budget_bytes: u64,
 }
 
+/// The compiler options a project has when the caller gives none: tsc's own.
+pub const DEFAULT_COMPILER_OPTIONS: &str = "{}";
+
 pub struct Engine {
     files: Arc<MemoryHost>,
     counting: Arc<Counting>,
     host: Arc<dyn Host>,
     root: PathBuf,
     tsconfig: PathBuf,
-    pending: BTreeMap<PathBuf, Option<String>>,
+    // Opened on the first use, and dropped by every change when `cold`.
     project: Option<IncrementalProject>,
-    // Nothing is kept from one check to the next: a change drops the project, so the next call
-    // opens it and checks from nothing.
     cold: bool,
     available_memory: Option<u64>,
-    // A file was added or removed since the project last rebuilt its graph. The database
-    // does not see a new file on an in-memory host, so the graph is rebuilt for it.
-    topology: bool,
-    // Whether the last check covers the files as they are now.
-    checked: bool,
-    applied: usize,
+    // A file was added or removed since the graph was last built. The layer notices changed text
+    // on its own; a new or missing file needs the graph rebuilt, which the CLI's watcher does the
+    // same way.
+    rescan: bool,
+    // The file map changed since the last successful check. The map is the only input here (there
+    // is no disk to change underneath it), so a request with nothing dirty needs no refresh and no
+    // check: its answer is in the project.
+    dirty: bool,
     builds: usize,
     checks: usize,
 }
@@ -94,7 +94,7 @@ pub struct Engine {
 impl Engine {
     /// `files` maps absolute paths to text. `tsconfig` is the path of a config file inside
     /// `files`; with none, a `tsconfig.json` is made from `compiler_options_json` (the text of a
-    /// `compilerOptions` object, `{}` for none) at `<root>/tsconfig.json`.
+    /// `compilerOptions` object) at `<root>/tsconfig.json`.
     pub fn new(
         files: BTreeMap<String, String>,
         root: &str,
@@ -135,26 +135,35 @@ impl Engine {
             host,
             root,
             tsconfig,
-            pending: BTreeMap::new(),
             project: None,
             cold,
             available_memory: None,
-            topology: false,
-            checked: false,
-            applied: 0,
+            rescan: false,
+            dirty: true,
             builds: 0,
             checks: 0,
         })
     }
 
-    /// Records a new text for `path`. Nothing is read or checked.
+    /// Writes `text` as the file at `path`. Nothing is read or checked.
     pub fn set_file(&mut self, path: &str, text: String) {
-        self.pending.insert(absolute(&self.root, path), Some(text));
+        let path = absolute(&self.root, path);
+        if !self.files.is_file(&path) {
+            self.rescan = true;
+        }
+        self.files.set(&path, text);
+        self.dirty = true;
+        self.forget_if_cold();
     }
 
-    /// Records that `path` is gone. Nothing is read or checked.
+    /// Removes the file at `path`, if there is one. Nothing is read or checked.
     pub fn remove_file(&mut self, path: &str) {
-        self.pending.insert(absolute(&self.root, path), None);
+        let path = absolute(&self.root, path);
+        if self.files.remove(&path) {
+            self.rescan = true;
+        }
+        self.dirty = true;
+        self.forget_if_cold();
     }
 
     /// What the embedder can still give out, in bytes. It lowers the budget's ceiling.
@@ -162,87 +171,77 @@ impl Engine {
         self.available_memory = Some(bytes);
     }
 
+    /// The query layer's own counters since the last call: runs and time per query, where the
+    /// clock is available (natively; on wasm the time reads zero and only the runs count).
+    #[cfg(test)]
+    pub fn take_query_metrics(&self) -> Vec<tsox::QueryMetric> {
+        self.project
+            .as_ref()
+            .map_or_else(Vec::new, IncrementalProject::take_query_metrics)
+    }
+
     pub fn stats(&self) -> Stats {
         let memory = self.project.as_ref().map(IncrementalProject::memory);
         Stats {
-            result_bytes: memory.map_or(0, |m| m.result_bytes()),
-            budget_bytes: memory.map_or(0, |m| m.budget(self.available_memory)),
             reads: self.counting.reads.load(Ordering::Relaxed),
             builds: self.builds,
             checks: self.checks,
-            applied: self.applied,
-            pending: self.pending.len(),
             files_in_graph: self
                 .project
                 .as_ref()
                 .map_or(0, |project| project.graph().module_graph().len()),
+            result_bytes: memory.as_ref().map_or(0, |m| m.result_bytes()),
+            budget_bytes: memory.map_or(0, |m| m.budget(self.available_memory)),
         }
     }
 
-    // Writes the recorded changes into the file map. Any change makes the last check stale.
-    fn apply_pending(&mut self) {
-        if self.pending.is_empty() {
-            return;
-        }
-        for (path, change) in std::mem::take(&mut self.pending) {
-            let existed = self.files.is_file(&path);
-            match change {
-                Some(text) => {
-                    if !existed {
-                        self.topology = true;
-                    }
-                    self.files.set(&path, text);
-                }
-                None => {
-                    if existed {
-                        self.topology = true;
-                    }
-                    self.files.remove(&path);
-                }
-            }
-            self.applied += 1;
-        }
-        self.checked = false;
+    // A cold project keeps nothing from one check to the next: the next call opens it again.
+    fn forget_if_cold(&mut self) {
         if self.cold {
             self.project = None;
         }
     }
 
-    // Opens the project on first use, then refreshes and checks it when a change is pending.
-    // Unchanged files are looked up in the last result; only what a change reaches is checked.
+    // Opens the project on first use, rebuilds it when a file came or went, then refreshes and
+    // checks it. `check` reads the files that changed on its own, so a change that keeps the
+    // graph costs only the units it reaches.
     fn sync(&mut self) -> Result<(), String> {
-        if self.checked {
+        if self.project.is_some() && !self.dirty {
             return Ok(());
         }
-        let first = self.project.is_none();
-        if first {
-            let project = IncrementalProject::open_with_host(self.host.clone(), &self.tsconfig)?;
+        let opened = self.project.is_none();
+        if opened {
+            let mut project =
+                IncrementalProject::open_with_host(self.host.clone(), &self.tsconfig)?;
+            if let Some(bytes) = self.available_memory {
+                project.set_host_memory(Some(bytes));
+            }
             self.project = Some(project);
+            // Opening reads every file once, so there is nothing left to rescan.
+            self.rescan = false;
             self.builds += 1;
         }
         let project = self.project.as_mut().expect("the project was just opened");
-        if self.topology && !first {
+        if self.rescan {
             project.rebuild()?;
-            self.builds += 1;
+            self.rescan = false;
         }
-        self.topology = false;
-        project.refresh()?;
         project.check()?;
         let stats = project.stats();
         self.checks += stats.units_checked;
-        // The first check after opening is part of the build that opened it.
-        if stats.rebuilt && !first {
+        // A rebuild made by the check itself, or by the rescan above, is one build. The first
+        // check after opening is part of the build that opened the project.
+        if stats.rebuilt && !opened {
             self.builds += 1;
         }
-        self.checked = true;
+        self.dirty = false;
         Ok(())
     }
 
-    /// The diagnostics of one file. Checks the project first if a change is pending.
+    /// The diagnostics of one file. Brings the project up to date first if a change is pending.
     pub fn diagnostics(&mut self, path: &str) -> Result<Vec<WasmDiagnostic>, String> {
         let path = absolute(&self.root, path);
-        self.apply_pending();
-        if !self.host.is_file(&path) {
+        if !self.files.is_file(&path) {
             return Err(format!("no such file in the project: {}", path.display()));
         }
         // Arms the checker's recursion guard: a wasm build has no thread to arm it, and an
@@ -257,8 +256,9 @@ impl Engine {
             .ok_or_else(|| format!("{} is not in the project", path.display()))?;
         match &file.outcome {
             FileOutcome::Checked(list) => {
+                // Read from the map, not the host: the reads counted are the checker's, not this.
                 let source = self
-                    .host
+                    .files
                     .read_to_string(&path)
                     .map_err(|error| error.to_string())?;
                 let line_index = LineIndex::new(&source);
@@ -271,81 +271,6 @@ impl Engine {
             FileOutcome::CheckFailed(error) => Err(format!("the check failed: {error}")),
         }
     }
-}
-
-// The options `checkSource` has always used when the caller gives none.
-const DEFAULT_SINGLE_OPTIONS: &str = r#"{"strict":true,"noUncheckedIndexedAccess":true,"noPropertyAccessFromIndexSignature":true,"allowUnreachableCode":false}"#;
-
-/// `checkSource`: a project of one file, on the same engine as any other project, so the standard
-/// library is there. The engine is kept while the file name stays the same, so the library is
-/// checked once.
-pub struct SingleFile {
-    compiler_options: String,
-    open: Option<(String, Engine)>,
-}
-
-impl SingleFile {
-    /// `options` are the boolean compiler options the caller set, or `None` for the defaults.
-    pub fn new(options: Option<&BTreeMap<String, bool>>) -> Self {
-        let mut fields: Vec<String> = match options {
-            Some(map) => {
-                let mut map = map.clone();
-                // An unset `strict` is off here, whatever a tsconfig would default it to.
-                map.entry("strict".to_string()).or_insert(false);
-                map.iter()
-                    .map(|(name, on)| format!("\"{name}\":{on}"))
-                    .collect()
-            }
-            None => vec![DEFAULT_SINGLE_OPTIONS.trim_matches(['{', '}']).to_string()],
-        };
-        fields.push("\"jsx\":\"preserve\"".to_string());
-        SingleFile {
-            compiler_options: format!("{{{}}}", fields.join(",")),
-            open: None,
-        }
-    }
-
-    pub fn check(&mut self, source: &str, file_name: &str) -> Result<Vec<WasmDiagnostic>, String> {
-        match &mut self.open {
-            Some((name, engine)) if name == file_name => {
-                engine.set_file(file_name, source.to_string())
-            }
-            _ => {
-                let config = format!(
-                    "{{\"compilerOptions\":{},\"files\":[{}]}}",
-                    self.compiler_options,
-                    json_string(file_name)
-                );
-                let files = BTreeMap::from([
-                    (file_name.to_string(), source.to_string()),
-                    ("tsconfig.json".to_string(), config),
-                ]);
-                let engine = Engine::new(files, "/project", Some("tsconfig.json"), "{}", false)?;
-                self.open = Some((file_name.to_string(), engine));
-            }
-        }
-        let (_, engine) = self.open.as_mut().expect("the engine was just opened");
-        let full = absolute(&engine.root, file_name).display().to_string();
-        let mut list = engine.diagnostics(file_name)?;
-        // The caller knows the file by the name it gave, not by where the engine put it.
-        for diagnostic in &mut list {
-            diagnostic.rename(&full, file_name);
-        }
-        Ok(list)
-    }
-}
-
-fn json_string(text: &str) -> String {
-    let mut out = String::from('"');
-    for c in text.chars() {
-        match c {
-            '"' | '\\' => out.extend(['\\', c]),
-            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 // A path as the engine keys it: absolute, joined to the root when it is relative.
@@ -397,11 +322,22 @@ mod tests {
     }
 
     #[test]
-    fn a_single_source_sees_the_standard_library() {
-        let mut single = SingleFile::new(None);
+    fn a_project_of_one_file_sees_the_standard_library() {
+        let one = |source: &str| {
+            Engine::new(
+                BTreeMap::from([("/project/a.ts".to_string(), source.to_string())]),
+                "/project",
+                None,
+                r#"{"strict": true}"#,
+                false,
+            )
+            .unwrap()
+            .diagnostics("/project/a.ts")
+            .unwrap()
+        };
         let ok = "const n: string = 'a'.toUpperCase(); [1].map((x) => x);";
-        assert!(messages(&single.check(ok, "a.ts").unwrap()).is_empty());
-        let bad = single.check("let y: string = 1;", "a.ts").unwrap();
+        assert!(messages(&one(ok)).is_empty());
+        let bad = one("let y: string = 1;");
         assert_eq!(bad.len(), 1);
         assert!(bad[0].json_row().contains("not assignable"));
     }
@@ -447,7 +383,7 @@ mod tests {
     }
 
     #[test]
-    fn a_change_is_deferred_until_the_next_request() {
+    fn a_change_is_seen_by_the_next_request() {
         let mut engine = engine(0);
         engine.diagnostics("/project/src/a.ts").unwrap();
         let before = engine.stats();
@@ -461,17 +397,19 @@ mod tests {
             "export const b: number = 2;\n".to_string(),
         );
         let recorded = engine.stats();
-        assert_eq!(recorded.pending, 1, "two edits of one file are one change");
         assert_eq!(
             recorded.reads, before.reads,
             "recording a change reads nothing"
         );
         assert_eq!(recorded.builds, before.builds);
+        assert_eq!(
+            recorded.checks, before.checks,
+            "recording a change checks nothing"
+        );
 
         let a = engine.diagnostics("/project/src/a.ts").unwrap();
         assert!(a.is_empty(), "b is a number now: {:?}", messages(&a));
         let after = engine.stats();
-        assert_eq!((after.pending, after.applied), (0, 1));
         assert_eq!(after.builds, before.builds, "a body edit rebuilds nothing");
         assert!(after.checks > before.checks, "b is checked again");
     }
@@ -497,10 +435,226 @@ mod tests {
     }
 
     #[test]
+    fn a_removed_file_that_is_imported_is_reported_missing() {
+        let mut engine = engine(0);
+        assert!(!engine.diagnostics("/project/src/a.ts").unwrap().is_empty());
+        engine.remove_file("/project/src/b.ts");
+        let after = engine.diagnostics("/project/src/a.ts").unwrap();
+        assert!(
+            messages(&after)
+                .iter()
+                .any(|m| m.contains("Cannot find module")),
+            "{:?}",
+            messages(&after)
+        );
+    }
+
+    #[test]
+    fn a_request_with_nothing_changed_reads_and_checks_nothing() {
+        let mut engine = engine(0);
+        engine.diagnostics("/project/src/a.ts").unwrap();
+        let settled = engine.stats();
+        for file in [
+            "/project/src/a.ts",
+            "/project/src/b.ts",
+            "/project/src/a.ts",
+        ] {
+            engine.diagnostics(file).unwrap();
+        }
+        let after = engine.stats();
+        assert_eq!(after.checks, settled.checks, "nothing was checked again");
+        assert_eq!(after.builds, settled.builds, "nothing was built again");
+        assert_eq!(after.reads, settled.reads, "nothing was read again");
+    }
+
+    #[test]
     fn a_file_that_is_not_in_the_project_is_an_error_not_an_empty_list() {
         let mut engine = engine(0);
         let error = engine.diagnostics("/project/src/none.ts").unwrap_err();
         assert!(error.contains("no such file"), "{error}");
+    }
+
+    // Times the phases of one project over a real directory and prints the query layer's counters
+    // for each phase. Natively the clock is real, so this shows where the time goes. Ignored unless
+    // the project is named:
+    //
+    //   TSOX_WASM_DUMP_ROOT=/path/to/src TSOX_WASM_DUMP_OPTIONS='{"strict":true}' \
+    //     cargo test -p tsox-wasm --lib -- --ignored --nocapture profile_a_real_project
+    #[test]
+    #[ignore = "names a real project through TSOX_WASM_DUMP_ROOT"]
+    fn profile_a_real_project() {
+        use std::time::Instant;
+        let root = std::env::var("TSOX_WASM_DUMP_ROOT").expect("TSOX_WASM_DUMP_ROOT");
+        let options = std::env::var("TSOX_WASM_DUMP_OPTIONS").unwrap_or_else(|_| "{}".into());
+        let root = std::fs::canonicalize(root).unwrap();
+        let mut all = Vec::new();
+        fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    if path.file_name().is_some_and(|n| n == "node_modules") {
+                        continue;
+                    }
+                    walk(&path, out);
+                } else if std::fs::read_to_string(&path).is_ok() {
+                    out.push(path);
+                }
+            }
+        }
+        walk(&root, &mut all);
+        all.sort();
+        let mut files = BTreeMap::new();
+        for path in &all {
+            let key = format!("/project/{}", path.strip_prefix(&root).unwrap().display());
+            files.insert(key, std::fs::read_to_string(path).unwrap());
+        }
+        let targets: Vec<String> = files
+            .keys()
+            .filter(|k| k.ends_with(".ts") && !k.ends_with(".d.ts"))
+            .cloned()
+            .collect();
+        let print_metrics = |label: &str, engine: &Engine| {
+            println!("-- {label}");
+            for row in engine.take_query_metrics() {
+                println!(
+                    "   {:<24} {:>8} runs {:>12.1} ms",
+                    row.name,
+                    row.runs,
+                    row.time.as_secs_f64() * 1000.0
+                );
+            }
+        };
+
+        let mut engine = Engine::new(files.clone(), "/project", None, &options, false).unwrap();
+        let t = Instant::now();
+        for target in &targets {
+            engine.diagnostics(target).unwrap();
+        }
+        println!("first pass over {} files: {:?}", targets.len(), t.elapsed());
+        print_metrics("first pass", &engine);
+
+        let t = Instant::now();
+        for target in &targets {
+            engine.diagnostics(target).unwrap();
+        }
+        println!("second pass, nothing changed: {:?}", t.elapsed());
+        print_metrics("second pass", &engine);
+
+        let edited = &targets[0];
+        let text = format!("{}\n// edit\n", files[edited]);
+        let t = Instant::now();
+        engine.set_file(edited, text);
+        for target in &targets {
+            engine.diagnostics(target).unwrap();
+        }
+        println!("one edit then all files: {:?}", t.elapsed());
+        print_metrics("one edit", &engine);
+        println!("{:?}", engine.stats());
+    }
+
+    // Phases of one project over a real directory: the graph build, the first check, and the
+    // diagnostics, each with its time, the query layer's counters, and the live heap it adds and
+    // the peak it reaches (the counting allocator, so this is what the phase keeps, not what the
+    // wasm memory reserved). Run alone (`--exact`, one thread): the counters are process-wide.
+    //
+    //   TSOX_WASM_DUMP_ROOT=/path/to/package TSOX_WASM_DUMP_OPTIONS='{...}' \
+    //   TSOX_WASM_PROFILE_SRC=1 cargo test -p tsox-wasm --lib -- --ignored --exact --nocapture \
+    //     --test-threads=1 profile_phases_of_a_real_project
+    #[test]
+    #[ignore = "names a real project through TSOX_WASM_DUMP_ROOT"]
+    fn profile_phases_of_a_real_project() {
+        use crate::counting_alloc::{self, LIVE, PEAK};
+        use std::sync::atomic::Ordering::Relaxed;
+        use std::time::Instant;
+        let root = std::env::var("TSOX_WASM_DUMP_ROOT").expect("TSOX_WASM_DUMP_ROOT");
+        let options = std::env::var("TSOX_WASM_DUMP_OPTIONS").unwrap_or_else(|_| "{}".into());
+        let src_only = std::env::var("TSOX_WASM_PROFILE_SRC").is_ok();
+        let root = std::fs::canonicalize(root).unwrap();
+        let mut all = Vec::new();
+        fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    if path
+                        .file_name()
+                        .is_some_and(|n| n == "node_modules" || n == "__tests__")
+                    {
+                        continue;
+                    }
+                    walk(&path, out);
+                } else if std::fs::read_to_string(&path).is_ok() {
+                    out.push(path);
+                }
+            }
+        }
+        walk(&root, &mut all);
+        all.sort();
+        let mut files = BTreeMap::new();
+        for path in &all {
+            let rel = path.strip_prefix(&root).unwrap().display().to_string();
+            let name = path.file_name().unwrap().to_string_lossy().to_string();
+            if src_only && (!rel.starts_with("src/") || name.contains(".test.")) {
+                continue;
+            }
+            files.insert(
+                format!("/project/{rel}"),
+                std::fs::read_to_string(path).unwrap(),
+            );
+        }
+        let targets: Vec<String> = files
+            .keys()
+            .filter(|k| k.ends_with(".ts") || k.ends_with(".tsx"))
+            .filter(|k| !k.ends_with(".d.ts"))
+            .cloned()
+            .collect();
+
+        let base = counting_alloc::begin();
+        let mut engine = Engine::new(files, "/project", None, &options, false).unwrap();
+        println!(
+            "inputs: {} targets, live {:.1} MB",
+            targets.len(),
+            (LIVE.load(Relaxed) - base) as f64 / 1e6
+        );
+        let phase = |label: &str, engine: &Engine, started: Instant, base: usize| {
+            println!(
+                "-- {label}: {:?}, live +{:.1} MB, peak +{:.1} MB",
+                started.elapsed(),
+                (LIVE.load(Relaxed) as f64 - base as f64) / 1e6,
+                (PEAK.load(Relaxed) as f64 - base as f64) / 1e6,
+            );
+            for row in engine.take_query_metrics() {
+                println!(
+                    "   {:<24} {:>8} runs {:>12.1} ms",
+                    row.name,
+                    row.runs,
+                    row.time.as_secs_f64() * 1000.0
+                );
+            }
+        };
+
+        // Graph build: open the layer over the same host and tsconfig, with nothing checked yet.
+        let base = counting_alloc::begin();
+        let started = Instant::now();
+        let project =
+            IncrementalProject::open_with_host(engine.host.clone(), &engine.tsconfig).unwrap();
+        engine.project = Some(project);
+        phase("graph build", &engine, started, base);
+
+        // First check: the library providers, the library rounds, and every unit.
+        let base = counting_alloc::begin();
+        let started = Instant::now();
+        engine.project.as_mut().unwrap().check().unwrap();
+        phase("first check", &engine, started, base);
+
+        // Diagnostics: the file reports and the diagnostic values for every target.
+        let base = counting_alloc::begin();
+        let started = Instant::now();
+        let mut total = 0;
+        for target in &targets {
+            total += engine.diagnostics(target).unwrap().len();
+        }
+        phase("diagnostics", &engine, started, base);
+        println!("diagnostics: {total}; stats {:?}", engine.stats());
     }
 
     #[test]
@@ -561,9 +715,16 @@ mod tests {
         let mut engine = Engine::new(files, "/project", None, &options, false).unwrap();
         let mut text = String::new();
         for target in &targets {
-            let list = engine.diagnostics(target).unwrap();
-            let rows: Vec<String> = list.iter().map(|d| d.json_row()).collect();
-            writeln!(text, "{{\"f\":{target:?},\"d\":[{}]}}", rows.join(",")).unwrap();
+            // A file the engine cannot check is recorded, not a panic: parity covers errors too.
+            match engine.diagnostics(target) {
+                Ok(list) => {
+                    let rows: Vec<String> = list.iter().map(|d| d.json_row()).collect();
+                    writeln!(text, "{{\"f\":{target:?},\"d\":[{}]}}", rows.join(",")).unwrap();
+                }
+                Err(error) => {
+                    writeln!(text, "{{\"f\":{target:?},\"error\":{error:?}}}").unwrap();
+                }
+            }
         }
         std::fs::write(out, text).unwrap();
         println!("{} files, stats {:?}", targets.len(), engine.stats());

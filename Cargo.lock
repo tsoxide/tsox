@@ -2309,11 +2309,13 @@ name = "tsox-wasm"
 version = "0.1.0"
 dependencies = [
  "console_error_panic_hook",
+ "dhat",
  "js-sys",
  "serde",
  "serde-wasm-bindgen",
  "tsox",
  "wasm-bindgen",
+ "xxhash-rust",
 ]
 
 [[package]]

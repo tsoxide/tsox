@@ -1,12 +1,12 @@
 // The depth limits of the built module, one fresh process per input. A trap leaves an instance
-// unusable, so every case must start from a new process, not a new `TsoxChecker`.
+// unusable, so every case must start from a new process, not a new `TsoxProject`.
 //   TSOX_WASM=/path/to/tsox.js node crates/tsox-wasm/test/limits.cjs
 const { spawnSync } = require("node:child_process");
 const path = require("node:path");
 
 if (process.argv[2] === "--case") {
   const [kind, count] = [process.argv[3], Number(process.argv[4])];
-  const { TsoxChecker } = require(
+  const { TsoxProject } = require(
     process.env.TSOX_WASM || path.resolve(__dirname, "../../../npm/tsox/node/tsox.js"),
   );
   const make = {
@@ -17,7 +17,7 @@ if (process.argv[2] === "--case") {
     calls: (n) => "declare function f(x: any): any;\nconst x = " + "f(".repeat(n) + "1" + ")".repeat(n) + ";",
   }[kind];
   try {
-    const list = new TsoxChecker().checkSource(make(count), "a.ts");
+    const list = new TsoxProject({ "/project/a.ts": make(count) }).diagnostics("/project/a.ts");
     console.log(list.some((d) => /nested too deeply/.test(d.message)) ? "diagnostic" : "ok");
   } catch (error) {
     console.log(typeof error === "string" ? "refused" : "TRAP " + error.name);

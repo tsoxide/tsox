@@ -2,14 +2,19 @@
 
 **Front end.** The browser build, a wasm-bindgen `cdylib`:
 
-- `TsoxChecker`: `checkSource(source, fileName)` for one file, with optional compiler options.
-- `TsoxProject`: a project of files held in memory, checked by the incremental checker (the query
-  layer the CLI uses by default). The first `diagnostics(path)` opens the project; a change
-  (`setFile`, `removeFile`) is applied by the next call, which rechecks only the units it reaches.
-  Adding or removing a file rebuilds the module graph. It reads through a `Host` over the files the
-  caller gives and the standard-library files embedded in the module (the `embedded-libs` feature),
-  so it needs no file system and no WASI. With `cold: true` a change drops the project and the next
-  call checks from nothing.
+- `buildId()` and `takeLibraryEntries()`: the build this module was made from, and the checked
+  files (library and project) an instance keeps. A stored file is used only when every answer it
+  relied on still holds. A host persists the entries and passes them to a new instance
+  in `libraryCache`. Entries are keyed by the build's fingerprint, so another build never reads
+  them. The cache lives in the instance; the host, not this crate, decides where it is kept.
+- `TsoxProject`: the only entry point. A project of files held in memory, checked by the
+  incremental query layer (`tsox::IncrementalProject`, the one the CLI and the language server use).
+  The first `diagnostics(path)` opens the project; `setFile` and `removeFile` write the file map,
+  and the next call refreshes the project from it and rechecks only the units the change reaches.
+  A file added or removed rebuilds the module graph. The engine reads through a `Host` over the
+  files the caller gives and the standard-library files embedded in the module (the `embedded-libs`
+  feature), so it needs no file system and no WASI. With `cold: true` a change drops the project and
+  the next call checks from nothing.
 
 Depends only on the `tsox` facade, with `wasm`, `module-resolution` and `embedded-libs`.
 Positions are UTF-16 code units, as JavaScript and editors expect.
