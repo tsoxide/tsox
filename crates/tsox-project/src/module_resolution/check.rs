@@ -36,7 +36,7 @@ pub trait UnitMemo: Sync {
     }
 
     /// Called once the providers have all answered, in file order, before the first pass.
-    fn providers_ready(&self, _units: &[(FileId, UnitExports)]) {}
+    fn providers_ready(&self, _units: &[(FileId, std::sync::Arc<UnitExports>)]) {}
 
     /// A digest of everything the first pass was answered from, or `None` when some unit was
     /// not answered by the memo (the second pass is then never kept or reused). Two equal
@@ -761,7 +761,9 @@ fn global_namespaces(units: &[(FileId, &UnitExports)]) -> Vec<GlobalNamespace> {
 }
 
 /// The result of checking one file, as the report and the exports it hands on.
-pub type Checked = (FileReport, Option<UnitExports>);
+/// A checked file and, when it is a unit others depend on, its exports. The exports are shared:
+/// a library round's results are kept by the memo and handed out without a copy.
+pub type Checked = (FileReport, Option<std::sync::Arc<UnitExports>>);
 
 // What one unit hands back: its files, and the files of a cycle that did not settle.
 #[derive(Clone, Default)]
@@ -819,7 +821,7 @@ pub fn run_project(
     let providers = ambient_providers(graph);
     let mut files: Vec<FileReport> = Vec::new();
     let mut unsettled: Vec<FileId> = Vec::new();
-    let mut provider_units: Vec<(FileId, UnitExports)> = Vec::new();
+    let mut provider_units: Vec<(FileId, std::sync::Arc<UnitExports>)> = Vec::new();
     // Whether the memo took the providers; when it did not, it is not asked about the units either.
     let mut memo = options.memo;
     if !providers.is_empty() {
@@ -892,7 +894,7 @@ pub fn run_project(
                 let library_units: Vec<(FileId, &UnitExports)> = provider_units
                     .iter()
                     .filter(|(id, _)| is_library(*id))
-                    .map(|(id, unit)| (*id, unit))
+                    .map(|(id, unit)| (*id, &**unit))
                     .collect();
                 let nested_key =
                     library_round_key(options, NESTED_ROUND, graph, &library_units, &nested);
@@ -946,7 +948,7 @@ pub fn run_project(
                 let es_units: Vec<(FileId, &UnitExports)> = provider_units
                     .iter()
                     .filter(|(id, _)| is_library(*id) && !dom_family(*id))
-                    .map(|(id, unit)| (*id, unit))
+                    .map(|(id, unit)| (*id, &**unit))
                     .collect();
                 let dom_key = library_round_key(options, DOM_ROUND, graph, &es_units, &dom);
                 let es_globals = Globals::build(graph, &es_units);
@@ -984,7 +986,7 @@ pub fn run_project(
                 let library_units: Vec<(FileId, &UnitExports)> = provider_units
                     .iter()
                     .filter(|(id, _)| is_library(*id))
-                    .map(|(id, unit)| (*id, unit))
+                    .map(|(id, unit)| (*id, &**unit))
                     .collect();
                 let library_globals = Globals::build(graph, &library_units);
                 let second = Project {
@@ -1021,7 +1023,7 @@ pub fn run_project(
         }
     }
     let provider_refs: Vec<(FileId, &UnitExports)> =
-        provider_units.iter().map(|(id, u)| (*id, u)).collect();
+        provider_units.iter().map(|(id, u)| (*id, &**u)).collect();
     let mut globals = Globals::build(graph, &provider_refs);
     // The wildcard test looks at the providers only, in both passes.
     let wildcard_declared = provider_refs
@@ -1054,12 +1056,16 @@ pub fn run_project(
     // check after the passes (see `report_cross_file_returns`). A file the second pass runs
     // again is taken from the second pass.
     let mut return_reads: FxHashMap<FileId, Vec<crate::unit::ReturnRead>> = FxHashMap::default();
-    for (id, unit) in provider_units.iter().map(|(id, unit)| (*id, unit)).chain(
-        first
-            .files
-            .iter()
-            .filter_map(|(report, unit)| unit.as_ref().map(|u| (report.file_id, u))),
-    ) {
+    for (id, unit) in provider_units
+        .iter()
+        .map(|(id, unit)| (*id, &**unit))
+        .chain(
+            first
+                .files
+                .iter()
+                .filter_map(|(report, unit)| unit.as_ref().map(|u| (report.file_id, &**u))),
+        )
+    {
         if !unit.return_reads.is_empty() {
             return_reads.insert(id, unit.return_reads.clone());
         }
@@ -1225,7 +1231,7 @@ pub fn run_project(
             .map(|(report, _)| report.file_id)
             .collect();
         drop(used_names);
-        let mut rebuilt: Vec<(FileId, UnitExports)> = Vec::new();
+        let mut rebuilt: Vec<(FileId, std::sync::Arc<UnitExports>)> = Vec::new();
         if !script_sources.is_empty() {
             let scripts = Project {
                 graph,
@@ -1254,9 +1260,9 @@ pub fn run_project(
                 .files
                 .iter()
                 .filter(|(report, _)| !rebuilt_ids.contains(&report.file_id))
-                .filter_map(|(report, unit)| unit.as_ref().map(|u| (report.file_id, u))),
+                .filter_map(|(report, unit)| unit.as_ref().map(|u| (report.file_id, &**u))),
         );
-        all.extend(rebuilt.iter().map(|(id, unit)| (*id, unit)));
+        all.extend(rebuilt.iter().map(|(id, unit)| (*id, &**unit)));
         all.sort_by_key(|(id, _)| *id);
         let mut second_globals = Globals::build(graph, &all);
         second_globals.bare_reportable = bare_specifiers_are_reportable(graph, wildcard_declared);
@@ -1293,7 +1299,7 @@ pub fn run_project(
                 Some(affected_files(graph, &seeds))
             };
         let mut providers2 = provider_set.clone();
-        let mut units2: Vec<(FileId, UnitExports)> = provider_units.clone();
+        let mut units2: Vec<(FileId, std::sync::Arc<UnitExports>)> = provider_units.clone();
         let mut kept: Vec<FileReport> = Vec::new();
         if let Some(affected) = &affected {
             for (report, unit) in first.files {
@@ -1533,7 +1539,7 @@ thread_local! {
 struct PassSetup<'a> {
     graph: &'a ModuleGraph,
     providers: &'a std::collections::HashSet<FileId>,
-    provider_units: &'a [(FileId, UnitExports)],
+    provider_units: &'a [(FileId, std::sync::Arc<UnitExports>)],
     in_cycle: &'a std::collections::HashSet<FileId>,
     max_cycle_rounds: Option<usize>,
     cancel: Option<&'a CancelToken>,
@@ -1566,7 +1572,7 @@ fn run_pass(setup: &PassSetup<'_>, globals: Globals) -> UnitResult {
         probe: &[],
     };
     for (id, unit) in setup.provider_units {
-        project.publish(*id, unit.clone());
+        project.publish(*id, (**unit).clone());
     }
     let waits = unit_dependencies(setup.graph);
     let outcomes = run_units(check_pool(), &waits, setup.cancel, |unit, _| {
@@ -1876,7 +1882,7 @@ fn recheck_members(
     }
     for (report, exports) in &previous.files {
         if let Some(exports) = exports {
-            project.publish(report.file_id, exports.clone());
+            project.publish(report.file_id, (**exports).clone());
         }
     }
     let again = check_files(project, changed);
@@ -1912,7 +1918,7 @@ fn run_unit_kept(project: &Project<'_>, setup: &PassSetup<'_>, unit: usize) -> U
         cache.work(UnitWork::Reused);
         for (report, unit_exports) in &held.result.files {
             if let Some(unit_exports) = unit_exports {
-                project.publish(report.file_id, unit_exports.clone());
+                project.publish(report.file_id, (**unit_exports).clone());
             }
         }
         return held.result.clone();
@@ -1941,7 +1947,7 @@ fn run_unit_kept(project: &Project<'_>, setup: &PassSetup<'_>, unit: usize) -> U
             cache.work(UnitWork::Rechecked);
             for (report, unit_exports) in &done.files {
                 if let Some(unit_exports) = unit_exports {
-                    project.publish(report.file_id, unit_exports.clone());
+                    project.publish(report.file_id, (**unit_exports).clone());
                 }
             }
             done
@@ -1984,7 +1990,7 @@ fn run_unit(project: &Project<'_>, setup: &PassSetup<'_>, unit: usize) -> UnitRe
     {
         for (report, unit_exports) in &done.files {
             if let Some(unit_exports) = unit_exports {
-                project.publish(report.file_id, unit_exports.clone());
+                project.publish(report.file_id, (**unit_exports).clone());
             }
         }
         return done;
@@ -1997,7 +2003,7 @@ fn run_unit(project: &Project<'_>, setup: &PassSetup<'_>, unit: usize) -> UnitRe
         let id = members[0];
         let (report, unit_exports) = with_worker(|worker| check_file(project, worker, id));
         if let Some(unit_exports) = &unit_exports {
-            project.publish(id, unit_exports.clone());
+            project.publish(id, (**unit_exports).clone());
         }
         return UnitResult {
             files: vec![(report, unit_exports)],
@@ -2018,14 +2024,15 @@ fn run_unit(project: &Project<'_>, setup: &PassSetup<'_>, unit: usize) -> UnitRe
                 report.incomplete_reasons.push(reason);
             }
             if let Some(unit_exports) = unit_exports {
-                unit_exports.complete = false;
+                // Copy-on-write: the exports are shared with whatever kept them.
+                std::sync::Arc::make_mut(unit_exports).complete = false;
             }
         }
         unsettled.extend(members.iter().copied());
     }
     for (report, unit_exports) in &done {
         if let Some(unit_exports) = unit_exports {
-            project.publish(report.file_id, unit_exports.clone());
+            project.publish(report.file_id, (**unit_exports).clone());
         }
     }
     UnitResult {
@@ -2046,7 +2053,7 @@ pub fn check_unit_isolated(
     dependencies: &[(FileId, &UnitExports)],
     texts: &TextFn,
     cancel: Option<&CancelToken>,
-    provider_units: &[(FileId, UnitExports)],
+    provider_units: &[(FileId, std::sync::Arc<UnitExports>)],
     base: &ProviderBase,
     probe: &[(FileId, crate::bridge::ProbeRequest)],
 ) -> UnitResult {
@@ -2099,10 +2106,13 @@ pub struct ProviderBase {
 
 #[cfg(feature = "incremental")]
 impl ProviderBase {
-    pub fn build(graph: &ModuleGraph, provider_units: &[(FileId, UnitExports)]) -> Self {
+    pub fn build(
+        graph: &ModuleGraph,
+        provider_units: &[(FileId, std::sync::Arc<UnitExports>)],
+    ) -> Self {
         // The same globals `run_project` builds for its first pass.
         let provider_refs: Vec<(FileId, &UnitExports)> =
-            provider_units.iter().map(|(id, u)| (*id, u)).collect();
+            provider_units.iter().map(|(id, u)| (*id, &**u)).collect();
         let mut globals = Globals::build(graph, &provider_refs);
         let wildcard_declared = provider_refs
             .iter()
@@ -2504,7 +2514,7 @@ fn settle_cycle(
         for (report, unit_exports) in done.iter() {
             if let Some(unit_exports) = unit_exports {
                 if members.contains(&report.file_id) {
-                    project.publish(report.file_id, unit_exports.clone());
+                    project.publish(report.file_id, (**unit_exports).clone());
                 }
             }
         }
@@ -2524,7 +2534,7 @@ fn settle_cycle(
 
 // What the members export, in a form two passes can be compared by.
 fn fingerprint(
-    done: &[(FileReport, Option<UnitExports>)],
+    done: &[Checked],
     members: &[FileId],
 ) -> Vec<(
     FileId,
@@ -3217,7 +3227,7 @@ fn check_file(project: &Project<'_>, worker: &mut Worker, id: FileId) -> Checked
                             &output.exports,
                             &output.export_effects,
                         );
-                        unit_exports = Some(UnitExports {
+                        unit_exports = Some(std::sync::Arc::new(UnitExports {
                             function_effects: Arc::new(output.export_effects.clone()),
                             effects: Arc::new(effects),
                             names: Arc::new(output.export_names),
@@ -3229,7 +3239,7 @@ fn check_file(project: &Project<'_>, worker: &mut Worker, id: FileId) -> Checked
                             unresolved_names: output.unresolved_names,
                             globals: output.globals,
                             return_reads: output.return_reads,
-                        });
+                        }));
                         // `skipLibCheck` silences every diagnostic a declaration file would
                         // report; its declarations still reach the files that import it.
                         let skipped = graph.compiler_options().skip_lib_check

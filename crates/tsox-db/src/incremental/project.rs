@@ -115,7 +115,7 @@ impl SccOutput {
             .filter_map(|(report, exports)| {
                 exports
                     .as_ref()
-                    .map(|exports| (report.file_id, Arc::new(exports.clone())))
+                    .map(|exports| (report.file_id, exports.clone()))
             })
             .collect();
         // The exports are held twice: in the result and in `shared`.
@@ -795,7 +795,7 @@ fn register_import_reads(
 /// What the ambient providers declared in one check, with a digest of it.
 pub struct ProviderSet {
     env: u64,
-    units: Vec<(FileId, UnitExports)>,
+    units: Vec<(FileId, Arc<UnitExports>)>,
     // The bytes of every unit's export signature, counted once here for `memory`.
     signature_bytes: u64,
     // The globals and tables of the providers, built by the first unit that asks.
@@ -817,7 +817,7 @@ impl ProviderSet {
             .get_or_init(|| ProviderBase::build(graph, &self.units))
     }
 
-    fn new(graph: &ModuleGraph, units: Vec<(FileId, UnitExports)>) -> Self {
+    fn new(graph: &ModuleGraph, units: Vec<(FileId, Arc<UnitExports>)>) -> Self {
         // The digest is taken as the text is written, so the whole text is never held: the same
         // bytes, hashed in the same order, give the same environment key.
         let mut hasher = xxhash_rust::xxh3::Xxh3::new();
@@ -912,7 +912,11 @@ pub fn check_provider<'db>(
         format!(
             "{:?}{}",
             checked.0,
-            checked.1.as_ref().map(export_signature).unwrap_or_default()
+            checked
+                .1
+                .as_deref()
+                .map(export_signature)
+                .unwrap_or_default()
         )
         .as_bytes(),
     );
@@ -1178,7 +1182,7 @@ impl UnitMemo for Memo<'_> {
         output.map(|output| output.checked.clone())
     }
 
-    fn providers_ready(&self, units: &[(FileId, UnitExports)]) {
+    fn providers_ready(&self, units: &[(FileId, std::sync::Arc<UnitExports>)]) {
         let set = ProviderSet::new(&self.bundle.graph, units.to_vec());
         self.env.store(set.env, Ordering::SeqCst);
         self.base
