@@ -1,11 +1,9 @@
 //! The TypeScript standard-library declarations, served from the binary.
 //!
 //! A project check reads the library files by path, through a [`Host`], like any other file
-//! (see `tsox-project`'s module graph). Natively those paths are real files under
-//! [`library_directory`]. A browser has no such directory, so [`EmbeddedLibraries`] answers for
-//! those paths from a table compiled into the module, and hands every other path to the host
-//! it wraps. The table is behind the `embedded-libs` feature so a native build does not carry
-//! the 3.9 MB.
+//! (see `tsox-project`'s module graph). Every build carries them, so no front end reads the
+//! library directory from disk: a native host asks [`library_file`], and [`EmbeddedLibraries`]
+//! wraps a host that has no such files of its own.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -23,6 +21,17 @@ pub fn library_text(name: &str) -> Option<&'static str> {
         .binary_search_by_key(&name, |(file, _)| *file)
         .ok()
         .map(|index| table::LIBRARY_FILES[index].1)
+}
+
+/// The library file at `path`, when it is one directly under the library directory:
+/// `Some(None)` for a name there that no library has, `None` for any other path.
+pub fn library_file(path: &Path) -> Option<Option<&'static str>> {
+    let name = path
+        .strip_prefix(library_directory())
+        .ok()?
+        .to_str()
+        .filter(|name| !name.is_empty() && !name.contains(['/', '\\']))?;
+    Some(library_text(name))
 }
 
 /// The file names of every embedded library file, in file-name order.

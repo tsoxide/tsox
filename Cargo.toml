@@ -92,7 +92,7 @@ default = ["module-resolution", "incremental"]
 # Serialize and Deserialize on the diagnostic types. The wasm front end is the tsox-wasm
 # crate; it turns this on through its dependency on this one.
 wasm = ["tsox-base/wasm"]
-# The standard-library declarations embedded in the binary, for a build with no file system.
+# The standard library is always embedded, so this flag has no effect.
 embedded-libs = ["tsox-base/embedded-libs"]
 # A byte form for a checked unit (`UnitSnapshot`), for caching bundled library files.
 snapshot = ["tsox-checker/snapshot", "tsox-project?/snapshot"]

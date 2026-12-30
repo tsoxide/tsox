@@ -17,7 +17,6 @@ pub mod diagnostic_view;
 pub mod diagnostics;
 mod dom_only_globals;
 mod dom_value_globals;
-#[cfg(feature = "embedded-libs")]
 pub mod embedded_libs;
 pub mod error;
 pub mod file_id;

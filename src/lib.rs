@@ -19,7 +19,6 @@ pub use tsox_base::check_options::CheckOptions;
 pub use tsox_base::check_options::FlowOptions;
 pub use tsox_base::check_options::OptionField;
 pub use tsox_base::compiler_options::{EffectiveCompilerOptions, ScriptTarget};
-#[cfg(feature = "embedded-libs")]
 pub use tsox_base::embedded_libs::EmbeddedLibraries;
 pub use tsox_base::host::{Host, HostStat, MemoryHost, is_absolute_path};
 pub use tsox_base::standard_lib::{
