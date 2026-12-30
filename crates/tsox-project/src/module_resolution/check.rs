@@ -203,6 +203,9 @@ pub struct FileReport {
     /// Why this file's exports are partial, sorted and without duplicates; empty when they
     /// are complete. A file that imports a partial one stays quiet about a missing name.
     pub incomplete_reasons: Vec<IncompleteReason>,
+    /// The values of the file's enum members, which emit inlines for `const enum` reads. Empty
+    /// for a result replayed from a stored one: emit then keeps the enum, which runs at run time.
+    pub const_values: Vec<(DeclKey, tsox_model::ConstValue)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -1508,6 +1511,7 @@ fn failed_report(id: FileId, text: &str) -> FileReport {
         import_reads: None,
         options_read: tsox_base::check_options::OptionReads::all(),
         incomplete_reasons: Vec::new(),
+        const_values: Vec::new(),
     }
 }
 
@@ -2978,6 +2982,7 @@ fn check_file(project: &Project<'_>, worker: &mut Worker, id: FileId) -> Checked
     let mut import_reads = None;
     let mut options_read = tsox_base::check_options::OptionReads::all();
     let mut incomplete_reasons = Vec::new();
+    let mut const_values = Vec::new();
     let outcome = match graph.files().path(id) {
         None => FileOutcome::ReadFailed(format!("no path recorded for file {}", id.index())),
         Some(path) => match match project.texts.and_then(|texts| texts(id)) {
@@ -3096,6 +3101,12 @@ fn check_file(project: &Project<'_>, worker: &mut Worker, id: FileId) -> Checked
                     Ok(output) => {
                         options_read = output.options_read;
                         incomplete_reasons = output.incomplete_reasons.clone();
+                        const_values = output
+                            .model
+                            .const_values
+                            .iter()
+                            .map(|(key, value)| (*key, value.clone()))
+                            .collect();
                         let effects = records_for(
                             &output.export_names,
                             &output.exports,
@@ -3138,6 +3149,7 @@ fn check_file(project: &Project<'_>, worker: &mut Worker, id: FileId) -> Checked
             import_reads,
             options_read,
             incomplete_reasons,
+            const_values,
         },
         unit_exports,
     )

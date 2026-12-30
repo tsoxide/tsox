@@ -1,0 +1,60 @@
+//! `--emit` writes what the query layer checked.
+#![cfg(feature = "emit")]
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+fn run(name: &str, options: &str, source: &str) -> (i32, std::path::PathBuf) {
+    let root = std::env::temp_dir().join(format!("tsox-emit-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("src")).unwrap();
+    let config = format!(r#"{{"compilerOptions":{{{options}}},"include":["src"]}}"#);
+    fs::write(root.join("tsconfig.json"), config).unwrap();
+    fs::write(root.join("src/a.ts"), source).unwrap();
+    let status = Command::new(env!("CARGO_BIN_EXE_tsox"))
+        .args(["--project"])
+        .arg(root.join("tsconfig.json"))
+        .args(["--emit", "--no-lib-cache"])
+        .output()
+        .unwrap()
+        .status;
+    (status.code().unwrap_or(-1), root)
+}
+
+fn read(root: &Path, file: &str) -> Option<String> {
+    fs::read_to_string(root.join(file)).ok()
+}
+
+#[test]
+fn types_are_stripped_into_out_dir_under_root_dir() {
+    let (code, root) = run(
+        "strip",
+        r#""outDir":"out","rootDir":"src""#,
+        "const enum E { A = 4 }\nexport const v: number = E.A;\n",
+    );
+    assert_eq!(code, 0);
+    let js = read(&root, "out/a.js").expect("out/a.js");
+    assert!(js.contains("v = 4"), "{js}");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn no_emit_on_error_writes_nothing() {
+    let (code, root) = run(
+        "error",
+        r#""outDir":"out","rootDir":"src","noEmitOnError":true"#,
+        "export const v: number = \"x\";\n",
+    );
+    assert_eq!(code, 1);
+    assert!(read(&root, "out/a.js").is_none());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn common_js_is_refused_rather_than_printed_wrong() {
+    let (code, root) = run("cjs", r#""module":"commonjs""#, "export const v = 1;\n");
+    assert_eq!(code, 2);
+    assert!(read(&root, "src/a.js").is_none());
+    let _ = fs::remove_dir_all(root);
+}

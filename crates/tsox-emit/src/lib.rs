@@ -13,7 +13,7 @@ use oxc_codegen::{Codegen, CodegenOptions};
 use oxc_parser::Parser;
 use oxc_semantic::SemanticBuilder;
 use oxc_span::SourceType;
-use oxc_transformer::{TransformOptions, Transformer};
+use oxc_transformer::{JsxOptions, JsxRuntime, TransformOptions, Transformer};
 use thiserror::Error;
 use tsox_model::SemanticModel;
 
@@ -24,6 +24,32 @@ pub struct EmitOptions {
     /// The module the file is, which names its enum members in the model. Without it the model's
     /// constant values cannot be looked up and `const enum` references are left alone.
     pub module: Option<tsox_base::keys::ModuleKey>,
+    pub jsx: Jsx,
+}
+
+/// What the `jsx` compiler option asks for.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Jsx {
+    /// JSX is left in the output (`preserve`, `react-native`, or no option).
+    #[default]
+    Preserve,
+    /// `React.createElement` calls (`react`).
+    Classic,
+    /// The `react/jsx-runtime` import (`react-jsx`, `react-jsxdev`).
+    Automatic { development: bool },
+}
+
+fn transform_options(jsx: Jsx) -> TransformOptions {
+    let mut options = TransformOptions::default();
+    match jsx {
+        Jsx::Preserve => options.jsx = JsxOptions::disable(),
+        Jsx::Classic => options.jsx.runtime = JsxRuntime::Classic,
+        Jsx::Automatic { development } => {
+            options.jsx.runtime = JsxRuntime::Automatic;
+            options.jsx.development = development;
+        }
+    }
+    options
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -73,7 +99,7 @@ pub fn emit_js(
         .semantic
         .into_scoping();
     let path = std::path::Path::new(file_name);
-    let transformed = Transformer::new(&allocator, path, &TransformOptions::default())
+    let transformed = Transformer::new(&allocator, path, &transform_options(options.jsx))
         .build_with_scoping(scoping, &mut program);
     if transformed.diagnostics.has_errors() {
         return Err(EmitError::Transform(

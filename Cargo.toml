@@ -106,6 +106,8 @@ module-resolution = ["dep:oxc_resolver", "dep:rayon", "dep:tsox-project"]
 # Salsa inputs and memoized queries over project files. On by default: every project front end
 # checks through this layer. See docs/architecture/foundation-dependencies.md.
 incremental = ["dep:tsox-db", "module-resolution", "tsox-project/incremental"]
+# JavaScript emit, a query of the incremental layer.
+emit = ["incremental", "tsox-db/emit"]
 
 # Worker-local bump allocation for scratch data that does not outlive a job.
 scratchpad = ["tsox-base/scratchpad"]

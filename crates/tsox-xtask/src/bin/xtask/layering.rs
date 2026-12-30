@@ -10,18 +10,12 @@ const LAYERS: &[&[&str]] = &[
     &["tsox-base"],
     &["tsox-types"],
     &["tsox-model"],
-    &["tsox-checker"],
+    &["tsox-checker", "tsox-emit"],
     &["tsox-project"],
     &["tsox-db"],
     &["tsox"],
     &["tsox-ir"],
-    &[
-        "tsox-cli",
-        "tsox-emit",
-        "tsox-lsp",
-        "tsox-wasm",
-        "tsox-xtask",
-    ],
+    &["tsox-cli", "tsox-lsp", "tsox-wasm", "tsox-xtask"],
 ];
 
 pub fn run() -> u8 {

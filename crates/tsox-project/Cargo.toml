@@ -13,6 +13,7 @@ description = "The module graph, project configuration and parallel driver of ts
 workspace = true
 
 [dependencies]
+tsox-model = { workspace = true }
 tsox-base = { workspace = true }
 tsox-types = { workspace = true }
 tsox-checker = { workspace = true }

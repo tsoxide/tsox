@@ -98,6 +98,8 @@ mod status;
 pub use memory::{MemoryReport, host_available_memory};
 pub use metrics::{Metrics, QueryMetric, QueryTimer};
 pub use project::{CheckStats, IncrementalProject, ModuleHeader, SecondPass};
+#[cfg(feature = "emit")]
+pub use project::{EmitResult, Emitted};
 pub use status::Completion;
 
 // The database the project drives. `files` maps the checker's FileId to its input, so a

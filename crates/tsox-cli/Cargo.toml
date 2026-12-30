@@ -32,7 +32,7 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 mimalloc = { version = "=0.1.52", optional = true }
 
 [features]
-default = ["module-resolution", "snapshot", "incremental"]
+default = ["module-resolution", "snapshot", "incremental", "emit"]
 
 # Project mode (`--project`, tsconfig discovery, the module graph). The binary's code and its
 # tests are gated on this name, so it is a feature of this crate that turns on the library's.
@@ -45,6 +45,9 @@ snapshot = ["module-resolution", "tsox/snapshot"]
 # The Salsa query layer: the default engine of a run, and `--watch`. A build without it checks as a batch
 # and `--incremental` says so and stops.
 incremental = ["module-resolution", "tsox/incremental"]
+
+# `--emit`: write JavaScript for the project.
+emit = ["incremental", "tsox/emit"]
 
 # `tsox inspect`: outline, deps and diff over the semantic-intelligence layer. Off by default.
 inspect-analysis = ["tsox/inspect-analysis"]

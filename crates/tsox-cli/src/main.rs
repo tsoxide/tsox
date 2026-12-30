@@ -49,6 +49,9 @@ struct Options {
     timings: bool,
     // `--effects`: the effects layer (per-function call effects, kept as records for the editor).
     effects: bool,
+    // `--emit`: write JavaScript after checking.
+    #[cfg_attr(not(feature = "emit"), allow(dead_code))]
+    emit: bool,
 }
 
 // Set once from `--tsc-codes`: print each diagnostic under the tsc code it maps to.
@@ -444,7 +447,12 @@ fn check_incremental(
     project.set_cycle_recheck(!options.no_cycle_recheck);
     let report = project.check()?;
     let bundle = project.graph();
-    let tally = report_project(bundle.module_graph(), &report, options);
+    #[cfg_attr(not(feature = "emit"), allow(unused_mut))]
+    let mut tally = report_project(bundle.module_graph(), &report, options);
+    #[cfg(feature = "emit")]
+    if options.emit {
+        write_emit(&mut project, config, &mut tally);
+    }
     print_timings(&project, options);
     if !options.watch {
         return Ok(tally);
@@ -494,9 +502,64 @@ fn check_incremental(
             stats.units_reused,
             if stats.rebuilt { ", graph rebuilt" } else { "" }
         );
-        let tally = report_project(bundle.module_graph(), &report, options);
+        #[cfg_attr(not(feature = "emit"), allow(unused_mut))]
+        let mut tally = report_project(bundle.module_graph(), &report, options);
+        #[cfg(feature = "emit")]
+        if options.emit {
+            write_emit(&mut project, config, &mut tally);
+        }
         print_summary(&tally);
         print_timings(&project, options);
+    }
+}
+
+// Writes the project's JavaScript. `noEmit` writes nothing, and so does `noEmitOnError` when the
+// check found an error. A file that cannot be printed or written makes the run fail.
+#[cfg(feature = "emit")]
+fn write_emit(
+    project: &mut tsox::IncrementalProject,
+    config: &tsox::ProjectConfig,
+    tally: &mut Tally,
+) {
+    let on = |name: &str| matches!(config.compiler_option(name), Some(tsox::Json::Bool(true)));
+    if on("noEmit") || (on("noEmitOnError") && tally.errors > 0) {
+        return;
+    }
+    // A CommonJS or older module format needs `import` rewritten, which emit does not do.
+    // Printing ES modules under that setting would be wrong output, so nothing is written.
+    if let Some(tsox::Json::String(module)) = config.compiler_option("module") {
+        let module = module.to_ascii_lowercase();
+        if matches!(
+            module.as_str(),
+            "commonjs" | "amd" | "umd" | "system" | "none"
+        ) {
+            tally.fail(&format!(
+                "--emit does not support \"module\": \"{module}\" yet"
+            ));
+            return;
+        }
+    }
+    let result = project.emit();
+    for (source, why) in &result.failed {
+        tally.fail(&format!("could not emit {}: {why}", source.display()));
+    }
+    for file in &result.files {
+        let written = file
+            .path
+            .parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| fs::write(&file.path, &file.code))
+            .and_then(|()| match &file.map {
+                Some(map) => {
+                    let mut name = file.path.clone().into_os_string();
+                    name.push(".map");
+                    fs::write(name, map)
+                }
+                None => Ok(()),
+            });
+        if let Err(error) = written {
+            tally.fail(&format!("could not write {}: {error}", file.path.display()));
+        }
     }
 }
 
@@ -720,6 +783,7 @@ fn parse_options(args: &[String]) -> Option<Options> {
         flow: tsox::FlowOptions::DEFAULT,
         effects: args.iter().any(|arg| arg == "--effects"),
         timings: args.iter().any(|arg| arg == "--timings"),
+        emit: args.iter().any(|arg| arg == "--emit"),
     })
 }
 
@@ -790,7 +854,7 @@ fn print_help() {
          cache and nothing kept from an earlier run. (--fast is the same.)\n\n\
          OTHER OPTIONS:\n    \
          [--cycles] [--partial] [--eager-libs] [--lib-cache <dir> | --no-lib-cache]\n    \
-         [--tsc-codes] [--no-cycle-recheck] [--timings]\n\n\
+         [--tsc-codes] [--no-cycle-recheck] [--timings] [--emit]\n\n\
          OPTIONS:\n    \
          --version, -V       Print the version and exit.\n    \
          --project <path>    Read the tsconfig.json at <path> and check the files its\n                         \
@@ -819,6 +883,9 @@ fn print_help() {
          and names quoted in messages are replaced (--report-names keeps them).\n    \
          --report-submit     Post that issue with the GitHub CLI after showing the exact\n                         \
          text and asking y/N (--yes answers it). Falls back to the link.\n    \
+         --emit              After checking, write JavaScript (types stripped), to outDir if set.\n                         \
+         Honors noEmit, noEmitOnError, sourceMap and jsx. No downlevel,\n                         \
+         no CommonJS rewrite and no declaration files.\n    \
          --incremental       The default; the flag stays for scripts.\n    \
          --watch             Check, then check again whenever a file changes, running only\n                         \
          what the change reaches (implies --incremental).\n    \

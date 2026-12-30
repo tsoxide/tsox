@@ -2188,6 +2188,8 @@ dependencies = [
  "salsa",
  "tsox-base",
  "tsox-checker",
+ "tsox-emit",
+ "tsox-model",
  "tsox-project",
  "tsox-types",
  "xxhash-rust",
@@ -2261,6 +2263,7 @@ dependencies = [
  "thiserror",
  "tsox-base",
  "tsox-checker",
+ "tsox-model",
  "tsox-types",
  "xxhash-rust",
 ]

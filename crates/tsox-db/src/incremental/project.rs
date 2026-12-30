@@ -58,6 +58,10 @@ use crate::module_resolution::{
 };
 use crate::portable::PortableDecl;
 use crate::types::FileId;
+#[cfg(feature = "emit")]
+mod emit;
+#[cfg(feature = "emit")]
+pub use emit::{EmitResult, Emitted};
 use tsox_checker::bridge::ProbeRequest;
 
 // ---------------------------------------------------------------------------------------

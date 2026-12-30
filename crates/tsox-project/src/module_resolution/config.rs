@@ -379,9 +379,15 @@ pub struct ProjectConfig {
     exclude: Option<Located>,
     compiler_options: BTreeMap<String, Json>,
     out_dir: Option<PathBuf>,
+    root_dir: Option<PathBuf>,
 }
 
 impl ProjectConfig {
+    /// The `rootDir` the configuration names, made absolute, or `None` when it names none.
+    pub fn root_dir(&self) -> Option<&Path> {
+        self.root_dir.as_deref()
+    }
+
     /// The `outDir` the configuration names, made absolute, or `None` when it names none.
     pub fn out_dir(&self) -> Option<&Path> {
         self.out_dir.as_deref()
@@ -410,6 +416,7 @@ impl ProjectConfig {
             exclude: None,
             compiler_options: BTreeMap::new(),
             out_dir: None,
+            root_dir: None,
         };
         // Base layers come first, so a later layer wins.
         for layer in layers {
@@ -442,6 +449,11 @@ impl ProjectConfig {
                     if key == "outDir" {
                         if let Some(dir) = value.as_str() {
                             merged.out_dir = Some(normalize(&base.join(dir)));
+                        }
+                    }
+                    if key == "rootDir" {
+                        if let Some(dir) = value.as_str() {
+                            merged.root_dir = Some(normalize(&base.join(dir)));
                         }
                     }
                     merged.compiler_options.insert(key.clone(), value.clone());

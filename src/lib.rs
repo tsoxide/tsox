@@ -59,6 +59,8 @@ pub use incremental::{
 pub use incremental::{
     Database as IncrementalDatabase, IncrementalDb, SourceFile, SourceKind, source_len,
 };
+#[cfg(feature = "emit")]
+pub use incremental::{EmitResult, Emitted};
 
 #[cfg(feature = "scratchpad")]
 pub use scratchpad::WorkerScratch;
