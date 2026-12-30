@@ -10,6 +10,8 @@
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::Statement;
+use oxc_ast::ast::{AccessorProperty, Decorator, Program};
+use oxc_ast_visit::Visit;
 use oxc_codegen::{Codegen, CodegenOptions, IndentChar};
 use oxc_parser::Parser;
 use oxc_semantic::SemanticBuilder;
@@ -110,6 +112,36 @@ pub enum EmitError {
     Declaration(String),
 }
 
+// What a target below `esnext` needs rewritten and Oxc does not rewrite. Printing it as it
+// stands would give a file that does not run, so the file is refused instead.
+fn unlowered(program: &Program<'_>, legacy_decorators: bool) -> Result<(), EmitError> {
+    #[derive(Default)]
+    struct Found {
+        decorator: bool,
+        accessor: bool,
+    }
+    impl<'a> Visit<'a> for Found {
+        fn visit_decorator(&mut self, _: &Decorator<'a>) {
+            self.decorator = true;
+        }
+        fn visit_accessor_property(&mut self, _: &AccessorProperty<'a>) {
+            self.accessor = true;
+        }
+    }
+    let mut found = Found::default();
+    found.visit_program(program);
+    let what = if found.decorator && !legacy_decorators {
+        "standard decorators"
+    } else if found.accessor {
+        "`accessor` properties"
+    } else {
+        return Ok(());
+    };
+    Err(EmitError::Transform(format!(
+        "{what} can only be emitted for the esnext target"
+    )))
+}
+
 /// Strips the types from one TypeScript file and prints JavaScript. `model` is what the checker
 /// knows about the file; `None` means a purely syntactic strip.
 pub fn emit_js(
@@ -133,6 +165,9 @@ pub fn emit_js(
         ));
     }
     let mut program = parsed.program;
+    if options.target.as_deref() != Some("esnext") {
+        unlowered(&program, options.legacy_decorators)?;
+    }
     let module_syntax = program
         .body
         .iter()

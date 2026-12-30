@@ -148,3 +148,15 @@ fn deprecated_options_are_reported_until_silenced() {
         let _ = fs::remove_dir_all(root);
     }
 }
+
+#[test]
+fn standard_decorators_are_refused_rather_than_printed_as_they_stand() {
+    let (code, root) = run(
+        "decorators",
+        r#""target":"es2022","outDir":"out""#,
+        "declare const d: any;\n@d export class C {}\n",
+    );
+    assert_ne!(code, 0);
+    assert!(read(&root, "out/a.js").is_none());
+    let _ = fs::remove_dir_all(root);
+}
