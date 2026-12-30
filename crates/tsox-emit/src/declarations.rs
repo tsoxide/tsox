@@ -25,15 +25,18 @@ pub fn emit_dts(
     inferred: &HashMap<String, String>,
     source_map: bool,
 ) -> Result<Declarations, EmitError> {
-    let first = declarations_of(source, file_name, source_map);
-    if first.is_ok() || inferred.is_empty() {
-        return first;
+    let mut printed = declarations_of(source, file_name, source_map);
+    if printed.is_err() {
+        printed = declarations_of(
+            &annotated(source, file_name, inferred),
+            file_name,
+            source_map,
+        );
     }
-    declarations_of(
-        &annotated(source, file_name, inferred),
-        file_name,
-        source_map,
-    )
+    printed.map(|mut out| {
+        out.code = repaired(&out.code, source);
+        out
+    })
 }
 
 fn source_type(file_name: &str) -> SourceType {
@@ -79,6 +82,47 @@ fn declarations_of(
         code: printed.code,
         map: printed.map.map(|map| map.to_json_string()),
     })
+}
+
+// Where Oxc prints other than tsc does: an `export {}` as all a namespace holds, a
+// declaration left over from an empty binding pattern, and the `export` of `export import`.
+fn repaired(code: &str, source: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let mut dropped = false;
+    let mut all = code.lines().peekable();
+    while let Some(line) = all.next() {
+        let text = line.trim();
+        if matches!(text, "export declare const;" | "declare const;") {
+            dropped = true;
+            continue;
+        }
+        if text == "export {};"
+            && lines.last().is_some_and(|last| last.ends_with('{'))
+            && all.peek().is_some_and(|next| next.trim() == "}")
+        {
+            let close = all.next().unwrap_or("}").trim();
+            if let Some(last) = lines.last_mut() {
+                last.push_str(close);
+            }
+            continue;
+        }
+        let exported = text.strip_prefix("import ").is_some_and(|rest| {
+            rest.split_once(" =")
+                .is_some_and(|(name, _)| source.contains(&format!("export import {name} =")))
+        });
+        if exported {
+            lines.push(line.replacen("import ", "export import ", 1));
+        } else {
+            lines.push(line.to_owned());
+        }
+    }
+    // Without the declaration that exported nothing, the file must remain a module.
+    if dropped && !lines.iter().any(|line| line.starts_with("export ")) {
+        lines.push("export {};".to_owned());
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
 }
 
 fn annotated(source: &str, file_name: &str, inferred: &HashMap<String, String>) -> String {
@@ -172,6 +216,13 @@ fn annotate(
                     if d.type_annotation.is_some() || literal {
                         continue;
                     }
+                    // A variable declared with nothing to go by is `any`, as tsc writes it.
+                    if d.init.is_none() {
+                        if !v.declare {
+                            insertions.push((id.span().end as usize, ": any".to_owned()));
+                        }
+                        continue;
+                    }
                     if let Some(ty) = look(id.name.as_str(), id.span.start) {
                         // `const v = E.A` is the member's own type, not the whole enum's.
                         let member = d
@@ -221,6 +272,26 @@ fn annotate_property(
     insertions.push((at, format!(": {ty}")));
 }
 
+// A parameter of a declaration with no annotation and no default is `any`.
+fn annotate_parameters(params: &FormalParameters<'_>, insertions: &mut Vec<(usize, String)>) {
+    for param in &params.items {
+        let BindingPattern::BindingIdentifier(id) = &param.pattern else {
+            continue;
+        };
+        if param.type_annotation.is_some() || param.initializer.is_some() {
+            continue;
+        }
+        let at = id.span.end as usize + usize::from(param.optional);
+        insertions.push((at, ": any".to_owned()));
+    }
+    if let Some(rest) = &params.rest
+        && rest.type_annotation.is_none()
+        && let BindingPattern::BindingIdentifier(id) = &rest.rest.argument
+    {
+        insertions.push((id.span.end as usize, ": any[]".to_owned()));
+    }
+}
+
 // `named` is what the export pass says the function returns; the body pass answers otherwise.
 fn annotate_return(
     f: &Function<'_>,
@@ -228,6 +299,7 @@ fn annotate_return(
     inferred: &HashMap<String, String>,
     insertions: &mut Vec<(usize, String)>,
 ) {
+    annotate_parameters(&f.params, insertions);
     if f.return_type.is_some() || f.generator || f.body.is_none() {
         return;
     }

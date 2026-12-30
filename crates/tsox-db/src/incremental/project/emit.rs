@@ -162,7 +162,6 @@ fn writable(ty: &str, declared: &HashSet<String>) -> bool {
         "null",
         "undefined",
         "never",
-        "unknown",
         "true",
         "false",
         "readonly",
@@ -206,7 +205,7 @@ fn writable(ty: &str, declared: &HashSet<String>) -> bool {
             }
         }
     }
-    !ty.contains("...") || ty.contains("...args")
+    !ty.contains("{}") && (!ty.contains("...") || ty.contains("...args"))
 }
 
 /// One output file, to be written.
