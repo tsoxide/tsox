@@ -43,7 +43,10 @@ pub(super) fn infer_object_expression_type(
         let property = match property {
             ObjectPropertyKind::ObjectProperty(property) => property,
             ObjectPropertyKind::SpreadProperty(spread) => {
+                // A literal that is spread is read against the same type as the whole one.
+                ctx.contextual = expected;
                 let spread_type = infer_expression_type(&spread.argument, scoping, ctx);
+                ctx.contextual = None;
                 match ctx.arena.get(spread_type).clone() {
                     Type::Object(spread_object)
                         if ctx.arena.record_value_type(spread_type).is_none() =>

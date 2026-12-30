@@ -326,7 +326,7 @@ fn infer_arrow_function_type_inner(
         );
         if infers_return {
             let inferred = if returned.is_empty() {
-                ctx.arena.void()
+                nothing_returned(arrow.span.start, ctx)
             } else {
                 ctx.arena.alloc_union(returned)
             };
@@ -355,6 +355,21 @@ fn infer_arrow_function_type_inner(
         is_untyped: false,
         construct: false,
     }))
+}
+
+// A function expression, arrow or object method with no `return` whose end cannot be reached
+// (it throws, or loops for ever) returns `never`; a declaration or class method returns `void`.
+fn nothing_returned(key: u32, ctx: &mut CheckContext<'_, '_>) -> TypeId {
+    let never = ctx
+        .flow
+        .functions
+        .iter()
+        .any(|fact| fact.key == key && !fact.end_reachable && !fact.has_explicit_return);
+    if never {
+        ctx.arena.never()
+    } else {
+        ctx.arena.void()
+    }
 }
 
 // A function whose return type is inferred from one literal (`() => 1`) returns the widened
@@ -477,7 +492,9 @@ fn infer_function_expression_type_inner(
             infers_return.then(|| returned.clone()),
         );
         if infers_return {
-            return_type = if returned.is_empty() {
+            return_type = if returned.is_empty() && !func.generator {
+                nothing_returned(func.span.start, ctx)
+            } else if returned.is_empty() {
                 ctx.arena.void()
             } else {
                 ctx.arena.alloc_union(returned)
