@@ -796,6 +796,8 @@ fn register_import_reads(
 pub struct ProviderSet {
     env: u64,
     units: Vec<(FileId, UnitExports)>,
+    // The bytes of every unit's export signature, counted once here for `memory`.
+    signature_bytes: u64,
     // The globals and tables of the providers, built by the first unit that asks.
     base: std::sync::OnceLock<ProviderBase>,
 }
@@ -805,6 +807,7 @@ impl ProviderSet {
         Self {
             env: 0,
             units: Vec::new(),
+            signature_bytes: 0,
             base: std::sync::OnceLock::new(),
         }
     }
@@ -816,11 +819,14 @@ impl ProviderSet {
 
     fn new(graph: &ModuleGraph, units: Vec<(FileId, UnitExports)>) -> Self {
         let mut text = String::new();
+        let mut signature_bytes = 0u64;
         for (id, exports) in &units {
+            let signature = export_signature(exports);
+            signature_bytes += signature.len() as u64;
             text.push_str(&format!(
                 "{}|{}|{:?};",
                 id.index(),
-                export_signature(exports),
+                signature,
                 graph.edges(*id),
             ));
         }
@@ -833,6 +839,7 @@ impl ProviderSet {
         Self {
             env,
             units,
+            signature_bytes,
             base: std::sync::OnceLock::new(),
         }
     }
@@ -1104,6 +1111,9 @@ pub fn file_report<'db>(
 // The driver.
 
 /// The answer for each unit of the first pass, from the memos.
+/// The last result of each library round (indexed by round), with the key it was computed for.
+type LibraryRounds = [Option<(u128, Vec<Checked>)>; 3];
+
 struct Memo<'a> {
     base: Mutex<Database>,
     pool: Mutex<Vec<Database>>,
@@ -1123,6 +1133,8 @@ struct Memo<'a> {
     second: &'a Mutex<Option<(u128, UnitResult)>>,
     // The second pass's units, kept across checks.
     second_units: &'a SecondUnits,
+    // The library rounds' last results, kept across checks.
+    library: &'a Mutex<LibraryRounds>,
     // 0: no second pass asked, 1: answered from the kept result, 2: it ran.
     second_state: std::sync::atomic::AtomicU8,
 }
@@ -1187,6 +1199,19 @@ impl UnitMemo for Memo<'_> {
 
     fn unit_cache(&self) -> Option<&dyn UnitCache> {
         Some(self.second_units)
+    }
+
+    fn library_round(&self, round: u8, key: u128) -> Option<Vec<Checked>> {
+        let held = self.library.lock().unwrap_or_else(|e| e.into_inner());
+        let (held_key, checked) = held.get(round as usize)?.as_ref()?;
+        (*held_key == key).then(|| checked.clone())
+    }
+
+    fn keep_library_round(&self, round: u8, key: u128, checked: &[Checked]) {
+        let mut held = self.library.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(slot) = held.get_mut(round as usize) {
+            *slot = Some((key, checked.to_vec()));
+        }
     }
 
     fn second_pass(&self, fingerprint: u128) -> Option<UnitResult> {
@@ -1396,6 +1421,8 @@ pub struct IncrementalProject {
     // The second pass's result and the fingerprint of what it read; see `UnitMemo`.
     second_cache: Mutex<Option<(u128, UnitResult)>>,
     second_units: SecondUnits,
+    // The library rounds' last results; see `UnitMemo::library_round`. Cleared by a rebuild.
+    library_rounds: Mutex<LibraryRounds>,
     // The unit cache limit in force, and whether the caller chose it. A chosen limit is kept
     // across a rebuild; otherwise each graph sets its own.
     cache_capacity: usize,
@@ -1609,6 +1636,7 @@ impl IncrementalProject {
             last_digest: None,
             second_cache: Mutex::new(None),
             second_units: SecondUnits::default(),
+            library_rounds: Mutex::new(Default::default()),
             cache_capacity,
             cache_pinned: false,
             host_memory: None,
@@ -1923,6 +1951,11 @@ impl IncrementalProject {
     /// Builds the graph again from disk and moves the epoch. For a watcher that saw a file
     /// appear or disappear, or a config change `refresh` cannot see.
     pub fn rebuild(&mut self) -> Result<(), String> {
+        // The library rounds' results belong to the graph they were checked in.
+        *self
+            .library_rounds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Default::default();
         if let Some(config) = &self.config {
             let reloaded = ProjectConfig::load_with_host(&*self.host, config.config_file())
                 .map_err(|e| e.to_string())?;
@@ -2013,6 +2046,7 @@ impl IncrementalProject {
             epoch: self.epoch,
             fell_through: std::sync::atomic::AtomicBool::new(false),
             second: &self.second_cache,
+            library: &self.library_rounds,
             second_units: &self.second_units,
             second_state: std::sync::atomic::AtomicU8::new(0),
         };
@@ -2143,11 +2177,7 @@ impl IncrementalProject {
                 report.largest_unit_bytes = report.largest_unit_bytes.max(output.bytes);
             }
         }
-        report.provider_bytes = current_providers(&self.db)
-            .units
-            .iter()
-            .map(|(_, unit)| export_signature(unit).len() as u64)
-            .sum();
+        report.provider_bytes = current_providers(&self.db).signature_bytes;
         report
     }
 

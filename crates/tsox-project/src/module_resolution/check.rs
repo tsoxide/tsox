@@ -53,6 +53,14 @@ pub trait UnitMemo: Sync {
     /// Keeps the second pass's result under `fingerprint`, replacing any other.
     fn keep_second_pass(&self, _fingerprint: u128, _result: &UnitResult) {}
 
+    /// The result a library round kept under `key`, if it is the one held for `round`.
+    fn library_round(&self, _round: u8, _key: u128) -> Option<Vec<Checked>> {
+        None
+    }
+
+    /// Keeps a library round's result under `key`, replacing the one held for `round`.
+    fn keep_library_round(&self, _round: u8, _key: u128, _checked: &[Checked]) {}
+
     /// Finished units of the second pass kept from earlier checks, so a second pass that has to
     /// run again checks only the units whose inputs changed.
     fn unit_cache(&self) -> Option<&dyn UnitCache> {
@@ -145,12 +153,77 @@ fn second_pass_fingerprint(
 
 // A result worth keeping: no file crashed the checker and none was stopped by the token.
 fn second_pass_is_keepable(result: &UnitResult) -> bool {
-    result.files.iter().all(|(report, _)| {
-        !report
-            .incomplete_reasons
-            .contains(&IncompleteReason::CheckerCrashed)
-            && !matches!(&report.outcome, FileOutcome::ReadFailed(text) if text == CANCELLED)
-    })
+    result
+        .files
+        .iter()
+        .all(|(report, _)| report_is_keepable(report))
+}
+
+fn report_is_keepable(report: &FileReport) -> bool {
+    !report
+        .incomplete_reasons
+        .contains(&IncompleteReason::CheckerCrashed)
+        && !matches!(&report.outcome, FileOutcome::ReadFailed(text) if text == CANCELLED)
+}
+
+// The two library rounds `run_project` makes after the providers. Each checks the same
+// declaration files again, and what it reads is the library's own exports and text, which an edit
+// to the project's bodies does not change. A memo that keeps the last result answers the next
+// check; the key digests those inputs, so a result is only answered for the same ones.
+const NESTED_ROUND: u8 = 1;
+const DOM_ROUND: u8 = 2;
+
+fn library_round_key(
+    options: &RunOptions<'_>,
+    round: u8,
+    graph: &ModuleGraph,
+    library: &[(FileId, &UnitExports)],
+    ids: &[FileId],
+) -> Option<u128> {
+    let texts = options.texts?;
+    let mut hasher = xxhash_rust::xxh3::Xxh3::new();
+    hasher.update(&[round]);
+    hasher.update(&(library.len() as u64).to_le_bytes());
+    for (id, exports) in library {
+        hasher.update(&id.index().to_le_bytes());
+        hasher.update(format!("{exports:?}").as_bytes());
+    }
+    hasher.update(&(ids.len() as u64).to_le_bytes());
+    for id in ids {
+        hasher.update(&id.index().to_le_bytes());
+        hasher.update(format!("{:?}", graph.edges(*id)).as_bytes());
+        match texts(*id) {
+            Some(text) => {
+                hasher.update(&[1]);
+                hasher.update(&(text.len() as u64).to_le_bytes());
+                hasher.update(text.as_bytes());
+            }
+            None => {
+                hasher.update(&[0]);
+            }
+        }
+    }
+    Some(hasher.digest128())
+}
+
+// Checks `ids` in a library round, or answers from the memo when it holds a result for `key`.
+fn library_round(
+    options: &RunOptions<'_>,
+    round: u8,
+    key: Option<u128>,
+    run: impl FnOnce() -> Vec<Checked>,
+) -> Vec<Checked> {
+    let (Some(memo), Some(key)) = (options.memo, key) else {
+        return run();
+    };
+    if let Some(kept) = memo.library_round(round, key) {
+        return kept;
+    }
+    let checked = run();
+    if checked.iter().all(|(report, _)| report_is_keepable(report)) {
+        memo.keep_library_round(round, key, &checked);
+    }
+    checked
 }
 
 /// What the callers of `run_project` may hand over besides the graph.
@@ -808,6 +881,8 @@ pub fn run_project(
                     .filter(|(id, _)| is_library(*id))
                     .map(|(id, unit)| (*id, unit))
                     .collect();
+                let nested_key =
+                    library_round_key(options, NESTED_ROUND, graph, &library_units, &nested);
                 let members = Globals::build(graph, &library_units).namespace_members_only();
                 let nested_project = Project {
                     graph,
@@ -824,7 +899,10 @@ pub fn run_project(
                 };
                 provider_units.retain(|(id, _)| !nested.contains(id));
                 reports.retain(|report| !nested.contains(&report.file_id));
-                for (report, unit_exports) in check_files(&nested_project, &nested) {
+                let nested_checked = library_round(options, NESTED_ROUND, nested_key, || {
+                    check_files(&nested_project, &nested)
+                });
+                for (report, unit_exports) in nested_checked {
                     if let Some(unit_exports) = unit_exports {
                         provider_units.push((report.file_id, unit_exports));
                     }
@@ -857,6 +935,7 @@ pub fn run_project(
                     .filter(|(id, _)| is_library(*id) && !dom_family(*id))
                     .map(|(id, unit)| (*id, unit))
                     .collect();
+                let dom_key = library_round_key(options, DOM_ROUND, graph, &es_units, &dom);
                 let es_globals = Globals::build(graph, &es_units);
                 let dom_project = Project {
                     graph,
@@ -873,7 +952,10 @@ pub fn run_project(
                 };
                 provider_units.retain(|(id, _)| !dom.contains(id));
                 reports.retain(|report| !dom.contains(&report.file_id));
-                for (report, unit_exports) in check_files(&dom_project, &dom) {
+                let dom_checked = library_round(options, DOM_ROUND, dom_key, || {
+                    check_files(&dom_project, &dom)
+                });
+                for (report, unit_exports) in dom_checked {
                     if let Some(unit_exports) = unit_exports {
                         provider_units.push((report.file_id, unit_exports));
                     }
