@@ -1000,7 +1000,13 @@ pub fn contains_type_param(arena: &TypeArena, type_id: TypeId) -> bool {
     if let Some(known) = arena.cached_mentions_type_param(type_id) {
         return known;
     }
-    !free_generic_params(arena, type_id).is_empty()
+    let found = !free_generic_params(arena, type_id).is_empty();
+    // Resolving a declaration only adds to what a type reaches, so "yes" stays right even
+    // while one is open. Without this every such question walks the whole graph again.
+    if found {
+        arena.remember_mentions_type_param(type_id, true);
+    }
+    found
 }
 
 /// Whether a type mentions a free type parameter that is one of `ids`.
