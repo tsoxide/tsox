@@ -1,4 +1,4 @@
-use crate::fxhash::{FxHashMap, FxHasher};
+use crate::fxhash::{FxHashMap, FxHashSet, FxHasher};
 use crate::types::{ObjectType, Type, TypeParameterId};
 use smallvec::SmallVec;
 use std::cell::RefCell;
@@ -120,6 +120,13 @@ fn content_hash<T: Hash + ?Sized>(content: &T) -> u64 {
     hasher.finish()
 }
 
+#[derive(Default)]
+struct OpenParamSets {
+    // The open declarations some set here was made over: resolving one empties the table.
+    walked: FxHashSet<TypeId>,
+    sets: FxHashMap<TypeId, std::rc::Rc<[(TypeParameterId, TypeId)]>>,
+}
+
 /// Counters for benchmarks and regression reports. They are snapshots of sizes the
 /// arena already tracks, so asking for them does not walk the type graph.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -216,6 +223,9 @@ pub struct TypeArena {
     // instantiated is asked about at each step: quadratic in the size of the graph at best.
     // Emptied wherever param_scan is, for the same reason.
     free_param_sets: RefCell<FxHashMap<TypeId, std::rc::Rc<[(TypeParameterId, TypeId)]>>>,
+    // The sets of types that reach a declaration being read: good only until the next
+    // resolution, so kept with the generation they were made in.
+    open_param_sets: RefCell<OpenParamSets>,
 
     // What a whole substitution came to, by the type, whether unbound parameters were kept and
     // only the bindings the type's own free parameters take: another call that binds other
@@ -358,6 +368,7 @@ impl TypeArena {
             closed_refs: FxHashMap::default(),
             param_scan: RefCell::new(Vec::new()),
             free_param_sets: RefCell::new(FxHashMap::default()),
+            open_param_sets: Default::default(),
             substitution_memo: SubstitutionMemo::default(),
             equality_cache: FxHashMap::default(),
             empty_intersections: RefCell::new(FxHashMap::default()),
@@ -1670,6 +1681,10 @@ impl TypeArena {
             "a body must be the type itself, not another declaration's Ref"
         );
         self.decls[slot.0 as usize].state = DeclState::Resolved(body);
+        let open = self.open_param_sets.get_mut();
+        if open.walked.contains(&reference) {
+            *open = OpenParamSets::default();
+        }
         self.generation = self.generation.wrapping_add(1);
         // The two parameter caches are not emptied here: they only ever hold an answer about a
         // type that reaches no unfinished declaration (see free_generic_params), so resolving
@@ -1690,6 +1705,25 @@ impl TypeArena {
         if let Some(slot) = self.slot_of(reference) {
             self.decls[slot.0 as usize].state = DeclState::Failed;
         }
+    }
+
+    pub fn cached_open_free_params(
+        &self,
+        id: TypeId,
+    ) -> Option<std::rc::Rc<[(TypeParameterId, TypeId)]>> {
+        self.open_param_sets.borrow().sets.get(&id).cloned()
+    }
+
+    pub fn remember_open_free_params(
+        &self,
+        id: TypeId,
+        set: std::rc::Rc<[(TypeParameterId, TypeId)]>,
+    ) {
+        self.open_param_sets.borrow_mut().sets.insert(id, set);
+    }
+
+    pub fn note_open_walked(&self, reference: TypeId) {
+        self.open_param_sets.borrow_mut().walked.insert(reference);
     }
 
     pub fn cached_free_params(
@@ -1920,6 +1954,7 @@ impl TypeArena {
         self.interned_unions.clear();
         self.param_scan.get_mut().clear();
         self.free_param_sets.get_mut().clear();
+        *self.open_param_sets.get_mut() = OpenParamSets::default();
         self.equality_cache.clear();
         self.empty_intersections.get_mut().clear();
         debug_assert_eq!(self.types.len() as u32, FIXED_SLOTS);

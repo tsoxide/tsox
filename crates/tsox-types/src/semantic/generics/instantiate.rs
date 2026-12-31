@@ -833,7 +833,10 @@ pub fn named_free_generic_params(
 }
 
 pub(super) fn free_generic_params(arena: &TypeArena, type_id: TypeId) -> Rc<[FreeParam]> {
-    if let Some(known) = arena.cached_free_params(type_id) {
+    if let Some(known) = arena
+        .cached_free_params(type_id)
+        .or_else(|| arena.cached_open_free_params(type_id))
+    {
         return known;
     }
     // Every type reachable from the start, each once, in the order it was found. `position`
@@ -847,7 +850,11 @@ pub(super) fn free_generic_params(arena: &TypeArena, type_id: TypeId) -> Rc<[Fre
     // everything reachable from it, so it is not walked or recomputed.
     let fixed: Vec<Option<Rc<[FreeParam]>>> = nodes
         .iter()
-        .map(|&node| arena.cached_free_params(node))
+        .map(|&node| {
+            arena
+                .cached_free_params(node)
+                .or_else(|| arena.cached_open_free_params(node))
+        })
         .collect();
     let mut sets: Vec<Vec<FreeParam>> = nodes
         .iter()
@@ -937,7 +944,13 @@ pub(super) fn free_generic_params(arena: &TypeArena, type_id: TypeId) -> Rc<[Fre
     // goes stale and no resolution has to empty the caches.
     let mut pending: Vec<bool> = nodes
         .iter()
-        .map(|&node| arena.is_open_resolving_ref(node))
+        .map(|&node| {
+            let open = arena.is_open_resolving_ref(node);
+            if open {
+                arena.note_open_walked(node);
+            }
+            open || arena.cached_open_free_params(node).is_some()
+        })
         .collect();
     loop {
         let mut changed = false;
@@ -953,6 +966,9 @@ pub(super) fn free_generic_params(arena: &TypeArena, type_id: TypeId) -> Rc<[Fre
     }
     for (index, (node, set)) in nodes.iter().zip(&sets).enumerate() {
         if pending[index] {
+            if fixed[index].is_none() {
+                arena.remember_open_free_params(*node, Rc::from(set.clone()));
+            }
             continue;
         }
         arena.remember_mentions_type_param(*node, !set.is_empty());
@@ -982,6 +998,7 @@ pub(super) fn reach(
     parts.push(SmallVec::new());
     if arena.cached_mentions_type_param(type_id) != Some(false)
         && arena.cached_free_params(type_id).is_none()
+        && arena.cached_open_free_params(type_id).is_none()
     {
         let children: SmallVec<[usize; 8]> = parts_of(arena, type_id)
             .into_iter()
