@@ -124,6 +124,7 @@ impl CheckContext<'_, '_> {
             statements_seen: _,
             lib_var_types: _,
             exported_vars: _,
+            project_value_names: _,
         } = self;
         #[allow(unused_mut)]
         let mut parts: Vec<&mut dyn Trial> = vec![

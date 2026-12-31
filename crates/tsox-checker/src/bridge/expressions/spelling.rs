@@ -187,7 +187,10 @@ pub fn cannot_find_name(
 pub fn value_global_names(ctx: &crate::bridge::context::CheckContext<'_, '_>) -> Vec<String> {
     let mut names: Vec<String> = ctx.global_values.keys().cloned().collect();
     if let Some(source) = ctx.imports {
-        names.extend(source.global_value_names());
+        let project = ctx
+            .project_value_names
+            .get_or_init(|| source.global_value_names());
+        names.extend(project.iter().cloned());
     }
     let legacy = ctx
         .imports

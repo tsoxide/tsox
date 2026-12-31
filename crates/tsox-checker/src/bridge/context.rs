@@ -293,6 +293,9 @@ pub struct CheckContext<'ast, 'src> {
     // Where this file's imports come from, when it is checked as part of a project. None
     // for a single-file check, which then leaves its import declarations alone.
     pub imports: Option<&'src dyn ImportSource>,
+    // `imports.global_value_names()`, which reads every global's declaration: asked for once
+    // a unit, however many names it cannot resolve.
+    pub project_value_names: std::cell::OnceCell<Vec<String>>,
     // Rebuilds the imported declarations in this check's arena. One per check: it
     // remembers which slot stands for which key, so two uses of an imported declaration
     // share one id, and it is the key resolver for anything imported that the file
@@ -721,6 +724,7 @@ impl<'ast, 'src> CheckContext<'ast, 'src> {
             nesting_reported: false,
             statements_seen: 0,
             imports: None,
+            project_value_names: Default::default(),
             importer: Importer::new(),
             imported_names: FxHashMap::default(),
             class_instances: std::collections::HashSet::new(),
