@@ -63,11 +63,32 @@ static CACHE: OnceLock<Box<dyn LibraryUnitCache>> = OnceLock::new();
 
 /// Installs the process-wide cache. False if one is installed already.
 pub fn install_library_unit_cache(cache: Box<dyn LibraryUnitCache>) -> bool {
-    CACHE.set(cache).is_ok()
+    CACHE.set(EmbeddedLibraryUnitCache::over(cache)).is_ok()
 }
 
+/// The installed cache, or the checked libraries built into the program when a front end
+/// installed none.
 pub(super) fn installed() -> Option<&'static dyn LibraryUnitCache> {
-    CACHE.get().map(|cache| &**cache)
+    static BUILT_IN: OnceLock<EmbeddedLibraryUnitCache> = OnceLock::new();
+    match CACHE.get() {
+        Some(cache) => Some(&**cache),
+        None if EMBEDDED_UNITS.is_empty() => None,
+        None => Some(BUILT_IN.get_or_init(|| EmbeddedLibraryUnitCache {
+            inner: Box::new(NoCache),
+        })),
+    }
+}
+
+struct NoCache;
+
+impl LibraryUnitCache for NoCache {
+    fn load(&self, _key: u128) -> Option<Vec<u8>> {
+        None
+    }
+    fn store(&self, _key: u128, _bytes: &[u8]) {}
+    fn fingerprint(&self) -> u128 {
+        SOURCE_FINGERPRINT
+    }
 }
 
 /// What an entry is stored under: everything about a unit that is not an answer from the rest
@@ -268,6 +289,52 @@ impl LibraryUnitCache for HostLibraryUnitCache {
 
     fn fingerprint(&self) -> u128 {
         self.fingerprint
+    }
+}
+
+include!(concat!(env!("OUT_DIR"), "/embedded_units.rs"));
+
+/// The checked library files built into the program, in front of another cache. Entries are
+/// kept by the program's sources, so the ones built in and the ones `inner` writes agree.
+struct EmbeddedLibraryUnitCache {
+    inner: Box<dyn LibraryUnitCache>,
+}
+
+impl EmbeddedLibraryUnitCache {
+    /// `inner` unchanged when this build carries no checked libraries.
+    fn over(inner: Box<dyn LibraryUnitCache>) -> Box<dyn LibraryUnitCache> {
+        if EMBEDDED_UNITS.is_empty() && std::env::var_os("TSOX_CACHE_SOURCE_KEYED").is_none() {
+            return inner;
+        }
+        Box::new(Self { inner })
+    }
+}
+
+impl LibraryUnitCache for EmbeddedLibraryUnitCache {
+    // What `inner` holds wins: it starts from the built-in entry and adds the variants this
+    // machine's options needed.
+    fn load(&self, key: u128) -> Option<Vec<u8>> {
+        self.inner.load(key).or_else(|| {
+            let at = EMBEDDED_UNITS
+                .binary_search_by_key(&key, |(k, _)| *k)
+                .ok()?;
+            // The stored file is the entry behind its digest.
+            miniz_oxide::inflate::decompress_to_vec(EMBEDDED_UNITS[at].1)
+                .ok()
+                .and_then(verified)
+        })
+    }
+
+    fn store(&self, key: u128, bytes: &[u8]) {
+        self.inner.store(key, bytes);
+    }
+
+    fn fingerprint(&self) -> u128 {
+        SOURCE_FINGERPRINT
+    }
+
+    fn stores_project_units(&self) -> bool {
+        self.inner.stores_project_units()
     }
 }
 

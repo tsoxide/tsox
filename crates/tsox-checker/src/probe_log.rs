@@ -177,49 +177,68 @@ fn answer_of(call: &ProbeCall, source: &dyn ImportSource, memo: Option<&Fingerpr
 // One hasher per answer, fed the whole answer: a declaration's full content, since a unit
 // can print its names and read its parameters, and not only its `SigHash`.
 
+// A fingerprint is compared across builds (a native one fills the library cache the wasm
+// module carries), so lengths are hashed as 64 bits whatever the pointer width.
+struct Portable(Xxh3);
+
+impl std::hash::Hasher for Portable {
+    fn finish(&self) -> u64 {
+        std::hash::Hasher::finish(&self.0)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        std::hash::Hasher::write(&mut self.0, bytes);
+    }
+    fn write_usize(&mut self, value: usize) {
+        self.write_u64(value as u64);
+    }
+    fn write_isize(&mut self, value: isize) {
+        self.write_i64(value as i64);
+    }
+}
+
 fn fp_decl(decl: Option<&PortableDecl>) -> u128 {
-    let mut hasher = Xxh3::new();
+    let mut hasher = Portable(Xxh3::new());
     decl.hash(&mut hasher);
-    hasher.digest128()
+    hasher.0.digest128()
 }
 
 fn fp_keys(keys: &[DeclKey]) -> u128 {
-    let mut hasher = Xxh3::new();
+    let mut hasher = Portable(Xxh3::new());
     keys.hash(&mut hasher);
-    hasher.digest128()
+    hasher.0.digest128()
 }
 
 fn fp_pairs(pairs: &[(String, DeclKey)]) -> u128 {
-    let mut hasher = Xxh3::new();
+    let mut hasher = Portable(Xxh3::new());
     pairs.hash(&mut hasher);
-    hasher.digest128()
+    hasher.0.digest128()
 }
 
 fn fp_module_exports(exports: ModuleExports) -> u128 {
-    let mut hasher = Xxh3::new();
+    let mut hasher = Portable(Xxh3::new());
     match exports {
         ModuleExports::Unresolved => 0u8.hash(&mut hasher),
         ModuleExports::Unknown => 1u8.hash(&mut hasher),
         ModuleExports::Known { complete } => (2u8, complete).hash(&mut hasher),
     }
-    hasher.digest128()
+    hasher.0.digest128()
 }
 
 fn fp_namespaces(namespaces: &[GlobalNamespace]) -> u128 {
-    let mut hasher = Xxh3::new();
+    let mut hasher = Portable(Xxh3::new());
     namespaces.len().hash(&mut hasher);
     for namespace in namespaces {
         namespace.name.hash(&mut hasher);
         namespace.members.hash(&mut hasher);
         namespace.export_assignment.hash(&mut hasher);
     }
-    hasher.digest128()
+    hasher.0.digest128()
 }
 
 fn fp_strings(values: &[String]) -> u128 {
-    let mut hasher = Xxh3::new();
+    let mut hasher = Portable(Xxh3::new());
     values.hash(&mut hasher);
-    hasher.digest128()
+    hasher.0.digest128()
 }
 
 fn fp_bool(value: bool) -> u128 {
@@ -227,9 +246,9 @@ fn fp_bool(value: bool) -> u128 {
 }
 
 fn fp_hashed(value: impl Hash) -> u128 {
-    let mut hasher = Xxh3::new();
+    let mut hasher = Portable(Xxh3::new());
     value.hash(&mut hasher);
-    hasher.digest128()
+    hasher.0.digest128()
 }
 
 // -- recording -------------------------------------------------------------------------
