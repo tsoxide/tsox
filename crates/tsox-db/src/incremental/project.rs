@@ -865,12 +865,24 @@ fn current_providers(db: &dyn IncrementalDb) -> Arc<ProviderSet> {
 /// One ambient provider, checked on its own: what the driver does before its first pass.
 pub struct ProviderOutput {
     checked: Checked,
-    digest: u128,
+    // Made when first compared. Salsa compares only when a provider ran again, and writing
+    // out a DOM library's declarations costs as much as checking it.
+    digest: std::sync::OnceLock<u128>,
+}
+
+impl ProviderOutput {
+    fn digest(&self) -> u128 {
+        *self.digest.get_or_init(|| {
+            let exports = self.checked.1.as_deref().map(export_signature);
+            let text = format!("{:?}{}", self.checked.0, exports.unwrap_or_default());
+            xxhash_rust::xxh3::xxh3_128(text.as_bytes())
+        })
+    }
 }
 
 impl PartialEq for ProviderOutput {
     fn eq(&self, other: &Self) -> bool {
-        self.digest == other.digest
+        self.digest() == other.digest()
     }
 }
 impl Eq for ProviderOutput {}
@@ -908,19 +920,10 @@ pub fn check_provider<'db>(
     {
         std::panic::resume_unwind(Box::new(salsa::Cancelled::Local));
     }
-    let digest = xxhash_rust::xxh3::xxh3_128(
-        format!(
-            "{:?}{}",
-            checked.0,
-            checked
-                .1
-                .as_deref()
-                .map(export_signature)
-                .unwrap_or_default()
-        )
-        .as_bytes(),
-    );
-    Some(Arc::new(ProviderOutput { checked, digest }))
+    Some(Arc::new(ProviderOutput {
+        checked,
+        digest: std::sync::OnceLock::new(),
+    }))
 }
 
 // One compiler option, as a query argument.

@@ -862,10 +862,19 @@ pub(super) fn free_generic_params(arena: &TypeArena, type_id: TypeId) -> Rc<[Fre
     // Last found first: a node is found before the parts it is made of, so going backwards
     // settles most parts before the node that uses them, and an acyclic graph is done in
     // one pass plus the pass that sees nothing change.
+    // Only a node with a part whose set changed is computed again: a declaration graph the
+    // size of the DOM's is cyclic, and recomputing all of it on every pass is most of the cost.
+    let mut users: Vec<SmallVec<[usize; 4]>> = vec![SmallVec::new(); nodes.len()];
+    for (user, used) in parts.iter().enumerate() {
+        for &part in used {
+            users[part].push(user);
+        }
+    }
+    let mut dirty = vec![true; nodes.len()];
     loop {
-        let mut changed = false;
+        let mut again = false;
         for index in (0..nodes.len()).rev() {
-            if fixed[index].is_some() {
+            if !std::mem::take(&mut dirty[index]) || fixed[index].is_some() {
                 continue;
             }
             let mut free: Vec<FreeParam> = match arena.get(nodes[index]) {
@@ -908,12 +917,16 @@ pub(super) fn free_generic_params(arena: &TypeArena, type_id: TypeId) -> Rc<[Fre
             if let Type::Mapped(mapped) = arena.get(nodes[index]) {
                 free.retain(|(id, _)| *id != mapped.key);
             }
-            if !same_free_set(arena, &free, &sets[index]) {
-                changed = true;
-            }
+            let changed = !same_free_set(arena, &free, &sets[index]);
             sets[index] = free;
+            if changed {
+                for &user in &users[index] {
+                    dirty[user] = true;
+                    again = true;
+                }
+            }
         }
-        if !changed {
+        if !again {
             break;
         }
     }
